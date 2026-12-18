@@ -8,10 +8,103 @@ SEC-P1-FILEINTEG-9.11.0: also wires in the SHA-256 file-integrity check
 under .protocol-state/security/ that ships to consumers. This is the real
 caller that gate/wiring was missing before this fix; see
 verify_file_integrity_gate() below and the --init-integrity CLI flag.
+
+UI-77 (v9.13.0): also wires in `host_integrity` SIEM emission (SIEM design
+docs/superpowers/specs/2026-08-10-siem-integration-design-megumi.md §5.1
+"host_integrity" row's "release-readiness checks" invocation point) into
+this module's ONE real file-integrity comparison, verify_file_integrity_gate()
+below -- see that function and _siem_emit_release_readiness_host_integrity()
+for the emission-point rationale.
 """
 
 from pathlib import Path
+import importlib.util
 import sys
+
+# UI-77 (v9.13.0): repo root, anchored to this script's own location (this
+# script lives at <repo_root>/scripts/verify-installation.py). Used ONLY by
+# the new SIEM emission call below -- every pre-existing check in this
+# module already resolves its own paths independently (e.g. REQUIRED_FILES
+# is checked via bare relative Path(file_path), CWD-relative by design; see
+# that loop below).
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# UI-77 (v9.13.0): lazy, guarded SIEM emission shim (SIEM design §5.1
+# "host_integrity" row + §5.4 fail-soft contract). Same importlib.util
+# spec-from-path pattern already used by this script's sibling
+# scripts/validate-protocol.py for its own `_siem_emit` shim (UI-74) --
+# `scripts/siem_emit.py` is a stdlib-only SIBLING file in the same
+# directory. Absence, or ANY failure while loading it, must never affect
+# this script's own behavior -- `_siem_emit` is simply `None` in that case,
+# and the one call site below additionally wraps its own `emit()` call in a
+# try/except (belt-and-braces on top of `emit()`'s own internal fail-soft
+# boundary, SIEM design §5.4 item 5).
+_SIEM_EMIT_MODULE_NAME = "dzp_siem_emit_module"
+try:
+    _siem_spec = importlib.util.spec_from_file_location(
+        _SIEM_EMIT_MODULE_NAME, Path(__file__).resolve().parent / "siem_emit.py"
+    )
+    if _siem_spec is not None and _siem_spec.loader is not None:
+        _siem_emit = importlib.util.module_from_spec(_siem_spec)
+        sys.modules[_SIEM_EMIT_MODULE_NAME] = _siem_emit
+        _siem_spec.loader.exec_module(_siem_emit)
+    else:
+        _siem_emit = None
+except (ImportError, OSError, SyntaxError):
+    sys.modules.pop(_SIEM_EMIT_MODULE_NAME, None)
+    _siem_emit = None
+
+
+def _siem_describe_integrity_violation(reason: str) -> dict:
+    """UI-77: pure mapping from one `file_integrity.verify_file_integrity()`
+    violation reason string to a SIEM `system.integrity_drift`
+    severity/outcome pair. Both violation classes this module produces
+    ("FILE MISSING", "TAMPERED (expected: ...)") represent an equally
+    serious compromise of a `PROTECTED_FILES` entry -- there is no
+    less-severe reading of either -- so both map identically. `reason` is
+    accepted (not just ignored) so a future violation class can be
+    distinguished here without touching any call site. Pure function, zero
+    I/O.
+    """
+    return {"severity": "critical", "outcome": "fail"}
+
+
+def _siem_emit_release_readiness_host_integrity(violations: dict) -> None:
+    """UI-77: fail-soft SIEM emission for the release-readiness file-integrity
+    gate (SIEM design §5.1 `host_integrity` row, §5.4 fail-soft contract).
+    Called ONLY when `mod.verify_file_integrity()` actually ran a real
+    baseline comparison (never on the "control module absent" or "no
+    baseline yet" paths in `verify_file_integrity_gate()` below, where
+    nothing was genuinely compared) -- see that function's own call site.
+    A no-op (zero I/O beyond the guard checks) when `violations` is empty,
+    matching the "quiet when clean" policy `brain.py`'s own `host_integrity`
+    wiring established for `brain doctor`/`repair-perms`.
+
+    Emits one `system.integrity_drift` event PER violated file --
+    `PROTECTED_FILES` entries are already repo-relative path strings (e.g.
+    `"CLAUDE.md"`, `"protocol/gojo.agent.md"`), the one `host_integrity`
+    invocation point whose subject matter genuinely IS inside the repo
+    tree, so `path_scope` is populated directly, unlike `cortex.repair`'s
+    off-repo Cortex-data-dir paths (see `brain.py::
+    _siem_emit_repair_host_integrity`'s docstring for that contrast).
+    """
+    if _siem_emit is None or not violations:
+        return
+    for filepath, reason in violations.items():
+        finding = _siem_describe_integrity_violation(reason)
+        try:
+            _siem_emit.emit(
+                event_class="system",
+                type="system.integrity_drift",
+                severity=finding["severity"],
+                source_component="host_integrity",
+                outcome=finding["outcome"],
+                path_scope=filepath,
+                repo_root=REPO_ROOT,
+            )
+        except Exception:
+            pass
+
 
 # Complete file manifest
 REQUIRED_FILES = {
@@ -92,7 +185,10 @@ REQUIRED_FILES = {
     'docs/reference/AUTHORIZATION_PROTOCOL.md': 'Reference',
     'docs/reference/DOMAIN_ZERO_RESEARCH_AND_SKILLS_GUIDE.md': 'Reference',
     'docs/reference/INSTRUCTION_CONFIRMATION_PROTOCOL.md': 'Reference',
-    'docs/reference/MIGRATION_GUIDE_TEMPLATE.md': 'Reference',
+    # BUG-VERIFYMIGRATIONREF-9.13.0-001: docs/reference/MIGRATION_GUIDE_TEMPLATE.md
+    # is maintainer-internal release-authoring tooling, excluded from the published
+    # distro since 9.12.0 (publish-manifest.yaml exclude_subpaths). It must NOT be
+    # required here: every fresh install would fail verification on it.
     'docs/reference/playwright.md': 'Reference',
     'docs/reference/REALITY_CHECK.md': 'Reference',
 
@@ -208,7 +304,9 @@ def verify_installation():
         print("[OK] INSTALLATION COMPLETE - All required files present")
         print()
         print("Next steps:")
-        print("1. Run: python scripts/sync-templates.py")
+        print("1. Initialize working state files from their templates (copy each")
+        print("   .template.* to its working name only if the working file is missing;")
+        print("   see AI_INSTRUCTIONS.md section 4, which carries the sync script)")
         print("2. Read: ./CLAUDE.md")
         return 0
 
@@ -366,6 +464,13 @@ def verify_file_integrity_gate(init_if_missing: bool = False, require_baseline: 
     except RuntimeError as e:
         print(f"[FAIL] Integrity verification error: {e}")
         return 1
+
+    # UI-77: last-step-only, fail-soft SIEM emission (SIEM design §5.1
+    # "host_integrity" row's "release-readiness checks" invocation point).
+    # A real baseline comparison has now genuinely run -- fires only if it
+    # found something (see _siem_emit_release_readiness_host_integrity()'s
+    # own "quiet when clean" no-op on an empty `violations` dict).
+    _siem_emit_release_readiness_host_integrity(violations)
 
     if violations:
         print(f"[FAIL] INTEGRITY VIOLATIONS DETECTED ({len(violations)}):")

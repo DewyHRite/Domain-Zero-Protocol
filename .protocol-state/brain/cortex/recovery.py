@@ -10,6 +10,11 @@ _GEN_FILE = "key-generation.json"
 _GEN_LOCK = "key-generation.lock"
 _HIGH_WATER_FILE = "content-refs.highwater"
 _LOCK_TTL = 900
+# AMD10-55b4 (G8 reporting half, SEC-KEYESCROW-9.13.0-P2-001): non-secret
+# durable record of the LAST successful round-trip verification of an
+# exported wrapped escrow artifact -- see write_escrow_verification()'s own
+# docstring for exactly what "verified" means and does not mean.
+_ESCROW_VERIFICATION_FILE = "escrow-verification.json"
 
 
 @dataclass
@@ -30,6 +35,36 @@ class RecoveryManifest:
     # on-disk manifests lacking this key still reconstruct via read_manifest()
     # (RecoveryManifest(**json)) because the field defaults to "".
     table_meta: str = ""
+    # ISS-BACKUPFRESHRACE-9.13.0-001 T1 (v9.13.0, A18-3): the content_generation
+    # value read from the LIVE brain.db at the moment this backup was taken,
+    # stamped as a string (matches every other numeric-as-string field in this
+    # dataclass, e.g. schema_version). "" (the additive-field default) means
+    # EITHER a backup taken before this field existed OR the live read
+    # failed/found the counter absent at backup time -- both are treated
+    # identically by is_backup_current() as "unknown, never silently current"
+    # (Store.backup_db()'s / is_backup_current()'s own docstrings carry the
+    # full fail-closed contract). Appended LAST, same additive discipline as
+    # table_meta above -- old on-disk manifests lacking this key still
+    # reconstruct via read_manifest() because the field defaults to "".
+    content_generation: str = ""
+    # AMD10-102a1 (SEC-GATECOMMIT-9.13.0-P1-004, Megumi condition 6b): HOW this backup
+    # was made. "snapshot" = the SQLite online backup API (one transactionally
+    # consistent snapshot, the generation read from the finished destination);
+    # "" (the additive default) = the pre-102a1 `shutil.copy2` method, whose bytes
+    # may be torn under a concurrent writer and whose tear `PRAGMA integrity_check`
+    # cannot detect (spike T5: 0 problems on 10 of 10 torn copies). Currency
+    # (`is_backup_current`) accepts only "snapshot" backups, so after the upgrade
+    # the first Forget or reset asks for a fresh snapshot backup (the safe
+    # direction); restoring a legacy-method backup warns that its internal
+    # consistency cannot be verified. Appended LAST with a default, same additive
+    # discipline as the fields above.
+    method: str = ""
+    # AMD10-102a1 (SEC-GATECOMMIT-9.13.0-P2-005): the live store's restore epoch (32 hex)
+    # at the moment this backup was taken, "" for a store that never had one or a manifest
+    # written before this field existed. `is_backup_current` requires epoch AND generation
+    # equality, so a restore or reset (which regenerate the epoch) makes every earlier
+    # backup, mirror copy and hand-copied file non-current even at an equal generation.
+    restore_epoch: str = ""
 
 
 def _manifest_path(t: Path) -> Path:
@@ -88,6 +123,57 @@ def sha256_digest(path: Path) -> str:
         for chunk in iter(lambda: f.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def read_escrow_verification(data_dir) -> "dict | None":
+    """AMD10-55b4 (G8 reporting half, SEC-KEYESCROW-9.13.0-P2-001): read the
+    non-secret durable record `write_escrow_verification()` writes. Returns
+    None if the record does not exist, or is missing/corrupt (fail-soft --
+    a corrupt/partial record is treated identically to "no verified escrow
+    exists", never raised, since this feeds an ADVISORY status report, not a
+    security gate).
+    """
+    p = Path(data_dir) / _ESCROW_VERIFICATION_FILE
+    if not p.exists():
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def write_escrow_verification(
+    data_dir, *, install_id: str, key_generation: "str | None", artifact_sha256: str, verified_utc: str,
+) -> Path:
+    """AMD10-55b4 (G8 reporting half, SEC-KEYESCROW-9.13.0-P2-001): persist a
+    NON-SECRET durable record that a wrapped escrow artifact round-trip-
+    verified successfully. Called ONLY by `cortex.crypto.
+    key_export_verify_and_record()`, and ONLY after that function has
+    already decrypted the just-written artifact with the SAME passphrase
+    used to create it and confirmed the recovered key matches exactly byte
+    for byte -- this function itself performs no verification and trusts its
+    caller's contract completely (mirrors `write_manifest()`'s own division
+    of labor: compute decides, this writes).
+
+    NEVER stores the key, the passphrase, the artifact's own bytes, or
+    anything else secret-shaped -- only the artifact's sha256 digest (an
+    irreversible fingerprint, the same field `RecoveryManifest.
+    integrity_digest` already discloses for every export), the install/
+    key-generation identifiers (already-public metadata via `brain status`),
+    and a measured UTC timestamp.
+    """
+    data_dir = Path(data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    p = data_dir / _ESCROW_VERIFICATION_FILE
+    record = {
+        "schema": 1,
+        "install_id": install_id,
+        "key_generation": key_generation,
+        "artifact_sha256": artifact_sha256,
+        "verified_utc": verified_utc,
+    }
+    _atomic_write(p, json.dumps(record, indent=2) + "\n")
+    return p
 
 
 def current_install_id(data_dir) -> str:
@@ -331,8 +417,8 @@ def verify_owner_only(path: Path) -> bool:
 # NOISE CONTROL for the existing-path warning below: data_dir()/memories_dir()/
 # model_cache()/db_path.parent are called on EVERY Cortex operation, and EVERY
 # pre-v9.12.0 install's directories (created by the old bare mkdir, no
-# restrictive mode) will fail verify_owner_only() forever until an operator or
-# Wave B4's repair tooling fixes them. A per-CALL warnings.warn() was measured
+# restrictive mode) will fail verify_owner_only() forever until an operator
+# runs `brain repair-perms` (Wave B4's sanctioned repair tooling). A per-CALL warnings.warn() was measured
 # during this fix's own test development to fire dozens of times per pytest
 # file (each test's tmp_path is a distinct never-before-seen "existing,
 # non-owner-only" directory) -- the same shape of flood would hit every real
@@ -370,7 +456,9 @@ def ensure_owner_only_dir(path: Path) -> None:
     live, possibly in-use data directory (deciding whether concurrent
     readers/writers are safe to interrupt, whether content written under the
     old mode also needs attention, etc.) is new machinery this function
-    deliberately does not invent; B4 owns that repair decision. This mirrors
+    deliberately does not invent. The sanctioned, operator-run repair is `brain repair-perms`
+    (v9.12.0 Wave B4, `SEC-CORTEXSTOR-9.12.0-001`), and the warning below names it
+    (`ISS-REPAIRPERMSREACH-9.13.0-001`). This mirrors
     validate_data_dir()'s existing warnings.warn() pattern in paths.py for
     the analogous "detected but not silently overridden" unsafe-path case.
 
@@ -390,9 +478,10 @@ def ensure_owner_only_dir(path: Path) -> None:
                     "directories in this session) exist with a non-owner-only "
                     "mode; SEC-001 (CWE-732) hardening only applies at "
                     "directory creation time -- pre-existing directories were "
-                    "NOT modified (v9.12.0 Wave B4 tracks the repair decision; "
-                    "see recovery.ensure_owner_only_dir's docstring). Further "
-                    "occurrences are not repeated this process.",
+                    "NOT modified. To repair them run `brain repair-perms` (a "
+                    "dry run unless you add --yes; a pre-repair manifest is "
+                    "written first). Further occurrences are not repeated this "
+                    "process.",
                     # CodeRabbit round-1 (PR #116, Ruff B028): attribute the
                     # warning to the CALLER (paths.data_dir(), Store.__init__,
                     # etc.), not to this line inside recovery.py -- the

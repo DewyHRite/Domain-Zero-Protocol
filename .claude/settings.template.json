@@ -1,6 +1,8 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
-  "_template_notice": "Sanitized DZP starter for .claude/settings.json. Copy this file to .claude/settings.json (which is gitignored) and adjust. The SessionEnd hook auto-refreshes the DZP Cortex index after each session (fail-soft, lock-guarded, 30s timeout). POSIX hosts: change the hook command to 'bash scripts/brain-index-hook.sh'. Remove the brain allow-entries you do not want.",
+  "_template_notice": "Sanitized DZP starter for .claude/settings.json. Copy this file to .claude/settings.json (which is gitignored) and adjust. The SessionEnd hook auto-refreshes the DZP Cortex index after each session (fail-soft, lock-guarded). The hook command PREFERS PowerShell 7 (pwsh) and FALLS BACK to Windows PowerShell 5.1 (powershell.exe) when pwsh is not installed -- stock Windows ships only 5.1, so the previous pwsh-only command meant a consumer without PowerShell 7 got a hook that never ran at all, silently (ISS-HOOKTEMPLPWSH-9.13.0-001). The selection is done INSIDE powershell.exe (always present on Windows) rather than with a shell '||' operator, so the single command string behaves identically whether your harness runs it through cmd.exe, bash, Windows PowerShell, or pwsh. brain-index-hook.ps1 itself supports both hosts (ISS-HOOKPS51-9.13.0-001). POSIX hosts: change the hook command to 'bash scripts/brain-index-hook.sh'. Remove the brain allow-entries you do not want.",
+  "_template_notice_indexing": "Indexing bounds and interpreter (v9.13.0). TIMEOUT: the hook no longer uses a 30s ceiling -- a real incremental index was measured at ~37s, so 30s tree-killed healthy indexers (ISS-HOOKTIMEOUTSHORT-9.13.0-001). It now kills on lack of PROGRESS (no new indexer output for DZP_INDEX_HOOK_IDLE_SECONDS, default 180 -- corpus-size-independent), with DZP_INDEX_HOOK_TIMEOUT_SECONDS (default 900, matching the Cortex stale-lock contract) only as a backstop. INTERPRETER: if 'brain status' reports 'Index hook: WARNING ... no python3/python interpreter found', set the DZP_PYTHON_EXE environment variable to a Python 3.9+ executable. This is common on stock Windows, where the only 'python' on PATH is the Microsoft Store app-execution-alias stub, which hangs instead of running (ISS-HOOKNOPYFOUND-9.13.0-001); the hook also tries the 'py' launcher automatically before giving up.",
+  "_template_notice_delete_guard": "G5 harness delete guard (v9.13.0, AMD10-55, ISS-LIVEDATADIRDELETE-9.13.0-001). PreToolUse hook on Bash and PowerShell: blocks (exit 2, reason on stderr) a recursive-delete command whose target resolves to the per-user Cortex root (or a non-throwaway child), the G3 backup mirror, or this project's .protocol-state/.dzp-domain/.dzp-killswitch/.git. THIS IS A TRIPWIRE, NOT A SANDBOX -- see docs/guides/CORTEX_DATA_SAFETY.md for what it does and does not cover. No agent-readable bypass exists; disable it by removing the PreToolUse block below. POSIX hosts: change the hook command to 'bash scripts/hooks/dzp_delete_guard.sh'.",
   "permissions": {
     "allow": [
       "Bash(scripts/brain.sh status)",
@@ -12,10 +14,24 @@
     ]
   },
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/hooks/dzp_delete_guard.ps1" }
+        ]
+      },
+      {
+        "matcher": "PowerShell",
+        "hooks": [
+          { "type": "command", "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/hooks/dzp_delete_guard.ps1" }
+        ]
+      }
+    ],
     "SessionEnd": [
       {
         "hooks": [
-          { "type": "command", "command": "pwsh -NoProfile -File scripts/brain-index-hook.ps1" }
+          { "type": "command", "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"if (Get-Command pwsh -ErrorAction SilentlyContinue) { pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/brain-index-hook.ps1 } else { & scripts/brain-index-hook.ps1 }\"" }
         ]
       }
     ]

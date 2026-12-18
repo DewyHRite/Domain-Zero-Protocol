@@ -170,6 +170,7 @@ def build_envelope(
     alert_needed: bool = False,
     alert_reasons: Optional[List[str]] = None,
     ambiguous_boundary_timestamp: bool = False,
+    record_rotation: Optional[Dict] = None,
 ) -> Dict:
     """Compose one ADR D5 time envelope. Pure function -- no I/O.
 
@@ -226,6 +227,14 @@ def build_envelope(
             the genuine "no previous session boundary available" case, so a
             consumer can tell "there is no prior session" apart from "there
             IS a prior session but its timestamp is not trusted."
+        record_rotation: FEAT-RECORDROTATION-9.13.0-001 (A9.11). The
+            caller's already-computed protected-record rotation advisory
+            summary -- `{"due": [...], "critical": [...]}` (record keys from
+            `rotation.advisory_json()`), or `None` when the advisory itself
+            could not be computed. This module never computes the advisory;
+            it only renders the caller's result. `None` here is a degraded
+            ADVISORY, never a degraded ENVELOPE -- it does not affect
+            `envelope_status` or any other field.
 
     Returns:
         A dict matching the ADR's `envelope_schema: 1` field table exactly.
@@ -368,6 +377,7 @@ def build_envelope(
         "late_night": late_night_out,
         "alert": alert_out,
         "clock_health": clock_health,
+        "record_rotation": record_rotation,
     }
 
 

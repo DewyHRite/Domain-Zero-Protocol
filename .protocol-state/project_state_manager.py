@@ -28,6 +28,13 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 from contextlib import contextmanager
 
+try:
+    import yaml
+    _YAML_AVAILABLE = True
+except ImportError:  # pragma: no cover - PyYAML is a declared dep (requirements-dev.txt)
+    yaml = None  # type: ignore[assignment]
+    _YAML_AVAILABLE = False
+
 # ISS-083: local write-attestation (fail-soft; module lives alongside this
 # one in .protocol-state/). Absence must never break state read/write.
 try:
@@ -60,12 +67,57 @@ from time_provider import TimeProvider
 # below now reads from, instead of a second, independently-hardcoded copy
 # of the same 7 literals (the exact four-independently-drifting-copies
 # pattern IMPL-004 named).
-from timing_policy import TIMING_POLICY_DEFAULTS
+#
+# CODE-SESSIONSTATE-9.13.0-001 (Yuuji, AMD10-42): `default_session_metrics()`
+# is the SAME kind of plain, YAML-free factory -- importing it does not
+# reintroduce the heavier config-loader coupling either. This closes the
+# sibling recurrence of the exact same drift class, this time for the
+# `session_metrics` dict (see that function's docstring in timing_policy.py).
+from timing_policy import TIMING_POLICY_DEFAULTS, default_session_metrics
 
 # Lock configuration constants
 LOCK_TIMEOUT_SECONDS = 30
 LOCK_RETRY_DELAY_SECONDS = 0.1
 LOCK_MAX_RETRIES = 300  # 30 seconds / 0.1 second delay
+
+# ISS-STATEWRITECONTENTION-9.13.0-001 (Yuuji, AMD10-42): `_atomic_write()`'s
+# `os.replace()` call gets a small, BOUNDED retry-with-backoff, scoped
+# EXCLUSIVELY to this narrow transient class -- a Windows `PermissionError`
+# carrying `winerror` 5 ("Access is denied") or 32 ("The process cannot
+# access the file because it is being used by another process"), observed
+# twice in one session (2026-09-06) while another reader (OneDrive sync, or
+# any other process) briefly held a share handle across the rename. Every
+# OTHER exception -- including a `PermissionError` for any other reason, on
+# any platform -- is NEVER treated as transient and always propagates on the
+# first attempt, unretried, into `_atomic_write()`'s existing SEC-015
+# temp-file cleanup path. The watcher's own read pattern
+# (`cortex_ui/service/watcher.py:50-55`) was independently confirmed to
+# already avoid holding an exclusive lock, so this fix hardens the WRITE
+# side rather than "fixing" a reader that was not the actual defect.
+_ATOMIC_WRITE_MAX_RETRIES = 4
+_ATOMIC_WRITE_RETRY_BACKOFF_SECONDS = 0.1
+
+
+def _is_transient_windows_sharing_violation(exc: BaseException) -> bool:
+    """True ONLY for the narrow transient-sharing-violation class this retry
+    exists for. Never true for a `PermissionError` lacking a `winerror`
+    attribute (e.g. every POSIX `PermissionError`), never true for a
+    `winerror` outside `{5, 32}`, and never true for any non-`PermissionError`
+    exception (including a plain `OSError`)."""
+    if not isinstance(exc, PermissionError):
+        return False
+    winerror = getattr(exc, "winerror", None)
+    return winerror in (5, 32)
+
+
+# ISS-CASCADEMISS-9.13.0-001: fallback used ONLY when protocol.config.yaml
+# cannot be read/parsed (missing PyYAML, missing file, malformed YAML, or a
+# missing/malformed `versioning.protocol_version` key). Deliberately NOT a
+# plausible real release number -- a fresh-install default that silently
+# looked like a valid (if stale) version would recreate exactly the bug this
+# fix closes. Any consumer seeing this literal knows immediately that the
+# config read failed rather than that a version cascade was missed.
+_PROTOCOL_VERSION_FALLBACK_UNREADABLE = "0.0.0-config-unreadable"
 
 
 class ProjectStateManager:
@@ -158,6 +210,66 @@ class ProjectStateManager:
 
         # Migration lock file (SEC-024)
         self.migration_lock_path = self.state_dir / ".migration.lock"
+
+    def _canonical_protocol_version(self) -> str:
+        """Single source of truth for the fresh-install `protocol_version`
+        stamp: `protocol.config.yaml::versioning.protocol_version`, read
+        live on every call (not cached at import/construction time).
+
+        ISS-CASCADEMISS-9.13.0-001: `_load_project_state_internal()`'s
+        FileNotFoundError branch and `_default_session_tracking()` both
+        independently hardcoded this value as a string literal, so the
+        v9.13.0 version cascade (which only updates the canonical config
+        stamp) silently left both two releases stale. Deriving from the
+        config here means a FUTURE cascade that bumps
+        `protocol.config.yaml` automatically carries both call sites with
+        it -- there is no second literal left to miss.
+
+        Deliberately resolved relative to THIS MODULE's own file location
+        (`<repo_root>/.protocol-state/project_state_manager.py` -> two
+        parents up is `<repo_root>`), NOT `self.protocol_root`.
+        `protocol_root` is a caller-supplied working directory for reading
+        and writing STATE files, and legitimately points elsewhere in
+        isolated test fixtures (e.g. a tmp_path with no config file at
+        all) -- but "which codebase install this module's source came
+        from, and therefore which protocol_version it currently ships" is
+        a property of the module's own location on disk, not of wherever
+        a caller happens to be storing state for a given instance. This
+        matches how `tests/test_project_state_version_default.py`'s own
+        `canonical_protocol_version` fixture resolves its comparison
+        value: from the real repo root via `Path(__file__)`, never via a
+        constructor argument.
+
+        Never raises: on any failure (PyYAML unavailable, config missing,
+        malformed YAML, missing/malformed `versioning.protocol_version`
+        key) this prints a loud warning to stderr and returns
+        `_PROTOCOL_VERSION_FALLBACK_UNREADABLE`, an obviously-not-a-real
+        version string so a config-read failure can never be mistaken for
+        a live, current stamp.
+        """
+        module_repo_root = Path(__file__).resolve().parent.parent
+        config_path = module_repo_root / "protocol.config.yaml"
+        if not _YAML_AVAILABLE:
+            print(
+                "[WARN] PyYAML unavailable -- cannot read protocol.config.yaml "
+                "for protocol_version; using fallback marker.",
+                file=sys.stderr,
+            )
+            return _PROTOCOL_VERSION_FALLBACK_UNREADABLE
+        try:
+            with open(config_path, "r", encoding="utf-8") as f:
+                config = yaml.safe_load(f)
+            version = config["versioning"]["protocol_version"]
+            if not isinstance(version, str) or not version:
+                raise ValueError(f"non-string/empty protocol_version: {version!r}")
+            return version
+        except Exception as e:
+            print(
+                f"[WARN] Failed to read protocol_version from {config_path} "
+                f"({type(e).__name__}: {e}); using fallback marker.",
+                file=sys.stderr,
+            )
+            return _PROTOCOL_VERSION_FALLBACK_UNREADABLE
 
     @contextmanager
     def _file_lock(self, file_path: Path, mode: str = 'r'):
@@ -404,6 +516,11 @@ class ProjectStateManager:
             target_file: Target file path
 
         Security Fix: SEC-014 (fsync before replace), SEC-015 (temp file cleanup)
+        ISS-STATEWRITECONTENTION-9.13.0-001 (Yuuji, AMD10-42): bounded
+        retry-with-backoff around `os.replace()`, scoped EXCLUSIVELY to a
+        transient Windows sharing violation (see
+        `_is_transient_windows_sharing_violation()` above this class) --
+        every other exception propagates on the first attempt, unretried.
 
         Note: This method should be called within an _exclusive_lock() context
         to ensure atomic read-modify-write operations.
@@ -424,8 +541,35 @@ class ProjectStateManager:
                 os.fsync(tmp_file.fileno())
                 tmp_path = tmp_file.name
 
-            # Atomic replace
-            os.replace(tmp_path, target_file)
+            # Atomic replace, with a bounded retry for the narrow transient
+            # Windows sharing-violation class this fix targets
+            # (ISS-STATEWRITECONTENTION-9.13.0-001) -- e.g. OneDrive sync or
+            # another reader briefly holding a share handle across the
+            # rename. The target file is never touched until os.replace()
+            # actually succeeds, so atomicity is preserved on every retry
+            # (no partial file is ever possible); every OTHER exception
+            # (including a PermissionError for any other reason) propagates
+            # immediately on the FIRST attempt into the except block below.
+            attempt = 0
+            while True:
+                try:
+                    os.replace(tmp_path, target_file)
+                    break
+                except OSError as replace_exc:
+                    if (
+                        not _is_transient_windows_sharing_violation(replace_exc)
+                        or attempt >= _ATOMIC_WRITE_MAX_RETRIES
+                    ):
+                        raise
+                    attempt += 1
+                    print(
+                        f"[!] ISS-STATEWRITECONTENTION-9.13.0-001: transient sharing "
+                        f"violation replacing {target_file.name} "
+                        f"(retrying, attempt {attempt}/{_ATOMIC_WRITE_MAX_RETRIES}): "
+                        f"{replace_exc}",
+                        file=sys.stderr,
+                    )
+                    time.sleep(_ATOMIC_WRITE_RETRY_BACKOFF_SECONDS * attempt)
         except Exception:
             # SEC-015 fix: Clean up temp file on error
             if tmp_path and os.path.exists(tmp_path):
@@ -537,11 +681,26 @@ class ProjectStateManager:
         except FileNotFoundError:
             # Fresh install - create default state structure
             return {
-                "protocol_version": "9.12.1",
+                "protocol_version": self._canonical_protocol_version(),
                 "session_tracking": {},
                 "troubleshooting": {"sessions": [], "metadata": {"total_sessions_all_time": 0}},
                 "agent_invocation_tracking": {},
-                "tier_tracking": {}
+                "tier_tracking": {},
+                # DZP-Train (v9.13.0, spec residual R-6, docs/superpowers/specs/
+                # 2026-08-12-dzp-train-skill-design.md): a genuinely empty {}
+                # here (mirroring the other fresh-install namespaces above) is
+                # deliberately tolerated as "no train has ever started" by
+                # get_train_tracking() below -- see that method's raw == {}
+                # branch. Kept as a bare {} literal (not a full
+                # _default_train_tracking() shape) for the same reason the
+                # sibling namespaces above are bare {} too: this dict is the
+                # "nothing has been consolidated/initialized yet" shape, not
+                # the "namespace initialized with defaults" shape -- the two
+                # are deliberately distinct so a genuinely-untouched fresh
+                # install is trivially distinguishable from one that has
+                # already written (and could therefore have corrupted) a
+                # real train_tracking block.
+                "train_tracking": {}
             }
 
     def save_project_state(self, state: Dict[str, Any]) -> None:
@@ -882,6 +1041,304 @@ class ProjectStateManager:
             state["work_streak"] = data
             self._atomic_write(state, self.project_state_file)
 
+    # =========================================================================
+    # TRAIN TRACKING (v9.13.0 -- docs/superpowers/specs/2026-08-12-dzp-train-
+    # skill-design.md §6, and its executable counterpart protocol/skills/
+    # dzp-train.md §4. Mirrors the WORK STREAK section immediately above:
+    # same three-method namespace-accessor shape (get_/update_/_default_),
+    # same atomic-lock discipline (update_* holds _exclusive_lock() through
+    # the entire read-modify-write cycle), and -- because this namespace
+    # AUTHORIZES autonomous per-task git commits and agent dispatches, a
+    # strictly HIGHER-stakes surface than the read-only work_streak gate --
+    # the SAME fail-closed philosophy as _work_streak_is_internally_
+    # consistent()/get_work_streak() (ADR D7.6 precedent), adapted to this
+    # namespace's own corruption classes (schema-version mismatch;
+    # unparseable gates/phase_cursor timestamp; an out-of-enum
+    # task_ledger.state) rather than duplicated verbatim, since train_tracking
+    # has no work_streak-style "genuinely pre-migration file" tolerance case
+    # to preserve -- it is a brand-new namespace with exactly one tolerated
+    # absence shape (see get_train_tracking() below).
+    # =========================================================================
+
+    _TRAIN_TRACKING_SCHEMA_VERSION = 1
+
+    # Spec §6 "History bounding": hard cap of the last 20 closed trains in
+    # `history`; older entries are pruned ON WRITE (enforced inside
+    # update_train_tracking(), never left to callers), with cumulative
+    # counts preserved in `history_summary` so long-run statistics are not
+    # lost -- only the per-train narrative detail.
+    _TRAIN_HISTORY_HARD_CAP = 20
+
+    # Spec §6 schema (v1) `task_ledger[].state` enumerated set, and the skill
+    # file's (protocol/skills/dzp-train.md §4) non-skippable invariant 6
+    # verbatim: "pending|dispatched|delivered|approved|committed".
+    _TRAIN_LEDGER_STATES = frozenset(
+        {"pending", "dispatched", "delivered", "approved", "committed"}
+    )
+
+    # SEC-DZPTRAIN-9.13.0-005 (Megumi, AMD16-1 review 2026-09-10): the
+    # `active_train.park` enums, mirroring dzp_train.PARK_WAKE_PROVIDERS /
+    # PARK_CLOSERS -- deliberately DUPLICATED, not imported, for the same
+    # reason _TRAIN_LEDGER_STATES mirrors dzp_train.TASK_LEDGER_STATES (that
+    # module must stay free of this module's lock/attestation/clock chain).
+    # tests/test_dzp_train_park.py pins both pairs against each other.
+    _TRAIN_PARK_WAKE_PROVIDERS = frozenset({"claude-code-cron", "none"})
+    _TRAIN_PARK_CLOSERS = frozenset({"wake", "manual", "session-start-go"})
+
+    # SEC-TRAIN-9.13.0-001 (Toji 2026-08-13 audit, AI-002): the closed
+    # `active_train.station` enum, verbatim from protocol/skills/dzp-train.md
+    # §6's own sample schema block ("spec|plan|plan-review|run|final-audit|
+    # awaiting-disposition|complete|aborted") -- this field was PREVIOUSLY
+    # never checked against any known value at all.
+    _TRAIN_STATIONS = frozenset(
+        {
+            "spec",
+            "plan",
+            "plan-review",
+            "run",
+            "final-audit",
+            "awaiting-disposition",
+            "complete",
+            "aborted",
+        }
+    )
+
+    # SEC-TRAIN-9.13.0-001 (Toji 2026-08-13 audit, AI-002): stations only
+    # reachable BY PASSING THROUGH Station 4 (RUN) -- per dzp-train.md's own
+    # strictly sequential lifecycle (SPEC -> PLAN -> PLAN-REVIEW ->
+    # [GATE 3: "go"] -> RUN -> FINAL AUDIT -> DISPOSITION), reaching any one
+    # of these requires GATE 1 (spec_approved_utc), GATE 2
+    # (plan_approved_utc), AND GATE 3 (activated_utc) to have ALL already
+    # fired. `"aborted"` is deliberately EXCLUDED: a train may abort from
+    # ANY station, including before GATE 1 ever fired (e.g. aborted during
+    # SPEC), so a null gate at that station is not itself disqualifying.
+    _TRAIN_STATIONS_REQUIRING_FULL_GATE_HISTORY = frozenset(
+        {"run", "final-audit", "awaiting-disposition", "complete"}
+    )
+
+    def _default_train_tracking(self) -> Dict[str, Any]:
+        """Default/empty train_tracking record -- no train ever started, or
+        (get_train_tracking() only) a synthetic placeholder shape used to
+        carry the fail-closed markers when a PRESENT block fails validation.
+        `resume_blocked` is this namespace's `high_risk_block_active`
+        equivalent: the one boolean every consumer (the /dzp-train resume
+        skill instructions, and any future orchestration code) MUST check
+        before treating "no active_train" as trustworthy."""
+        return {
+            "schema": self._TRAIN_TRACKING_SCHEMA_VERSION,
+            "active_train": None,
+            "history": [],
+            "history_summary": {"total_trains_closed": 0},
+            "resume_blocked": False,
+            "last_updated": None,
+        }
+
+    def _train_tracking_is_internally_consistent(self, record: Any) -> bool:
+        """Fail-closed internal-consistency check, mirroring
+        _work_streak_is_internally_consistent()'s discipline: a
+        schema-version mismatch, an out-of-enum `active_train.station`, an
+        unparseable UTC-instant field anywhere under `active_train.gates` /
+        `active_train.phase_cursor`, a `task_ledger` entry whose `state` is
+        outside `_TRAIN_LEDGER_STATES`, a malformed `active_train.park`
+        (SEC-DZPTRAIN-9.13.0-005: non-dict; unparseable `at_utc` /
+        `resume_at_utc`; unparseable `closed_utc`; `closed_by` outside
+        `_TRAIN_PARK_CLOSERS`; a half-closed park where exactly one of
+        `closed_utc`/`closed_by` is null; `wake.provider` outside
+        `_TRAIN_PARK_WAKE_PROVIDERS`; or a non-list `park_history`) -- a
+        corrupted park must trip `resume_blocked`, never surface later as a
+        raw ValueError from dzp_train.park_state() at a call site that was
+        told to trust this read -- OR a station at/after RUN reached
+        with any preceding gate timestamp still null (SEC-TRAIN-9.13.0-001,
+        Toji 2026-08-13 audit finding AI-002 -- protocol/skills/dzp-train.md
+        Station 4's own documented entry condition: GATE 1/2/3 must all
+        have already fired) are each INDEPENDENTLY disqualifying -- any one
+        of them means this record fails closed rather than being trusted
+        as-is. Reuses the SAME `_parse_utc_or_none()` static helper the
+        work-streak check uses (single source of truth for "what counts as
+        a parseable UTC-instant string" across both fail-closed contracts
+        in this module)."""
+        if not isinstance(record, dict):
+            return False
+        if record.get("schema") != self._TRAIN_TRACKING_SCHEMA_VERSION:
+            return False
+
+        history = record.get("history", [])
+        if not isinstance(history, list):
+            return False
+
+        active_train = record.get("active_train")
+        if active_train is None:
+            return True
+        if not isinstance(active_train, dict):
+            return False
+
+        station = active_train.get("station")
+        if station not in self._TRAIN_STATIONS:
+            return False
+
+        gates = active_train.get("gates") or {}
+        if not isinstance(gates, dict):
+            return False
+        gate_values: Dict[str, Any] = {}
+        for key in ("spec_approved_utc", "plan_approved_utc", "activated_utc"):
+            value = gates.get(key)
+            if value is not None and self._parse_utc_or_none(value) is None:
+                return False
+            gate_values[key] = value
+
+        if station in self._TRAIN_STATIONS_REQUIRING_FULL_GATE_HISTORY:
+            # SEC-TRAIN-9.13.0-001: reaching RUN or any later station is
+            # only possible once GATE 1, GATE 2, AND GATE 3 have all
+            # recorded a timestamp -- a null value here means either
+            # corrupted/hand-edited state, or a resume attempt against a
+            # ledger that never legitimately reached this station. Either
+            # way it must fail closed, never be trusted as "not yet
+            # provided."
+            for key in ("spec_approved_utc", "plan_approved_utc", "activated_utc"):
+                if gate_values[key] is None:
+                    return False
+
+        phase_cursor = active_train.get("phase_cursor") or {}
+        if not isinstance(phase_cursor, dict):
+            return False
+        pc_value = phase_cursor.get("last_phase_close_utc")
+        if pc_value is not None and self._parse_utc_or_none(pc_value) is None:
+            return False
+
+        task_ledger = active_train.get("task_ledger", [])
+        if not isinstance(task_ledger, list):
+            return False
+        for entry in task_ledger:
+            if not isinstance(entry, dict):
+                return False
+            if entry.get("state") not in self._TRAIN_LEDGER_STATES:
+                return False
+
+        # SEC-DZPTRAIN-9.13.0-005: `park` is durable state inside the one
+        # namespace that authorizes unattended resume; it is held to the
+        # same fail-closed bar as every field above. Absent (None) is the
+        # ordinary "never parked" case and is fine.
+        park = active_train.get("park")
+        if park is not None:
+            if not isinstance(park, dict):
+                return False
+            for key in ("at_utc", "resume_at_utc"):
+                if self._parse_utc_or_none(park.get(key)) is None:
+                    return False
+            closed_utc = park.get("closed_utc")
+            if closed_utc is not None and self._parse_utc_or_none(closed_utc) is None:
+                return False
+            closed_by = park.get("closed_by")
+            if closed_by is not None and closed_by not in self._TRAIN_PARK_CLOSERS:
+                return False
+            if (closed_utc is None) != (closed_by is None):
+                return False
+            wake = park.get("wake")
+            if not isinstance(wake, dict):
+                return False
+            if wake.get("provider") not in self._TRAIN_PARK_WAKE_PROVIDERS:
+                return False
+        if not isinstance(active_train.get("park_history", []), list):
+            return False
+
+        return True
+
+    def get_train_tracking(self) -> Dict[str, Any]:
+        """Fail-closed read contract for `train_tracking` (spec §6 /
+        protocol/skills/dzp-train.md §4 non-skippable invariant 6).
+
+        - No `project-state.json` at all yet (genuinely fresh install), OR
+          the `train_tracking` key is entirely ABSENT, OR it is present but
+          a bare `{}` (the fresh-install literal in
+          _load_project_state_internal() above -- "namespace slot exists
+          but was never initialized"): tolerated as "no train has ever
+          started", returning `_default_train_tracking()`. This is the ONLY
+          tolerated-absence shape for this namespace -- there is no
+          work_streak-style "genuinely pre-migration file" distinction to
+          make here, since train_tracking did not exist before v9.13.0.
+        - Present with real content (a non-empty dict) and passes
+          `_train_tracking_is_internally_consistent()`: returned as-is.
+        - Present with real content but FAILS validation (schema mismatch,
+          unparseable gates/phase_cursor timestamp, or an out-of-enum
+          task_ledger.state): FAIL CLOSED -- never silently reported as "no
+          active train". Returns `_default_train_tracking()` with
+          `resume_blocked=True` and a transient `_fail_closed=True` marker
+          (stripped by update_train_tracking(), never persisted), plus a
+          loud stderr diagnostic. Per the spec, ONLY `/dzp-train resume`
+          explicitly forcing past this may proceed -- this method itself
+          never does anything but report the fail-closed state loudly.
+        """
+        try:
+            state = self.load_project_state()
+        except FileNotFoundError:
+            return self._default_train_tracking()
+
+        raw = state.get("train_tracking")
+        if raw is None or raw == {}:
+            return self._default_train_tracking()
+
+        if isinstance(raw, dict) and self._train_tracking_is_internally_consistent(raw):
+            return raw
+
+        print(
+            "[!] train_tracking block is present but unparseable or "
+            "internally inconsistent (schema-version mismatch, an "
+            "unparseable gates/phase_cursor timestamp, or a task_ledger "
+            "entry with an out-of-enum state). Failing CLOSED per the "
+            "DZP-Train spec (docs/superpowers/specs/2026-08-12-dzp-train-"
+            "skill-design.md §6): refusing to report 'no active train' -- "
+            "only an explicit '/dzp-train resume' force-past may proceed.",
+            file=sys.stderr,
+        )
+        fail_closed = self._default_train_tracking()
+        fail_closed["resume_blocked"] = True
+        fail_closed["_fail_closed"] = True
+        return fail_closed
+
+    def update_train_tracking(self, train_tracking_data: Dict[str, Any]) -> None:
+        """Atomic read-modify-write, same locking discipline as every other
+        namespace accessor in this module (SEC-019 precedent), plus the
+        spec §6 "History bounding" enforcement: `history` is capped at the
+        last `_TRAIN_HISTORY_HARD_CAP` (20) entries on EVERY write, with any
+        entries pruned this call folded into `history_summary.
+        total_trains_closed` so long-run counts are never lost -- only the
+        per-train narrative detail for anything beyond the most recent 20.
+
+        Callers pass the FULL desired `train_tracking` shape each time
+        (read via get_train_tracking(), mutated in memory, written back --
+        the same round-trip convention every sibling namespace uses), so
+        `history_summary` here is read FROM the caller's own payload (which
+        itself came from a prior get_train_tracking() read) rather than
+        re-derived from the currently-persisted state -- this mirrors
+        update_work_streak()'s "trust the caller's round-tripped record"
+        convention exactly.
+        """
+        with self._exclusive_lock():
+            state = self._load_project_state_internal()
+            data = dict(train_tracking_data)
+            data.pop("_fail_closed", None)  # transient read-time marker, never persisted
+
+            history = list(data.get("history") or [])
+            summary = dict(data.get("history_summary") or {"total_trains_closed": 0})
+            if len(history) > self._TRAIN_HISTORY_HARD_CAP:
+                pruned_count = len(history) - self._TRAIN_HISTORY_HARD_CAP
+                summary["total_trains_closed"] = summary.get("total_trains_closed", 0) + pruned_count
+                history = history[-self._TRAIN_HISTORY_HARD_CAP:]
+            data["history"] = history
+            data["history_summary"] = summary
+            # Belt-and-suspenders: every record written through THIS accessor
+            # carries `resume_blocked` explicitly (defaulting False for a
+            # normal, caller-authorized write) so a round-tripped record
+            # (get -> mutate -> update -> get) always has the flag a caller
+            # must check -- get_train_tracking()'s FAIL-CLOSED path sets it
+            # to True independently of this default; this default only ever
+            # applies to a genuine, caller-driven write.
+            data.setdefault("resume_blocked", False)
+
+            data["last_updated"] = self.time_provider.utc_now().isoformat()
+            state["train_tracking"] = data
+            self._atomic_write(state, self.project_state_file)
+
     def _default_session_tracking(self) -> Dict[str, Any]:
         """Return default session tracking structure."""
         return {
@@ -904,16 +1361,16 @@ class ProjectStateManager:
                 "pending_break_started_utc": None,
                 "pending_break_reported_minutes": None
             },
-            "session_metrics": {
-                "total_duration_minutes": 0,
-                "continuous_work_minutes": 0,
-                "break_timestamps": [],
-                "total_breaks": 0,
-                "alerts_issued": 0,
-                "alerts_ignored": 0,
-                "continues_chosen": 0,
-                "breaks_chosen": 0
-            },
+            # CODE-SESSIONSTATE-9.13.0-001 (Yuuji, AMD10-42): previously a
+            # SECOND, independently-hardcoded dict literal here that had
+            # drifted from session_monitor.py's `_default_state()` shape by
+            # missing `alerts_acknowledged` -- the same "two copies of one
+            # default shape" drift class IMPL-004 already fixed once for
+            # `thresholds` below. Now sourced from the single
+            # `timing_policy.default_session_metrics()` factory both shapes
+            # read from, so the two can never silently disagree again (see
+            # tests/test_code_sessionstate_9_13_0_001_session_metrics_single_source.py).
+            "session_metrics": default_session_metrics(),
             # v9.12.0 A5 (IMPL-004 full closure): sourced from the single
             # `timing_policy.py` defaults map (`TIMING_POLICY_DEFAULTS`,
             # imported above) instead of a second, independently-hardcoded
@@ -933,7 +1390,7 @@ class ProjectStateManager:
             },
             "session_history": [],
             "last_updated": None,
-            "protocol_version": "9.12.1"
+            "protocol_version": self._canonical_protocol_version()
         }
 
     def _default_agent_invocation_tracking(self) -> Dict[str, Any]:

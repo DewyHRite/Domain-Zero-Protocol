@@ -4,6 +4,136 @@ defaults:
   fail_soft: true
 
 events:
+  session-start:
+    # A14-1 (FEAT-CORTEXMANDATORY-9.13.0-001, USER ruling D83, 2026-09-06):
+    # NEW event. Previously, `/session start` (protocol/skills/session.md)
+    # ran `session_monitor.py start` directly (no coordinator event) and
+    # documented Cortex recall as a manually-invoked, fail-soft "Step 2"
+    # (`scripts/brain.ps1 status` / `query`, skip on failure). D83 makes
+    # session-start recall REQUIRED and BLOCKING like every other
+    # session-lifecycle Cortex step -- this event is what
+    # protocol/skills/session.md's `/session start` now invokes instead of
+    # the two loose manual commands. `--strict` is what gives
+    # `required: true` real teeth for the `--recall` code path (see
+    # cortex_trigger.py's own help text for `--strict`: "...or when Cortex
+    # unavailable in --recall"). fail_soft: true at the EVENT level (unlike
+    # session-transfer) because `session-start` itself (step 1) must never
+    # be blocked by a Cortex problem -- the recall step's OWN `required:
+    # true` is what makes ITS failure fail this event's overall `success`,
+    # without needing the event-level fail-closed break semantics.
+    description: Start session monitoring, then a required Cortex-first recall of prior context (A14-1/D83 -- supersedes the old manual, fail-soft brain.ps1 status/query step).
+    fail_soft: true
+    steps:
+      - name: session-start
+        command: ["python", ".protocol-state/session_monitor.py", "start", "--json"]
+        env:
+          DZP_AGENT: "gojo"
+        timeout_seconds: 60
+        required: true
+        # AMD10-53 (R6, ISS-COORDOUTPUTDROP-9.13.0-001): the coordinator
+        # previously captured this step's ADR D5 time envelope but never
+        # printed or returned it to the invoking agent -- `passthrough_stdout`
+        # exempts it from the coordinator's OUTPUT_LIMIT=500 truncation (for
+        # both the printed and --json forms) so the full envelope actually
+        # reaches whoever ran `python dzp.py event session-start`.
+        passthrough_stdout: true
+      - name: session-check
+        # R7 (AMD10-53): fail-soft, non-required wellbeing/alert-state refresh
+        # immediately after session-start, so the session's alert counters
+        # (ISS-SESSIONSTATUSSTALE-9.13.0-001) are current from the very first
+        # moment of the session rather than only after the first later
+        # `check`/`status` call. Deliberately required: false -- this is a
+        # convenience refresh, not a gate; a failure here must never block an
+        # ordinary session start (same posture as idgov-bootstrap-check below).
+        command: ["python", ".protocol-state/session_monitor.py", "check"]
+        timeout_seconds: 30
+        required: false
+      - name: cortex-recall
+        # AMD10-53 (ISS-SESSIONRECALLVOID-9.13.0-001): the fixed phrase this
+        # step used to pass could only ever phrase-match the doc that quotes
+        # it (Sukuna's diagnosis finding 1) -- replaced with
+        # --context-from-state (R3: live branch / recent domain-record
+        # headings / most-recently-changed needs-attention registry ids,
+        # built inside cortex_trigger.py, never interpreted). --k raised to
+        # match the new default (R2). --strict now ALSO fails closed on an
+        # empty or wholly self-referential result set (R4), not just on an
+        # exception. passthrough_stdout (R6, pairs with session-start above)
+        # so the actual recalled content reaches the invoking agent instead
+        # of being silently dropped by the coordinator (finding 2).
+        # AMD10-99 (ISS-RECALLTIMEOUTLOAD-9.13.0-001): timeout_seconds raised
+        # 60 -> 180. Recall cost scales with machine load (unloaded ~23s,
+        # worst recorded unloaded 45.3s; a peer project's index pushed one
+        # run past 60s and the only escape was DZP_ALLOW_CORTEX_SKIP, which
+        # skips recall entirely). This value is the FALLBACK: protocol.config.yaml's
+        # cortex.recall_timeout_seconds (if set) overrides it for this
+        # required step only, via script_coordinator.py's
+        # _resolve_step_timeout(). Raising it is not a substitute for
+        # investigating a genuinely slow recall. D83 unchanged: required +
+        # --strict, DZP_ALLOW_CORTEX_SKIP remains the only bypass.
+        command: ["python", ".protocol-state/brain/cortex_trigger.py", "--recall", "--context-from-state", "--trust", "trusted,semi", "--k", "6", "--strict", "--repo", "."]
+        timeout_seconds: 180
+        required: true
+        override_env: DZP_ALLOW_CORTEX_SKIP
+        passthrough_stdout: true
+      - name: idgov-bootstrap-check
+        # ISS-IDGOVDEFAULT-9.13.0-001 (AMD10-48, D153/D154/D155): the
+        # session-start home for the issue-ID governance bootstrap -- fires on
+        # literally every session for every existing install, closing D154's
+        # "upgrades of existing installs" clause without requiring the
+        # consumer to know to re-run install-git-hooks manually. Backfills
+        # legacy citations then flips issue_governance.enabled -> true, unless
+        # opt_out: true is set; idempotent no-op once already enabled/opted
+        # out (Condition 2: enabled only flips after a successful backfill,
+        # checked in code by scripts/idgov/bootstrap.py itself, not by this
+        # coordinator entry).
+        #
+        # Condition 3 (Megumi plan review, binding): required: false
+        # (fail-soft) -- the ONLY existing required: true step at
+        # session-start is cortex-recall above, and that needed its own named
+        # USER ruling (A14-1/D83) to become blocking; that precedent is not
+        # casually extended here. A bootstrap failure (bad corpus, disk issue,
+        # permissions) must never block an ordinary session start -- only the
+        # COMMIT-TIME gate (check_issue_ids.py) is fail-closed, never the
+        # convenience automation that flips it on. No override_env: a
+        # fail-soft step needs no break-glass lever.
+        command: ["python", "scripts/idgov/bootstrap.py", "--repo-root", "."]
+        timeout_seconds: 60
+        required: false
+      - name: escrow-status-check
+        # AMD10-55b4 (G8 reporting half, SEC-KEYESCROW-9.13.0-P2-001): a
+        # fail-soft, non-blocking WARNING surface for an encrypted install
+        # with no verified key escrow (`brain key escrow-status` itself
+        # prints "escrow_status: unverified -- WARNING: ..." on stdout when
+        # unverified, and a single "escrow_status: ..." line otherwise --
+        # never anything for a disabled-encryption install). required: false
+        # -- same posture as idgov-bootstrap-check above: this is a
+        # reporting convenience, never a session-start gate, and it changes
+        # nothing about the existing required: true cortex-recall step
+        # above. No override_env: a fail-soft, read-only step needs no
+        # break-glass lever.
+        #
+        # CODE-KEYESCROW-9.13.0-P3-001 (Megumi Tier-3 review, AMD10-55b4R):
+        # passthrough_stdout: true added deliberately, not by default. This
+        # step's message is a security-relevant WARNING meant to actually be
+        # READ by whoever runs session-start -- the same intent as the two
+        # steps above that already carry the flag (session-start's ADR D5
+        # envelope, cortex-recall's recalled content), not the silent
+        # convenience refreshes (session-check, idgov-bootstrap-check) that
+        # deliberately omit it. Today's reason strings (~100-165 chars,
+        # verified by Megumi) sit far under OUTPUT_LIMIT=500, so this is
+        # currently a no-op in practice -- but it is zero-cost, non-behavior-
+        # changing insurance against a future edit to escrow_status()'s
+        # reason strings (e.g. richer diagnostics) silently regrowing past
+        # the limit with no test to catch the truncation. See
+        # tests/brain/test_key_escrow_status.py::
+        # TestSessionStartEscrowStatusCheckStep::
+        # test_warning_text_survives_coordinator_print_path for the
+        # end-to-end proof this actually reaches printed output.
+        command: ["python", ".protocol-state/brain/brain.py", "key", "escrow-status"]
+        timeout_seconds: 30
+        required: false
+        passthrough_stdout: true
+
   session-update:
     description: Refresh session, Cortex, custom-agent, and tier status after work.
     fail_soft: true
@@ -14,28 +144,108 @@ events:
           DZP_AGENT: "gojo"
         timeout_seconds: 60
         required: true
+      - name: resource-gate-wait
+        # AMD10-74 Part B (ISS-CORTEXINDEXNOTHROTTLE-9.13.0-001, USER prompted
+        # rulings 2026-09-22, session_20260922_021859): runs BEFORE this
+        # event's cortex-medium step below, retrying scripts/resource_gate.py
+        # roughly every 30s for up to roughly 10 minutes (configurable via
+        # protocol.config.yaml::safety.resource_gate.lifecycle_retry_interval_s
+        # / lifecycle_retry_deadline_s) before failing the event loudly. The
+        # Cortex step stays required: true (D83 unchanged) -- this step is
+        # what enforces "don't even start a lifecycle index on a starved
+        # machine" ahead of it. One coherent unit with cortex-medium below:
+        # that step declares `requires: [resource-gate-wait]`, so the
+        # coordinator never LAUNCHES it unless this step finished with a raw
+        # success (AMD10-123, ISS-CORTEXSKIPGATEBYPASS-9.13.0-001, Toji
+        # IMPL-002). This step deliberately carries NO `override_env`:
+        # DZP_ALLOW_CORTEX_SKIP is the break-glass for a failed Cortex step on
+        # a genuinely Cortex-unavailable install, and a failed resource
+        # admission is not that -- script_coordinator.py's load_registry()
+        # REFUSES an `override_env` on any step another step `requires`, so
+        # this is enforced by the loader, not by this comment.
+        # timeout_seconds below is a static fallback only --
+        # script_coordinator.py::_resolve_step_timeout() overrides it at
+        # runtime from safety.resource_gate.lifecycle_retry_deadline_s (+60s
+        # headroom) when that key is configured, so the coordinator-level
+        # kill timer and this script's own internal retry deadline cannot
+        # drift out of sync.
+        command: ["python", "scripts/resource_gate_wait.py", "--reason", "session-update"]
+        timeout_seconds: 660
+        required: true
       - name: cortex-medium
-        command: ["python", ".protocol-state/brain/cortex_trigger.py", "--level", "medium", "--reason", "session-update", "--repo", "."]
-        # BUG-CORTEX-008 R5 (2026-07-18, Sukuna, canonical port of a downstream-verified
-        # durable fix): detach: true launches this step fully off the coordinator's
-        # critical path (fire-and-forget via ScriptCoordinator._spawn_detached) so
-        # it returns "launched" immediately instead of blocking on a timeout. Root
-        # cause (see internal-docs/Patch Report/Bug Report/
+        command: ["python", ".protocol-state/brain/cortex_trigger.py", "--level", "medium", "--reason", "session-update", "--strict", "--repo", "."]
+        # AMD10-123 (ISS-CORTEXSKIPGATEBYPASS-9.13.0-001): never launched unless
+        # resource-gate-wait above passed (raw status; no override applies).
+        requires: ["resource-gate-wait"]
+        # A14-1 (FEAT-CORTEXMANDATORY-9.13.0-001, USER ruling D83, 2026-09-06):
+        # SUPERSEDES the BUG-CORTEX-008 R5 `detach: true` design below --
+        # Cortex indexing is now a REQUIRED, BLOCKING, INLINE step on every
+        # session-update, not a fire-and-forget tail. D83 explicitly accepts
+        # the reintroduction of R5's original problem (a starved fixed
+        # timeout racing an embedding-DELTA-bound cost) as the disclosed
+        # cost of making Cortex mandatory, hence `timeout_seconds` below is
+        # raised 90 -> 180 to reduce (not eliminate) spurious timeout-driven
+        # break-glass use -- a draft value, USER-reviewable, not a measured
+        # bound. `--strict` is what gives `required: true` real teeth: without
+        # it, cortex_trigger.py's own `--level medium` path leaves
+        # `exit_code=0` when Cortex is unavailable regardless of this
+        # coordinator flag (fail-soft is baked into the script itself). The
+        # break-glass escape hatch for a genuinely fresh/uninitialized/
+        # unavailable Cortex install is `override_env` below -- see
+        # script_coordinator.py's run_event() step loop.
+        #
+        # ORIGINAL BUG-CORTEX-008 R5 rationale (2026-07-18, Sukuna, canonical
+        # port of a downstream-verified durable fix), preserved for context:
+        # `detach: true` used to launch this step fully off the coordinator's
+        # critical path (fire-and-forget via ScriptCoordinator._spawn_detached)
+        # so it returned "launched" immediately instead of blocking on a
+        # timeout. Root cause (see internal-docs/Patch Report/Bug Report/
         # BUG-CORTEX-008-sessionend-high-rebuild-timeout-2026-07-13.md §11):
-        # Cortex re-index cost is embedding-DELTA-bound, not corpus-size-bound, so
-        # the one run immediately after a heavy session's largest content delta
-        # chronically starved even a raised timeout, independent of --level (R3's
-        # premise -- that switching to --level medium alone would fix it -- was
-        # disproven by this same class of timeout recurring on medium). Detaching
-        # removes the step from the critical path entirely rather than racing a
-        # bigger budget. Single-flight safety is unchanged: Cortex's own
-        # index.lock already serializes concurrent index runs. timeout_seconds
-        # below is now a detach-DISABLED FALLBACK ONLY -- consulted solely if
-        # `detach` is ever removed/set false; it is not exercised while detach
-        # is active.
-        detach: true
-        timeout_seconds: 90
-        required: false
+        # Cortex re-index cost is embedding-DELTA-bound, not corpus-size-bound,
+        # so the one run immediately after a heavy session's largest content
+        # delta chronically starved even a raised timeout, independent of
+        # --level. Single-flight safety is unchanged either way: Cortex's own
+        # index.lock already serializes concurrent index runs.
+        #
+        # MEASURED ceiling raise 180 -> 600 (2026-09-08, ISS-CORTEXINDEXSTAMP-
+        # 9.13.0-001 part 2 / SEC-CORTEXMANDATORY-9.13.0-P3-001, USER ruling
+        # D95): the 180s value above was explicitly a draft, "not a measured
+        # bound". It was exceeded in production 2026-09-08 (`--reason
+        # session-transfer`): the coordinator killed cortex_trigger.py at its
+        # 180s cap while `brain.py index --incremental` was still running; the
+        # orphaned child needed ~7 more minutes (~428s total from launch to
+        # completion) to finish indexing a 171-chunk delta against this
+        # repo's ~557MB brain. A companion direct measurement (STUB-free, the
+        # real BAAI/bge-small-en-v1.5 model) of embedding that SAME delta size
+        # took ~25s total (8.9s model load + 16.0s embed, 171 chunks,
+        # disclosed load: a concurrent frontend vitest/tsc/build run on the
+        # same machine) -- proving embedding is NOT the bottleneck; the
+        # dominant cost is per-file discovery/freshness-check I/O against the
+        # encrypted on-disk brain, which scales with REPO size, not just
+        # content-delta size, and will keep growing. 600s gives real headroom
+        # over the measured 428s. Two companion changes reduce (not
+        # eliminate) exposure to this ceiling: (1) `_run_index_owned()`
+        # (cortex_trigger.py) now records the child's real pid to
+        # `index-inflight.json` beside brain.db the instant it launches, so a
+        # future kill leaves discoverable evidence instead of a silent orphan
+        # -- it does NOT add a kill-timeout to the index call itself (D95:
+        # heartbeat/ownership preferred over a hard kill for index; a kill
+        # here would reintroduce the exact half-built-brain risk part 1 of
+        # this fix hardened against); (2) ISS-CORTEXINDEXSTAMP-9.13.0-001
+        # part 1 (cortex/ingest.py, brain.py) now stamps `last_index`
+        # immediately after content is durably flushed and fail-soft-isolates
+        # everything after it, so even an orphaned/killed run that DOES
+        # complete no longer loses its stamp. Still a draft in the sense that
+        # it is anchored to THIS repo's current size, not a permanent bound --
+        # re-measure if `--reason session-*` cortex-medium timeouts recur.
+        # ISS-CORTEXCEILINGTUNABLE-9.13.0-001 (AMD15-2, USER ruling D119):
+        # protocol.config.yaml's cortex.index_timeout_seconds, if set,
+        # OVERRIDES this value at runtime (script_coordinator.py
+        # _resolve_step_timeout()) -- edit the config key for a per-install
+        # ceiling instead of this FEAT-REQ-001-protected file where possible.
+        timeout_seconds: 600
+        required: true
+        override_env: DZP_ALLOW_CORTEX_SKIP
       - name: custom-agent-list
         command: ["python", ".protocol-state/custom_agent_monitor.py", "--list"]
         timeout_seconds: 30
@@ -63,49 +273,83 @@ events:
         command: ["python", ".protocol-state/create-snapshot.py", "--auto", "--tier", "2", "--trigger", "session-end"]
         timeout_seconds: 120
         required: false
+      - name: resource-gate-wait
+        # AMD10-74 Part B (ISS-CORTEXINDEXNOTHROTTLE-9.13.0-001): see
+        # session-update's identical step above for the full mechanism and
+        # rationale -- one coherent unit across all three lifecycle events.
+        # AMD10-123: no `override_env` -- see session-update's step above.
+        command: ["python", "scripts/resource_gate_wait.py", "--reason", "session-end"]
+        timeout_seconds: 660
+        required: true
       - name: cortex-medium
-        command: ["python", ".protocol-state/brain/cortex_trigger.py", "--level", "medium", "--reason", "session-end", "--repo", "."]
-        # BUG-CORTEX-008 R3 (2026-07-13, durable fix, supersedes the R1 180->300s
-        # stopgap): session-end now runs an INCREMENTAL (--level medium) re-index
-        # instead of a synchronous full (--level high --export) rebuild. Root cause
-        # (see internal-docs/Patch Report/Bug Report/
-        # BUG-CORTEX-008-sessionend-high-rebuild-timeout-2026-07-13.md §8): the full
-        # rebuild's cost is embedding-DELTA-bound, not corpus-size-bound, and
-        # session-end fires it immediately after the session's own largest content
-        # delta — the single worst moment to run it synchronously. Moving the full
-        # rebuild off this critical path removes the race entirely rather than just
-        # buying headroom. 90s matches the timeout used for --level medium elsewhere
-        # in this file (session-update, ts-complete).
-        # The full --level high + --export rebuild now lives in the standalone
-        # 'cortex-rebuild-full' event below — run manually/periodically via
-        # `python dzp.py event cortex-rebuild-full` (DZP is no-daemon; no automated
-        # scheduler exists or is proposed). See report §10 for the full design +
-        # accepted trade-off (export snapshot freshness now depends on that event
-        # being run, not on session-end).
+        command: ["python", ".protocol-state/brain/cortex_trigger.py", "--level", "medium", "--reason", "session-end", "--strict", "--repo", "."]
+        # AMD10-123 (ISS-CORTEXSKIPGATEBYPASS-9.13.0-001): never launched unless
+        # resource-gate-wait above passed (raw status; no override applies).
+        requires: ["resource-gate-wait"]
+        # A14-1 (FEAT-CORTEXMANDATORY-9.13.0-001, USER ruling D83, 2026-09-06):
+        # SUPERSEDES the BUG-CORTEX-008 R3/R5 `detach: true` design below --
+        # Cortex indexing is now a REQUIRED, BLOCKING, INLINE step at
+        # session-end, not a fire-and-forget tail. D83 explicitly accepts the
+        # reintroduction of R5's original problem (a starved fixed timeout
+        # racing an embedding-DELTA-bound cost, at exactly the moment the
+        # session's own content delta is largest) as the disclosed cost of
+        # making Cortex mandatory, hence `timeout_seconds` below is raised
+        # 90 -> 180 (matches session-update's A14-1 change; draft,
+        # USER-reviewable). `--strict` gives `required: true` real teeth
+        # (see session-update.cortex-medium's A14-1 comment for the full
+        # mechanism). Break-glass: `override_env` below.
         #
-        # BUG-CORTEX-008 R5 (2026-07-18, Sukuna, canonical port of a downstream-verified
-        # durable fix — supersedes R3's premise, does NOT replace R3's rename):
-        # R3's rename to --level medium alone was later disproven as a full fix —
-        # a downstream install's `session-update.cortex-medium` (same --level medium)
-        # ALSO timed out at its 90s cap, showing the defect is a fixed timeout on
-        # a variable-length embed, independent of level (see report §11.1).
-        # detach: true now launches this step fully off the coordinator's critical
-        # path (fire-and-forget via ScriptCoordinator._spawn_detached), returning
-        # "launched" immediately. Single-flight safety is unchanged: Cortex's own
-        # index.lock already serializes concurrent index runs. timeout_seconds
-        # below is now a detach-DISABLED FALLBACK ONLY — consulted solely if
-        # `detach` is ever removed/set false.
-        detach: true
-        timeout_seconds: 90
-        required: false
+        # ORIGINAL BUG-CORTEX-008 R3/R5 rationale (2026-07-13/07-18, Sukuna),
+        # preserved for context: R3 first tried an INCREMENTAL (--level
+        # medium) re-index instead of a synchronous full (--level high
+        # --export) rebuild (root cause: internal-docs/Patch Report/Bug
+        # Report/BUG-CORTEX-008-sessionend-high-rebuild-timeout-2026-07-13.md
+        # §8/§11) — the full rebuild now lives in the standalone
+        # 'cortex-rebuild-full' event (manual/periodic:
+        # `python dzp.py event cortex-rebuild-full`; export snapshot
+        # freshness depends on that event being run, not on session-end). R5
+        # then found --level medium alone still timed out at its old 90s cap
+        # (same class of failure, independent of level) and added
+        # `detach: true` to remove the step from the critical path entirely.
+        # Single-flight safety is unchanged either way: Cortex's own
+        # index.lock already serializes concurrent index runs.
+        #
+        # MEASURED ceiling raise 180 -> 600 (2026-09-08): see session-update's
+        # cortex-medium comment above for the full measured basis
+        # (ISS-CORTEXINDEXSTAMP-9.13.0-001 part 2 / SEC-CORTEXMANDATORY-
+        # 9.13.0-P3-001, USER ruling D95) -- same command shape, same
+        # measured ~428s production duration, same companion ownership-
+        # marker + stamp-durability fixes apply here identically.
+        # ISS-CORTEXCEILINGTUNABLE-9.13.0-001 (AMD15-2, USER ruling D119):
+        # protocol.config.yaml's cortex.index_timeout_seconds, if set,
+        # OVERRIDES this value at runtime -- see session-update's identical
+        # comment above for the full mechanism.
+        timeout_seconds: 600
+        required: true
+        override_env: DZP_ALLOW_CORTEX_SKIP
       - name: cortex-distill
         # WI-19 (v9.6.0): Advisory memory distillation step at session end.
         # Proposes 3-5 typed memories from recent activity (8h window).
         # NEVER auto-writes — user must run 'brain remember' to persist any proposal.
         # Runs after cortex-high and end-snapshot so it sees the latest indexed state.
+        #
+        # A14-1 (FEAT-CORTEXMANDATORY-9.13.0-001, USER ruling D83, 2026-09-06):
+        # promoted advisory -> REQUIRED. `brain.py distill`'s own handler
+        # always `return 0` on success (including "nothing to distill") --
+        # only a genuine CortexError/unexpected Exception propagates
+        # non-zero, which is already the correct fail signal for a
+        # required step; no `--strict` flag exists on this subcommand (it
+        # is a `brain.py` subcommand, not `cortex_trigger.py`, and none is
+        # needed). Break-glass: `override_env` below, same var as
+        # cortex-medium above -- one lever for the whole session-lifecycle
+        # Cortex mandate regardless of which underlying script is called.
         command: ["python", ".protocol-state/brain/brain.py", "distill", "--window", "8", "--max", "5"]
+        # AMD10-123 (ISS-CORTEXSKIPGATEBYPASS-9.13.0-001): Cortex work too --
+        # never launched unless resource-gate-wait above passed.
+        requires: ["resource-gate-wait"]
         timeout_seconds: 60
-        required: false
+        required: true
+        override_env: DZP_ALLOW_CORTEX_SKIP
       - name: validation-refresh
         # IMPL-001 (Toji audit 2026-07-20, audits/2026-07-20-toji-recent-work-audit.md):
         # session-end's own steps mutate project-state.json (session-end),
@@ -147,6 +391,28 @@ events:
         # the TRUE terminal project-state.json. See
         # tests/test_coordinator_registry.py::TestIMPL001TerminalValidatorOrdering
         # for the reproduction + fix proof.
+        #
+        # A14-1 (FEAT-CORTEXMANDATORY-9.13.0-001, USER ruling D84, 2026-09-06):
+        # validation-refresh STAYS `required: false` / `terminal_validator:
+        # true` -- NOT promoted alongside cortex-medium/cortex-distill above.
+        # load_registry() structurally forbids `terminal_validator: true`
+        # combined with `required: true` on the same step (see the
+        # RegistryError guard in script_coordinator.py -- a terminal
+        # validator's execution is moved to strictly AFTER _record_result()
+        # has already persisted this event's outcome, so it can never affect
+        # success/failure regardless of any `required` flag; making it
+        # `required: true` would be a structurally-unenforceable no-op, not
+        # a stronger guarantee). D84 requires this failure stay LOUD instead:
+        # it already is -- the terminal-validator path below prints a
+        # `WARNING:` line to stderr on failure unconditionally (see
+        # run_event()'s `if validator_failed:` block), independent of
+        # `required`/`fail_soft`. This paragraph is that "note explaining
+        # why it stays 'no'" per D84; the comment above it (mutation
+        # ordering rationale) is now stale on one clause -- cortex-medium is
+        # no longer detached (A14-1 promoted it to required+blocking above)
+        # but it still does not touch validate-protocol.py's schema/checksum
+        # set, so the "neither touches validated state" conclusion is
+        # unchanged even though the detach premise is gone.
         command: ["python", "scripts/validate-protocol.py", "--check", "--ci-mode"]
         timeout_seconds: 60
         required: false
@@ -186,14 +452,30 @@ events:
     #      otherwise-complete transfer to `failure` -- closing DESIGN-001
     #      without loosening the fail-closed guarantee for the required
     #      prefix (transfer-begin..transfer-finalize) at all.
+    #
+    # A14-1 SUPERSEDES POINT 2 FOR cortex-medium/cortex-distill ONLY
+    # (FEAT-CORTEXMANDATORY-9.13.0-001, USER ruling D83, 2026-09-06):
+    # cortex-medium/cortex-distill lose `non_blocking: true` and move from
+    # AFTER transfer-finalize to BETWEEN end-snapshot and transfer-finalize
+    # (so they index the just-written handoff brief, but a Cortex failure
+    # now blocks the marker from clearing, per D83). This is a disclosed
+    # ordering/semantics reversal of point 2 above, not a silent edit --
+    # point 2's text is left intact for history. `validation-refresh` is
+    # UNCHANGED (D84): still `non_blocking: true` + `terminal_validator:
+    # true` + `required: false`, still last, still cannot break or fail
+    # this event -- see its own comment below for why. Break-glass for the
+    # newly-required cortex-medium/cortex-distill: `override_env` on each
+    # step (script_coordinator.py's run_event() step loop).
     description: >-
       Fail-closed state machine: transfer-begin marker -> full session-update
       sync -> session-end (archives current session) -> handoff-write (brief +
       archive copy, identity-checked against session_history[-1]) ->
-      end-snapshot (mandatory terminal state capture) -> transfer-finalize
-      (clears the marker only once every required step above has completed)
-      -> non_blocking Cortex/validation refresh tail (advisory; cannot fail
-      or block this event).
+      end-snapshot (mandatory terminal state capture) -> cortex-medium +
+      cortex-distill (REQUIRED, A14-1/D83 -- a Cortex failure here blocks the
+      marker from clearing, same as any other required prefix step) ->
+      transfer-finalize (clears the marker only once every required step
+      above has completed) -> non_blocking validation-refresh tail (advisory;
+      cannot fail or block this event).
     fail_soft: false
     steps:
       - name: transfer-begin
@@ -269,6 +551,66 @@ events:
         command: ["python", ".protocol-state/create-snapshot.py", "--auto", "--tier", "2", "--trigger", "session-transfer"]
         timeout_seconds: 120
         required: true
+      - name: resource-gate-wait
+        # AMD10-74 Part B (ISS-CORTEXINDEXNOTHROTTLE-9.13.0-001): see
+        # session-update's identical step for the full mechanism and
+        # rationale -- one coherent unit across all three lifecycle events.
+        # AMD10-123: no `override_env` -- see session-update's step above.
+        command: ["python", "scripts/resource_gate_wait.py", "--reason", "session-transfer"]
+        timeout_seconds: 660
+        required: true
+      - name: cortex-medium
+        # AMD10-123 (ISS-CORTEXSKIPGATEBYPASS-9.13.0-001): never launched unless
+        # resource-gate-wait above passed (raw status; no override applies).
+        requires: ["resource-gate-wait"]
+        # A14-1 (FEAT-CORTEXMANDATORY-9.13.0-001, USER ruling D83, 2026-09-06):
+        # MOVED here (was after transfer-finalize) and promoted REQUIRED --
+        # see this event's top-level comment/description for the full
+        # rationale. Indexes the handoff brief just written above by
+        # handoff-write, for next-session recall. No longer `detach: true`
+        # (BUG-CORTEX-008 R5 precedent no longer applies -- this step is now
+        # required+blocking by design) and no longer `non_blocking: true`
+        # (DESIGN-001's point 2 superseded for this step only -- see above):
+        # a failure here now falls through to the SAME event-level
+        # `fail_closed: break` every other required prefix step already
+        # uses, which is exactly what blocks transfer-finalize from running
+        # and leaves the .INCOMPLETE marker in place. `--strict` gives
+        # `required: true` real teeth (see session-update.cortex-medium's
+        # A14-1 comment for the full mechanism). Break-glass: `override_env`.
+        #
+        # INCIDENT (2026-09-08): THIS step, in a live session-transfer run,
+        # is the one that actually timed out at 180s and produced
+        # ISS-CORTEXINDEXSTAMP-9.13.0-001 (a completed-but-unstamped index +
+        # an orphaned, unowned child). MEASURED ceiling raise 180 -> 600 --
+        # see session-update's cortex-medium comment for the full measured
+        # basis (part 2 / SEC-CORTEXMANDATORY-9.13.0-P3-001, USER ruling
+        # D95); same command shape, same ~428s measured production duration.
+        # BUG-CORTEXSNAPSHOTRECALL-9.13.0-001 (AMD10-145): `--export` makes the trigger refresh the human-readable
+        # Cortex export (.protocol-state/brain/cortex-snapshot.md) that Toji's entry contract reads, right after
+        # the handoff is indexed. The export is an ADVISORY step inside the trigger: its failure, or the
+        # plaintext-export consent gate on an encrypted install, never fails this required index step.
+        command: ["python", ".protocol-state/brain/cortex_trigger.py", "--level", "medium", "--reason", "session-transfer", "--strict", "--export", "--repo", "."]
+        # ISS-CORTEXCEILINGTUNABLE-9.13.0-001 (AMD15-2, USER ruling D119):
+        # protocol.config.yaml's cortex.index_timeout_seconds, if set,
+        # OVERRIDES this value at runtime -- see session-update's identical
+        # comment above for the full mechanism.
+        timeout_seconds: 600
+        required: true
+        override_env: DZP_ALLOW_CORTEX_SKIP
+      - name: cortex-distill
+        # Propose-only (never auto-writes); mirrors session-end's cortex-distill step.
+        # A14-1 (USER ruling D83, 2026-09-06): MOVED here (was after
+        # transfer-finalize) and promoted REQUIRED -- see cortex-medium above
+        # for the full rationale. No `--strict` flag exists on `brain.py
+        # distill` (see session-end's cortex-distill comment for why none is
+        # needed). Break-glass: `override_env`, same var as cortex-medium.
+        command: ["python", ".protocol-state/brain/brain.py", "distill", "--window", "8", "--max", "5"]
+        # AMD10-123 (ISS-CORTEXSKIPGATEBYPASS-9.13.0-001): Cortex work too --
+        # never launched unless resource-gate-wait above passed.
+        requires: ["resource-gate-wait"]
+        timeout_seconds: 60
+        required: true
+        override_env: DZP_ALLOW_CORTEX_SKIP
       - name: transfer-finalize
         # IMPL-001 remediation (Toji audit 2026-07-29): the FINAL required
         # step. Only runs if end-snapshot (above) succeeded -- this event is
@@ -280,26 +622,19 @@ events:
         # once every step in _TRANSFER_REQUIRED_STEPS is recorded --
         # completing the durable state machine handoff-write alone used to
         # (incorrectly) finish on its own.
+        #
+        # A14-1 (USER ruling D83, 2026-09-06): cortex-medium/cortex-distill
+        # (above) are now BETWEEN end-snapshot and this step -- a failure in
+        # either of them breaks the event loop (fail_closed) before this
+        # step is ever reached, exactly like a failing end-snapshot, leaving
+        # the marker in the same documented 'handoff-write'-only retry
+        # state. _TRANSFER_REQUIRED_STEPS in session_monitor.py is unchanged
+        # (it does not enumerate cortex-medium/cortex-distill -- they were
+        # never part of that marker-step set, only of the coordinator's own
+        # step list) -- no session_monitor.py change was needed for this.
         command: ["python", ".protocol-state/session_monitor.py", "transfer-finalize"]
         timeout_seconds: 30
         required: true
-      - name: cortex-medium
-        # Indexes the handoff brief itself for next-session recall. Detached
-        # (BUG-CORTEX-008 R5 precedent) -- fire-and-forget, off the critical path.
-        # non_blocking (DESIGN-001, 2026-07-29): failure here must never break
-        # this fail-closed event or flip a completed transfer to `failure`.
-        command: ["python", ".protocol-state/brain/cortex_trigger.py", "--level", "medium", "--reason", "session-transfer", "--repo", "."]
-        detach: true
-        timeout_seconds: 90
-        required: false
-        non_blocking: true
-      - name: cortex-distill
-        # Propose-only (never auto-writes); mirrors session-end's cortex-distill step.
-        # non_blocking (DESIGN-001, 2026-07-29): see cortex-medium above.
-        command: ["python", ".protocol-state/brain/brain.py", "distill", "--window", "8", "--max", "5"]
-        timeout_seconds: 60
-        required: false
-        non_blocking: true
       - name: validation-refresh
         # Last, per IMPL-001 (v9.10.2) -- refreshes the validation ledger
         # AFTER this event's own state mutations (session-update, session-end,
@@ -346,6 +681,13 @@ events:
     steps:
       - name: cortex-medium
         command: ["python", ".protocol-state/brain/cortex_trigger.py", "--level", "medium", "--reason", "ts-complete", "--repo", "."]
+        # ISS-CORTEXCEILINGTUNABLE-9.13.0-001 (AMD15-2, D119; scope corrected
+        # AMD15-2-R per Sukuna F1): protocol.config.yaml's
+        # cortex.index_timeout_seconds override does NOT apply to this step
+        # (required: false, best-effort) -- it is scoped to required: true
+        # cortex-medium steps only (script_coordinator.py's
+        # _resolve_step_timeout() matches on name AND required). This step's
+        # ceiling stays 90s regardless of that config key.
         timeout_seconds: 90
         required: false
       - name: tier-statistics
@@ -436,6 +778,122 @@ events:
         command: ["python", "scripts/distro/check_sukuna_report_currency.py", "--root", "."]
         timeout_seconds: 30
         required: true
+      - name: check-notice-presence
+        # v9.13.0 (IMPL-NOTICE-9.13.0-001): fail-closed affiliation-disclaimer gate — NOTICE.md
+        # must exist with the non-affiliation statement, ship via publish-manifest.yaml, and
+        # CLAUDE.md must carry the LEGAL NOTICE & BRANDING DIRECTIVE section. USER-mandated
+        # 2026-08-09: DZP is inspired by Jujutsu Kaisen, not affiliated; every external
+        # installation must be directed to uphold this. No break-glass override by design.
+        command: ["python", "scripts/distro/check_notice_presence.py", "--root", "."]
+        timeout_seconds: 30
+        required: true
+      - name: check-agents-md-sync
+        # v9.13.0 (FEAT-AGENTSMD-9.13.0-001, AMD10-64): fail-closed AGENTS.md <-> CLAUDE.md drift
+        # gate. AGENTS.md carries CLAUDE.md's safety core to harnesses that do not read CLAUDE.md,
+        # so it must ship byte-identical to it (CHECK 3), keep its authority clause (CHECK 4), be
+        # in the publish manifest (CHECK 5) and point only at files that ship (CHECK 6). Wired
+        # exactly like check-notice-presence above (Megumi, AMD10-65 re-review: BOTH gates must be
+        # required: true in pre-release AND pre-publish). Deliberately NO `override_env` key here:
+        # the coordinator's override_env would degrade a failed step wholesale, but the gate's own
+        # DZP_ALLOW_AGENTSMD_DRIFT break-glass is scoped to CHECK 2/3/6 ONLY and is read by the
+        # gate itself; it is a single-invocation, per-commit escape hatch, never set for a release.
+        # `--no-override` (SEC-AGENTSMD-9.13.0-P2-008): the coordinator hands the step the ambient
+        # environment, so without the flag an exported DZP_ALLOW_AGENTSMD_DRIFT=1 would let a drifted
+        # safety block through this release gate. With it the gate never consults the variable
+        # (a NOTE says it was ignored). Only the pre-commit hook path may honor the break-glass.
+        command: ["python", "scripts/check_agents_md_sync.py", "--root", ".", "--no-override"]
+        timeout_seconds: 30
+        required: true
+      - name: check-third-party-licenses
+        # v9.13.0 T6.6 (Cortex UI full-ship train, P6 packaging): fail-closed SBOM/license
+        # evidence gate — frontend/cortex-ui/THIRD_PARTY_LICENSES.md must exist and list every
+        # direct runtime dependency (package.json's dependencies, NOT devDependencies) plus the
+        # confirmed-bundled transitive dependency (scheduler, via react-dom) by exact name +
+        # version; a dependency bump with no matching doc update fails closed. Modeled on
+        # check-notice-presence above (same precedent, no break-glass override by design).
+        command: ["python", "scripts/distro/check_third_party_licenses.py", "--root", "."]
+        timeout_seconds: 30
+        required: true
+      - name: check-cortex-ui-build
+        # v9.13.0 AMD10-17 (SEC-BUILDGATE-9.13.0-001, SEC-CORTEXUI-9.13.0-058): fail-closed
+        # typecheck + freshness gate for the Cortex UI frontend. build_cortex_ui_assets.py's
+        # --check mode (T6.1) was extended (AMD10-17) to additionally run `npm run typecheck`
+        # (tsc -b) and check_build_freshness() -- closing SEC-CORTEXUI-9.13.0-058 ("frontend
+        # typecheck gate fires only via npm test's pretest hook") outright. Does NOT run the
+        # full production build (`vite build`) -- that remains the job of the separate,
+        # UNCONDITIONAL, no-override build_cortex_ui_assets.py call already wired into
+        # scripts/dzp-publish.sh/.ps1 immediately before stage() (T6.3, re-verified live
+        # 2026-09-03 -- see tests/distro/test_build_gate_wired.py and this task's dev-notes
+        # entry). This step is the early, lightweight signal; the real build is the slow,
+        # guaranteed-to-run-before-shipping one -- neither substitutes for the other, and
+        # this comment states what this step does NOT cover per this repo's standing rule
+        # ("a control that cannot cover a path shows it on every run"). No break-glass
+        # override by design, same precedent as check-notice-presence/
+        # check-third-party-licenses above.
+        command: ["python", "scripts/distro/build_cortex_ui_assets.py", "--check"]
+        timeout_seconds: 180
+        required: true
+      - name: check-cortex-ui-release-readiness
+        # v9.13.0 T7.5 (train train_20260817T210601Z_cortex-ui-full-ship, P7 class G assurance;
+        # plan docs/superpowers/plans/2026-08-26-v9-13-0-release-completion-plan.md:195): fail-closed
+        # release-readiness gate over T7.6's 3-project (cortex-ui/firefox/webkit) real-browser
+        # evidence archive -- non-vacuous zero-failed proof, AMD10-1's Playwright skip enumeration
+        # honored exactly (not by count), the class-G a11y + CSP/no-network lanes present and
+        # passed (closes SEC-CORTEXUI-9.13.0-013 per the train spec's own ruling #2), and the
+        # CSS/JS/font bundle-size ceiling (USER D99) honored via `npm run build:size`'s own exit
+        # code -- this gate never reads or hardcodes the ceiling number itself. Sequenced
+        # immediately after check-cortex-ui-build (above): does NOT re-verify build freshness/
+        # typecheck, that step already fails this event first if the bundle is stale or broken.
+        # No break-glass override by design, same precedent as check-notice-presence/
+        # check-third-party-licenses/check-cortex-ui-build above. HONEST INTERIM STATE: this step
+        # is `required: true` starting the commit that lands it, and WILL fail closed (exit 2, no
+        # evidence archive) until T7.6 produces `.protocol-state/e2e-evidence/latest/
+        # playwright-results.json` -- see this row's own spec, §6, for why that window is accepted
+        # rather than reordered.
+        # T7.5-R (Megumi P1, 2026-09-09, .protocol-state/pending-appends/
+        # 2026-09-09-megumi-T7.5-review.md; SEC id pending mediated mint): raised 60 -> 300.
+        # check 8 shells to `npm run build:size`, which self-discloses (see the script's own
+        # check_8 TODO comment) performing a THIRD full `tsc -b && vite build` -- strictly MORE
+        # work than the sibling check-cortex-ui-build step immediately above, which is budgeted
+        # 180s for a typecheck-only pass. A 60s budget for the (documented) heavier operation was
+        # a near-certain timeout, and script_coordinator.py's outer kill (subprocess.run(timeout=))
+        # reaps only the immediate python child, never the grandchild npm/node/vite/tsc tree it
+        # spawned -- orphaning a build on the very machine about to run the next release step
+        # (same failure class this repo has already been burned by twice: BUG-CORTEX-008's
+        # 180->300->600s Cortex-timeout history and this session's own ce5886c6, "anchored to the
+        # measured 428s incident"). MEASURED basis for 300 here (2026-09-09, this machine, cold
+        # cache -- tsconfig.tsbuildinfo/node_modules/.vite/dist all deleted first): the full gate
+        # end-to-end (checks 0-8) ran in 9.297s; `npm run build:size` alone (check 8's own
+        # subprocess) ran in 12.925s cold / 11.720s warm. 300s is >20x that measured cold figure --
+        # matching Megumi's explicit recommendation ("at minimum 180s, erring toward 300s") with
+        # generous headroom for a slower/CI/contended machine (rule 10), not a bare minimum. Part 2
+        # (defense in depth, taken): check_4/check_8 now carry their OWN inner subprocess timeouts
+        # (90s/240s, both comfortably inside this 300s outer budget) via `_run_capturing_with_timeout`,
+        # which kills the FULL process tree (taskkill /T on Windows, killpg on POSIX) rather than
+        # relying solely on this outer, tree-blind coordinator kill -- see the script's own module
+        # docstring note for the full mechanism.
+        command: ["python", "scripts/distro/check_cortex_ui_release_readiness.py", "--root", "."]
+        timeout_seconds: 300
+        required: true
+      - name: check-workflow-lint
+        # v9.13.0 (ISS-CIWORKFLOWPARSE-9.13.0-001): fail-closed GitHub Actions workflow-file
+        # lint gate -- runs actionlint over .github/workflows/*.yml to catch expression-context
+        # defects (matrix context at step-level shell:, hashFiles at job-level if:) that neither
+        # YAML nor JSON-schema validation catches. Closes a real incident: portability-matrix.yml
+        # and security-scan-example.yml were parse-rejected by GitHub on EVERY push since they
+        # were added (66/66 and 82/82 runs respectively) with nothing in this pipeline ever
+        # detecting it. Does NOT cover embedded shell/python script lint inside run: blocks
+        # (shellcheck/pyflakes explicitly disabled in the invocation -- see
+        # scripts/distro/check_workflow_lint.py's own scope note, printed on every run). NOT
+        # wired into pre-publish: workflow files are dev-only and never listed in
+        # publish-manifest.yaml's include set, so a published distro tree has nothing under
+        # .github/workflows/ for this gate to check -- running it there would just print the
+        # loud SKIP branch every time, a no-op dressed up as a control. No break-glass override
+        # by design, same precedent as check-notice-presence/check-third-party-licenses/
+        # check-cortex-ui-build above.
+        command: ["python", "scripts/distro/check_workflow_lint.py", "--root", "."]
+        timeout_seconds: 60
+        required: true
       - name: cortex-high
         # HIGH-002: full high trigger, fail-CLOSED (--strict). Cortex health is a release gate.
         # BUG-CORTEX-008 (2026-07-13, Sukuna R1 stopgap): timeout raised 180->300s.
@@ -505,6 +963,51 @@ events:
         command: ["python", "scripts/distro/check_sukuna_report_currency.py", "--root", "."]
         timeout_seconds: 30
         required: true
+      - name: check-notice-presence
+        # v9.13.0 (IMPL-NOTICE-9.13.0-001): fail-closed affiliation-disclaimer gate — NOTICE.md
+        # must exist with the non-affiliation statement, ship via publish-manifest.yaml, and
+        # CLAUDE.md must carry the LEGAL NOTICE & BRANDING DIRECTIVE section. USER-mandated
+        # 2026-08-09: DZP is inspired by Jujutsu Kaisen, not affiliated; every external
+        # installation must be directed to uphold this. No break-glass override by design.
+        command: ["python", "scripts/distro/check_notice_presence.py", "--root", "."]
+        timeout_seconds: 30
+        required: true
+      - name: check-agents-md-sync
+        # v9.13.0 (FEAT-AGENTSMD-9.13.0-001, AMD10-64): same AGENTS.md sync gate as pre-release
+        # (see that event's step for the full rationale) -- repeated here, not merely relied upon
+        # transitively, so a publish invoked without a preceding pre-release run still cannot ship
+        # an AGENTS.md that has drifted from CLAUDE.md. No override_env by design; `--no-override`
+        # keeps an ambient DZP_ALLOW_AGENTSMD_DRIFT from bypassing it (SEC-AGENTSMD-9.13.0-P2-008).
+        command: ["python", "scripts/check_agents_md_sync.py", "--root", ".", "--no-override"]
+        timeout_seconds: 30
+        required: true
+      - name: check-third-party-licenses
+        # v9.13.0 T6.6 (Cortex UI full-ship train, P6 packaging): same rule as pre-release above
+        # (see that event's step for the full rationale) — repeated here, not merely relied upon
+        # transitively, so a publish invoked without a preceding pre-release run still cannot
+        # ship drifted/missing license evidence.
+        command: ["python", "scripts/distro/check_third_party_licenses.py", "--root", "."]
+        timeout_seconds: 30
+        required: true
+      - name: check-cortex-ui-build
+        # v9.13.0 AMD10-17: same rule-2 typecheck + freshness gate as pre-release above (see
+        # that event's step for the full rationale) -- repeated here, not merely relied upon
+        # transitively, so a publish invoked without a preceding pre-release run still cannot
+        # ship a broken typecheck or a known-stale bundle. No break-glass override by design.
+        command: ["python", "scripts/distro/build_cortex_ui_assets.py", "--check"]
+        timeout_seconds: 180
+        required: true
+      - name: check-cortex-ui-release-readiness
+        # v9.13.0 T7.5: same release-readiness gate as pre-release above (see that event's step
+        # for the full rationale) -- repeated here, not merely relied upon transitively, so a
+        # publish invoked without a preceding pre-release run still cannot ship a stale/failing
+        # release-readiness verdict. No break-glass override by design.
+        # T7.5-R (Megumi P1, 2026-09-09): same 60 -> 300 raise and same measured basis as the
+        # pre-release step above -- see that step's comment for the full rationale (both events
+        # must carry the same value, per the review's own remediation instruction).
+        command: ["python", "scripts/distro/check_cortex_ui_release_readiness.py", "--root", "."]
+        timeout_seconds: 300
+        required: true
 
   post-migration:
     description: Post-migration Cortex refresh (fail-soft).
@@ -520,7 +1023,18 @@ events:
         required: false
 
   post-rotation:
-    description: Post-rotation Cortex re-index — fires after any protected doc has been archived and reset by a rotation script. Fail-soft; index must not run before archive succeeds. Covers domain-record-rotate.py (domain.record.md) and file-rotate.py (dev-notes.md, security-review.md). Caller contract [SEC-C1-001] — fire ONLY after a rotation script's --rotate exits 0. If --rotate fails, do NOT fire post-rotation (the live file is unchanged, so there is nothing to re-index).
+    description: >-
+      Post-rotation Cortex re-index — fires after any protected doc has been archived and reset by a
+      rotation script. Fail-soft; index must not run before archive succeeds. UPDATED v9.13.0 A9.14
+      (FEAT-RECORDROTATION-9.13.0-001): covers scripts/dzp-rotate.py rotate/genesis, which fires this
+      event INTERNALLY (rot.rotate(..., fire_post_rotation=True), the CLI's default; pass
+      --no-post-rotation to skip) for all three protected records (dev-notes.md, security-review.md,
+      domain.record.md) — a single caller, not the two separate legacy scripts this description
+      previously named. scripts/domain-record-rotate.py and scripts/file-rotate.py are now
+      non-executing shims (exit 2, pointer to dzp-rotate.py) and never fire this event themselves;
+      they never performed the caller-contract firing described below even before the shim
+      conversion. Caller contract [SEC-C1-001] — fire ONLY after a rotation exits 0. If rotation
+      fails, do NOT fire post-rotation (the live file is unchanged, so there is nothing to re-index).
     fail_soft: true
     steps:
       - name: cortex-high

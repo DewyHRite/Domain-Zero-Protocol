@@ -9,3 +9,6 @@ memories/
 model-cache/
 index.log
 index.lock
+
+# Local config layer (cortex/config.py): absolute path with the user name -- never committed.
+brain.config.local.yaml

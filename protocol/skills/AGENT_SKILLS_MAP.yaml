@@ -1,11 +1,11 @@
-# Domain Zero - Agent Skills Mapping (v4)
+# Domain Zero - Agent Skills Mapping (v8)
 # Purpose: Map Claude Skills (Anthropic + custom) to each DZP agent
 # Reference: https://github.com/anthropics/skills/tree/main/skills
-# Updated for v8.10.0 - DZP ROE skill added to all agents
+# Updated 2026-10-12 (AMD10-111): brain added to every agent; dzp-train/session/session-check/ts/session-transfer/input mapped to gojo, sys-update to sukuna; map-declared skills with no skill doc marked Planned
 
-version: 5
-updated: 2025-12-29
-protocol_version: "9.12.1"
+version: 8
+updated: 2026-10-12  # v8: ISS-SKILLREGISTRYDRIFT-9.13.0-001 (Sukuna ceremony AMD10-111). v7: v7: re-synced resident-mint/megumi-secid into gojo/yuuji/sukuna/megumi custom_skills (ISS-SKILLMAPDRIFT-9.13.0-001, Sukuna ceremony)
+protocol_version: "9.13.0"
 
 canonical_reference:
   overview: https://claude.com/blog/skills
@@ -42,17 +42,30 @@ agents:
       - pptx
     custom_skills:
       - dzp-roe              # Post-compaction DZP rules reinforcement
+      - brain                # DZP Cortex local semantic memory (protocol/skills/brain.md)
       - skill-builder        # Create new skills rapidly
       - protocol-verify      # Protocol validation
       - release-briefing     # Release documentation
       - version-audit        # Version consistency check
-      - work-session-monitoring
+      - work-session-monitoring  # Planned (no skill doc yet)
+      - dzp-train            # Bounded Auto-mode mission ceremony (protocol/skills/dzp-train.md)
+      - session              # Unified session management (protocol/skills/session.md)
+      - session-check        # AUTO-INVOKED session alert enforcement (protocol/skills/session-check.md)
+      - ts                   # Troubleshooting tier system (protocol/skills/ts.md)
+      - session-transfer     # Update + end + durable handoff brief (.claude/commands/session-transfer.md)
+      - input                # General Cortex query (.claude/commands/input.md)
       - validate-protocol    # Protocol integrity verification
       - verify-installation  # Installation completeness check
       - dependency-scanner   # Security vulnerability scanning
-      - file-rotate          # Rotate dev-notes/security-review
+      # - file-rotate  # DEPRECATED v9.13.0 A9.14 (FEAT-RECORDROTATION-9.13.0-001):
+      #   scripts/file-rotate.py is now a non-executing shim (exit 2, pointer to
+      #   dzp-rotate below) -- closes SEC-RECORDROTATION-9.13.0-020 (it previously
+      #   wrote .rotation-metadata.json outside the hardened rotation engine). See
+      #   protocol/skills/SKILL_REGISTRY.md's Deprecation note for the full reasoning.
+      - dzp-rotate           # Hardened rotation engine (check/status/verify/rotate/genesis) -- replaces file-rotate/domain-record-rotate
       - verify-auto-invoked  # CI/CD AUTO-INVOKED validation (v8.12.0)
       - validate-custom-agents  # Custom agent security validation
+      - resident-mint        # Own signed issue-id wrapper (FEAT-IDGOV-001; ISS/LL) -- ISS-SKILLMAPDRIFT-9.13.0-001
       # - verify-working-directory  # SEC-SKILLREG-001 (v9.11.0), CORRECTED per CodeRabbit
       #   PR #115 finding #25 (2026-08-03): the claim below that this script had "no script
       #   in the live tree" was FALSE and is retracted. scripts/verify_working_directory.py
@@ -67,7 +80,10 @@ agents:
       #   protocol/skills/SKILL_REGISTRY.md for the full correction.
       - create-snapshot      # State snapshot creation
       - restore-snapshot     # State snapshot restoration
-      - domain-record-rotate # Domain record archival
+      # - domain-record-rotate # DEPRECATED v9.13.0 A9.14 (FEAT-RECORDROTATION-9.13.0-001):
+      #   scripts/domain-record-rotate.py is now a non-executing shim (exit 2, pointer
+      #   to dzp-rotate above) -- same SEC-RECORDROTATION-9.13.0-020 closure as
+      #   file-rotate above. See protocol/skills/SKILL_REGISTRY.md's Deprecation note.
       # - memory-path-validator  # DEPRECATED v9.11.0 -- REMOVED from Gojo's active skills.
       #   The module (scripts/memory_path_validator.py) had ZERO callers, never executed, and is
       #   no longer shipped. Listing it here advertised a security capability that did not exist.
@@ -87,10 +103,12 @@ agents:
       - pdf
     custom_skills:
       - dzp-roe              # Post-compaction DZP rules reinforcement
+      - brain                # DZP Cortex local semantic memory (protocol/skills/brain.md)
       - codegen-standards
       - tdd-checklist
       - async-patterns
       - testing-fixtures
+      - resident-mint        # Own signed issue-id wrapper (FEAT-IDGOV-001; BUG/IMPL/TEST) -- ISS-SKILLMAPDRIFT-9.13.0-001
 
   megumi:
     role: "Security Analyst"
@@ -102,11 +120,13 @@ agents:
       - pdf
     custom_skills:
       - dzp-roe              # Post-compaction DZP rules reinforcement
+      - brain                # DZP Cortex local semantic memory (protocol/skills/brain.md)
       - owasp-checklist      # OWASP Top 10 verification
       - threat-modeling      # Threat model creation
       - jwt-audit            # JWT security review
       - secrets-review       # Secrets management audit
       - dependency-audit     # Dependency vulnerability scan
+      - megumi-secid         # Mediated issue-id wrapper (FEAT-IDGOV-001; SEC/CODE/MF/SF/TEST, D9) -- ISS-SKILLMAPDRIFT-9.13.0-001
 
   nobara:
     role: "Creative Strategy & UX"
@@ -128,6 +148,7 @@ agents:
       - pptx
     custom_skills:
       - dzp-roe              # Post-compaction DZP rules reinforcement
+      - brain                # DZP Cortex local semantic memory (protocol/skills/brain.md)
       - ux-writing           # UX copy and microcopy
       - a11y-review          # Accessibility audit
       - onboarding-flows     # User onboarding design
@@ -142,11 +163,12 @@ agents:
       - xlsx
     custom_skills:
       - dzp-roe              # Post-compaction DZP rules reinforcement
+      - brain                # DZP Cortex local semantic memory (protocol/skills/brain.md)
       - schema-design        # Database schema design
-      - migration-planner    # Data migration planning
+      - migration-planner    # Data migration planning [Planned: no skill doc yet]
       - query-optimization   # SQL/NoSQL optimization
-      - orm-configuration    # ORM setup
-      - data-normalization   # Normalization strategies
+      - orm-configuration    # ORM setup [Planned: no skill doc yet]
+      - data-normalization   # Normalization strategies [Planned: no skill doc yet]
 
   maki:
     role: "Performance Specialist"
@@ -158,11 +180,12 @@ agents:
       - xlsx
     custom_skills:
       - dzp-roe              # Post-compaction DZP rules reinforcement
+      - brain                # DZP Cortex local semantic memory (protocol/skills/brain.md)
       - lighthouse-audit     # Web performance auditing
       - bundle-analysis      # Bundle optimization
-      - profiling-tools      # Profiler usage
-      - memory-optimization  # Memory leak detection
-      - critical-path        # Critical rendering path
+      - profiling-tools      # Profiler usage [Planned: no skill doc yet]
+      - memory-optimization  # Memory leak detection [Planned: no skill doc yet]
+      - critical-path        # Critical rendering path [Planned: no skill doc yet]
 
   panda:
     role: "Build & Integration"
@@ -174,11 +197,12 @@ agents:
       - xlsx
     custom_skills:
       - dzp-roe              # Post-compaction DZP rules reinforcement
-      - github-actions       # GitHub Actions workflows
-      - vite-config          # Vite configuration
-      - docker-builds        # Docker containerization
-      - build-caching        # Build cache optimization
-      - test-pipelines       # Test automation
+      - brain                # DZP Cortex local semantic memory (protocol/skills/brain.md)
+      - github-actions       # GitHub Actions workflows [Planned: no skill doc yet]
+      - vite-config          # Vite configuration [Planned: no skill doc yet]
+      - docker-builds        # Docker containerization [Planned: no skill doc yet]
+      - build-caching        # Build cache optimization [Planned: no skill doc yet]
+      - test-pipelines       # Test automation [Planned: no skill doc yet]
 
   inumaki:
     role: "API & Communication"
@@ -192,11 +216,12 @@ agents:
       - docx
     custom_skills:
       - dzp-roe              # Post-compaction DZP rules reinforcement
-      - openapi-design       # OpenAPI 3.0 specification
+      - brain                # DZP Cortex local semantic memory (protocol/skills/brain.md)
+      - openapi-design       # OpenAPI 3.0 specification [Planned: no skill doc yet]
       - graphql-schema       # GraphQL design
-      - rest-patterns        # RESTful API patterns
-      - api-validation       # Request/response validation
-      - websocket-design     # Real-time communication
+      - rest-patterns        # RESTful API patterns [Planned: no skill doc yet]
+      - api-validation       # Request/response validation [Planned: no skill doc yet]
+      - websocket-design     # Real-time communication [Planned: no skill doc yet]
 
   sukuna:
     role: "System Update Adversary"
@@ -206,10 +231,14 @@ agents:
     document_skills: []
     custom_skills:
       - dzp-roe              # Post-compaction DZP rules reinforcement
+      - brain                # DZP Cortex local semantic memory (protocol/skills/brain.md)
       - adversarial-review   # Challenge protocol changes
       - update-validation    # Validate system updates
       - protocol-stress-test # Test protocol under stress
       - trigger19r           # Decision-provenance report (Trigger 19-R, FEAT-TRIGGER19R-9.11.0-001)
+      - dzp-rotate           # Hardened rotation engine -- domain-record rotations per that record's Gojo+Sukuna access convention
+      - resident-mint        # Own signed issue-id wrapper (FEAT-IDGOV-001; BUG/FEAT/IMPL/ISS) -- ISS-SKILLMAPDRIFT-9.13.0-001
+      - sys-update           # System update ceremony command (.claude/commands/sys-update.md)
 
 policy:
   execution_risk:

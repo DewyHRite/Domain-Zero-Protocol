@@ -185,9 +185,23 @@ def _pid_alive(pid) -> bool:
         import ctypes.wintypes
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         STILL_ACTIVE = 259
-        handle = ctypes.windll.kernel32.OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION, False, pid
-        )
+        # ISS-CTYPESPROTOHYGIENE-9.13.0-001: a PRIVATE kernel32 with explicit prototypes, never the shared
+        # `ctypes.windll.kernel32` (default int prototypes truncate a 64-bit HANDLE, and another module in the
+        # process may have retyped the shared functions). `use_last_error=True` is what makes the
+        # `ctypes.get_last_error()` read below meaningful: `ctypes.GetLastError()` after a call made without it
+        # reads whatever the thread's last error happens to be, so the ACCESS_DENIED branch could misfire.
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [
+            ctypes.wintypes.DWORD, ctypes.wintypes.BOOL, ctypes.wintypes.DWORD
+        ]
+        k32.OpenProcess.restype = ctypes.wintypes.HANDLE
+        k32.GetExitCodeProcess.argtypes = [
+            ctypes.wintypes.HANDLE, ctypes.POINTER(ctypes.wintypes.DWORD)
+        ]
+        k32.GetExitCodeProcess.restype = ctypes.wintypes.BOOL
+        k32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+        k32.CloseHandle.restype = ctypes.wintypes.BOOL
+        handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             # CodeRabbit PR#112 Round 2 (#1): OpenProcess can fail with
             # ERROR_ACCESS_DENIED for a LIVE process owned by another
@@ -202,7 +216,7 @@ def _pid_alive(pid) -> bool:
             # other failure (e.g. ERROR_INVALID_PARAMETER=87 -- no such pid)
             # means the process genuinely does not exist.
             ERROR_ACCESS_DENIED = 5
-            if ctypes.GetLastError() == ERROR_ACCESS_DENIED:
+            if ctypes.get_last_error() == ERROR_ACCESS_DENIED:
                 return True
             return False
         try:
@@ -213,14 +227,12 @@ def _pid_alive(pid) -> bool:
             # returning something other than STILL_ACTIVE means it has
             # actually exited despite the handle still being valid.
             exit_code = ctypes.wintypes.DWORD()
-            ok = ctypes.windll.kernel32.GetExitCodeProcess(
-                handle, ctypes.byref(exit_code)
-            )
+            ok = k32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
             if not ok:
                 return False
             return exit_code.value == STILL_ACTIVE
         finally:
-            ctypes.windll.kernel32.CloseHandle(handle)
+            k32.CloseHandle(handle)
     else:
         try:
             os.kill(pid, 0)
@@ -620,14 +632,20 @@ def _validate_fresh_before_write(path: pathlib.Path, event: dict) -> None:
                     f"longer the next value (expected {expected_seq}) -- "
                     f"another writer minted in this key concurrently"
                 )
-    elif etype == "transition":
+    elif etype in ("transition", "amend"):
+        # ISS-IDGOV-9.13.0-002: `amend` (a same-state amendment event) needs
+        # the exact same rev-freshness re-check as `transition` -- both are
+        # rev-incrementing events keyed only by `id`, with no `seq`/counter
+        # key of their own. Sharing this branch (rather than adding a
+        # near-duplicate one) keeps the two event types' freshness semantics
+        # from being able to drift apart.
         rev = event.get("rev")
         expected_rev = max_rev(fresh, eid) + 1
         if rev != expected_rev:
             raise ConflictError(
                 f"stale snapshot: rev {rev!r} for {eid} is no longer the "
                 f"next value (expected {expected_rev}) -- another writer "
-                f"transitioned it concurrently"
+                f"modified it concurrently"
             )
     # unknown event types are not structurally checked here (schema/policy
     # validation is idgov.engine.validate()'s job on the committed ledger).

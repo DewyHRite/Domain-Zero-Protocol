@@ -76,8 +76,23 @@ _dzp_python_is_valid() {
     "$1" -c "import sys; sys.exit(0 if (sys.version_info[0] == 3 and sys.version_info[1] >= ${DZP_PYTHON_MIN_MINOR}) else 1)" >/dev/null 2>&1
 }
 
+# ISS-HOOKNOPYFOUND-9.13.0-001 (2026-09-16): an explicitly CONFIGURED
+# interpreter, honored FIRST and validated like any other candidate. The
+# Windows half of that issue (PATH `python` resolving only to a hanging
+# Microsoft Store app-execution-alias stub, leaving auto-indexing silently
+# dead) has no POSIX analogue, but the ESCAPE HATCH does: a machine whose
+# discovery is broken in a way this probe cannot anticipate needs a way to say
+# so without editing scripts. Kept as a DISTINCT name from DZP_PYTHON so this
+# function's documented contract -- DZP_PYTHON is an OUTPUT, unconditionally
+# reset on entry -- is unchanged for its existing callers. An invalid
+# DZP_PYTHON_EXE is not fatal: it falls through to normal discovery, matching
+# this probe's policy-neutral, never-exit contract.
 dzp_python_probe() {
     DZP_PYTHON=""
+    if [ -n "${DZP_PYTHON_EXE:-}" ] && _dzp_python_is_valid "$DZP_PYTHON_EXE"; then
+        DZP_PYTHON="$DZP_PYTHON_EXE"
+        return 0
+    fi
     if command -v python3 >/dev/null 2>&1 && _dzp_python_is_valid python3; then
         DZP_PYTHON=python3
         return 0

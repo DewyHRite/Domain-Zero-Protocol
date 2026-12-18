@@ -1,6 +1,6 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 # Emergency Stop Protocol (Kill Switch)
-## Domain Zero Protocol v9.12.1
+## Domain Zero Protocol v9.13.0
 
 > **Module Type:** Shared Protocol Behavior
 > **Referenced By:** All 9 agents
@@ -16,6 +16,18 @@ When emergency stop keyword detected, ALL agents must:
 2. **CHECKPOINT** - Save current state to emergency checkpoint
 3. **PROTECT** - Engage project protection mode
 4. **ACKNOWLEDGE** - Confirm stop to user with standard response
+5. **EMIT (Gojo only, fail-soft)** - v9.13.0 UI-78 / SIEM design §5.3 /
+   `SEC-SIEM-9.13.0-004`: as the LAST step of the activation sequence, Gojo
+   (and ONLY Gojo — this is the one emission point owned by the kill-switch
+   code path itself) runs
+   `python -c "import sys; sys.path.insert(0,'scripts'); import siem_killswitch; siem_killswitch.emit_activation()"`
+   to record the bare fact `system.killswitch_activated` (content-free: no
+   checkpoint content, no task description, ever). On recovery (Mission
+   Control Option 4), the same pattern with `emit_recovery()`. Both calls
+   are fail-soft by construction (`siem_killswitch.py` never raises) — a
+   telemetry failure NEVER delays or blocks the halt or the recovery, and
+   this step is skipped without ceremony if the environment cannot run
+   Python at that moment. Emission comes AFTER acknowledge, never before.
 
 ---
 

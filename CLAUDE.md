@@ -1,11 +1,11 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
-# JUJUTSU KAISEN AI PROTOCOL SYSTEM v9.12.1
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+# DOMAIN ZERO PROTOCOL v9.13.0
 ## Main Protocol File - Domain Zero
 
-**Version**: 9.12.1
-**Status**: Production-Ready
-**Last Updated**: 2026-08-08
-**Major Enhancements**: v9.12.1 (PATCH) release-gate self-enforcement + release-hygiene bundle, `session_20260808_114849`: `IMPL-SUKUNAGATE-9.12.1-001` — a new fail-closed `pre-release`/`pre-publish` gate (`scripts/distro/check_sukuna_report_currency.py`, both events `fail_soft: false`) that requires a matching `protocol/SUKUNA-REPORT.md` entry whenever `CHANGELOG.md` gains a `#### Fixed`/`#### Security` section, mechanically closing the accumulation-policy rule-2 gap disclosed 2026-08-07 after 8 consecutive releases (v9.9.5→v9.12.0) shipped genuine patches with no manifest entry — this release is the gate's own first enforcement target. `IMPL-STAMPLINT-9.12.1-001` — stamp linter Type 15c (`ALT-BANNER-STALE`): an alt-banner's named version is now currency-checked, not merely its presence; found and fixed 11 real stale banners (9 offline reference guides, content-reviewed, no staleness beyond the stamp, + 1 skill doc with a genuine stale cross-reference). `BUG-SCANTOP-9.12.1-001` — `scan_protected_records.py`'s distro-publish-context false alarm on a byte-identical tracked clean-starter `domain.record.md` fixed via an autocrlf-safe `staged_blob()` comparison that fails toward escalation on any doubt. `SEC-STATE-9.12.1-001` — `crypto.py`/`attestation.py` `_harden_windows_acl()` (documented twins) folded onto the project's standard `os.name == "nt"` idiom, closing a live-spoof-immunity gap, plus a companion `identity.py` `creationflags` hardening; an 11-site residual sweep reviewed and deferred as a future SEC-STATE-class round (Megumi: equivalence holds throughout, no active risk). Also ships `BUG-CORTEXTRIGGER-9.12.0-001` (Windows detached-Cortex-chain console-window fix, committed to the v9.12.0 branch after that release's own cascade had already shipped) to consumers for the first time, plus AST guard test hardening closing its own review's two non-blocking gaps. Four independent items, Yuuji TDD + Megumi Tier-2 @approved, zero P0/P1/P2. Sukuna adversarially ratified. See `CHANGELOG.md` `[9.12.1]` for the full reasoning. Sukuna-implemented, Gojo-coordinated, USER-approved.
+**Version**: 9.13.0
+**Status**: Production-ready protocol core. The Cortex UI release scope is documented below.
+**Last Updated**: 2026-12-18
+**Major Enhancements**: v9.13.0 (MINOR) includes the packaged Cortex UI, a local-only browser control plane for DZP Cortex. It includes authentication, Mission Control, Daily Workspace, Research Studio, Knowledge Graph, and the local SIEM. The release also includes Cortex indexing and memory-pressure fixes, the bounded `/dzp-train` workflow, and session lifecycle improvements. **Cortex UI status**: This version indexes configured sources. Whole-codebase indexing and Collections filters are deferred. Publication requires successful verification of the packaged UI, the three-browser matrix, and the release gates on the final candidate. See `CHANGELOG.md` for release details and follow-ups.
 
 > **Changelog retention policy (v9.10.2+, USER-approved)**: this header carries ONLY the current release's summary. The complete release narrative lives in `CHANGELOG.md` (canonical) and `VERSION.md`; the section "Recent Version History" below carries a hard cap of the 5 most recent releases.
 
@@ -14,7 +14,7 @@
 ## 📍 CANONICAL SOURCE
 
 > **Canonical Source**: <https://github.com/DewyHRite/Domain-Zero-Protocol>
-> **Current Local Protocol Version**: v9.12.1
+> **Current Local Protocol Version**: v9.13.0
 > **Verification**: Run `./scripts/verify-protocol.(ps1|sh)` – checks canonical alignment
 
 This project references the canonical Domain Zero Protocol repository. All protocol updates originate from the canonical source to ensure consistency, eliminate drift, and maintain security posture across all implementations.
@@ -25,6 +25,29 @@ If this is a new project setup or you are updating from an older version:
 - Read `IMPLEMENTATION_GUIDE.md` for full setup instructions.
 - Read `docs/installation/SLASH_COMMANDS_INSTALLATION.md` for setup instructions and to create the necessary `.claude/commands/` files for quick agent invocation.
 
+<!-- AGENTS-SYNC:legal-notice:begin -->
+## ⚖️ LEGAL NOTICE & BRANDING DIRECTIVE (NON-NEGOTIABLE)
+
+**Domain Zero Protocol is an independent software project _inspired by_ Jujutsu Kaisen (呪術廻戦).
+It is NOT affiliated with, endorsed by, sponsored by, or licensed by Gege Akutami, Shueisha,
+MAPPA, or any other rights holder of the Jujutsu Kaisen franchise.** Character names and themed
+terminology are used solely as naming inspiration for AI agent roles; no manga or anime content
+is reproduced. All trademarks remain the property of their respective owners. The authoritative
+statement lives in **`NOTICE.md`** (repository root — shipped with every distribution).
+
+**Standing directive (v9.13.0+, USER-mandated) — applies to THIS installation and ALL external
+installations**:
+
+1. ✅ Every installation MUST present this system as "Domain Zero Protocol", inspired by
+   Jujutsu Kaisen — never as a Jujutsu Kaisen product.
+2. ❌ No agent, document, or output may claim or imply affiliation with the Jujutsu Kaisen
+   franchise or its rights holders.
+3. ✅ `NOTICE.md` MUST be retained verbatim in every installation and redistribution.
+4. ✅ Enforcement is mechanical, not aspirational: the fail-closed `pre-release`/`pre-publish`
+   gate `scripts/distro/check_notice_presence.py` blocks any release or publish where
+   `NOTICE.md` or this directive is missing.
+<!-- AGENTS-SYNC:legal-notice:end -->
+
 ## CRITICAL:
 
 All files and folders should be fully synced verbatim with the canonical source at all times.
@@ -34,6 +57,7 @@ All files and folders should be fully synced verbatim with the canonical source 
 - **Project Root**: `./CLAUDE.md` (THE protocol — single source of truth since v8.13.0)
 - **Protocol Directory**: `./protocol/CLAUDE.md` (**compatibility pointer/stub since v9.11.0** — a ~15-line redirect kept so existing `Read protocol/CLAUDE.md` invocations still resolve; it carries no protocol content)
 - **Global Reference**: `~/.claude/CLAUDE.md` (lightweight universal DZP context)
+- **Harness-neutral parallel**: `./AGENTS.md` (v9.13.0+) — a standalone, safety-complete companion for harnesses that read AGENTS.md. It defers to this file on any conflict, carries the marked `AGENTS-SYNC:...` safety blocks byte-identical to this file (enforced by `scripts/check_agents_md_sync.py`), and is not a redirect stub.
 
 **Note**: The root `./CLAUDE.md` is the single source of truth. `./protocol/CLAUDE.md` is a pointer, not a mirror — consumers reading it are redirected here.
 
@@ -90,7 +114,7 @@ All files and folders should be fully synced verbatim with the canonical source 
 2. ✅ **APPEND ONLY** - All updates must append new content, preserving history
 3. ✅ **VERSION CONTROL REQUIRED** - `dev-notes.md` and `security-review.md` must be committed to GitHub (or user choice). **`domain.record.md` is the documented exception — see below.**
 4. ✅ **BACKUP BEFORE EDIT** - Create timestamped backup before any modification
-5. ✅ **NO TEMPLATE RESETS** - Never reset to template or empty state
+5. ❌ **NO TEMPLATE RESETS** — never reset to template or empty state (rotation preserves the header and links the archive; see the rotation protocol below)
 
 ### Purpose
 
@@ -114,6 +138,22 @@ protection that `domain.record.md` does not have.
 | `.protocol-state/security-review.md` | ✅ | ✅ enforced | ✅ scanned | ✅ baseline-diffed |
 | `.dzp-domain/domain.record.md` | ❌ **untracked + gitignored** | ❌ **no HEAD blob to compare** | ❌ **not in `PROTECTED_RECORDS`** | ⚠️ **untracked — reported, not scanned** |
 | `.protocol-state/issue-registry.jsonl` | ✅ | ✅ enforced | ➖ n/a (not a narrative record) | ➖ n/a (it **is** the registry) |
+| `.protocol-state/archive/dev-notes/chain.jsonl` | ✅ | ✅ enforced (+ rotation-link V5) | ➖ n/a (JSONL) | ➖ n/a |
+| `.protocol-state/archive/security-review/chain.jsonl` | ✅ | ✅ enforced (+ rotation-link V5) | ➖ n/a (JSONL) | ➖ n/a |
+
+`.dzp-domain/archive/chain.jsonl` is gitignored along with its record, so no git blob exists for the
+guard to compare. Its integrity evidence is therefore **two partial controls, neither complete on its
+own, and this is stated rather than implied**: (1) the on-disk `prev_link_sha256` chain, verified by
+`validate-protocol.py --check` (`validate_rotation_chains`), which detects accidental and partial
+edits but **cannot** detect a coherent rewrite that recomputes every descendant link and the live
+marker together; and (2) the git-tracked anchor `.protocol-state/rotation-anchors.json`
+(`FEAT-RECORDROTATION-9.13.0-001`), read from `git show HEAD:` and never from the working
+tree, which catches exactly that coherent rewrite — but only raises the attacker's cost from a silent
+working-tree edit to an act that either (a) enters git history as a new, visible, diffable, revertable
+commit, or (b) moves the local `HEAD` ref itself (`git checkout`/`git reset` to an older revision, no
+push or remote access needed), which leaves a weaker, local-only reflog trace rather than a committed
+history entry. Neither control makes this record tamper-**proof**, and no text in this protocol should
+say otherwise; a strong cryptographic anchor bound to a remote-tracked ref is scheduled for v9.14.0.
 
 > The fourth row was **missing from the first version of this table**, written the same day. The
 > omission is recorded rather than quietly fixed: a coverage table drifts exactly as easily as the
@@ -173,10 +213,13 @@ protected file and verifies that the **staged (index)** version **starts with** 
 truncation or overwrite causes the commit to fail with a clear message identifying which file
 violated the invariant.
 
-### Override for rotation / emergency restore
+### Override for rotation / emergency restore (v9.13.0+: rotation no longer needs this override)
 
 Set `DZP_ALLOW_PROTECTED_REWRITE=1` in the environment before committing to bypass the guard for
-authorized operations (file rotation via `scripts/file-rotate.py`, emergency snapshot restore):
+authorized operations (emergency snapshot restore only — file rotation for all three protected records
+now runs through the chain-verified rotation exception described in **PROTECTED-RECORD ROTATION
+PROTOCOL** below and needs no override; `scripts/file-rotate.py` is a refuse-with-pointer shim,
+`FEAT-RECORDROTATION-9.13.0-001`):
 
 ```bash
 DZP_ALLOW_PROTECTED_REWRITE=1 git commit -m "chore: rotate dev-notes.md"
@@ -198,7 +241,7 @@ export globally / never set in CI), and require the appropriate authorization no
 
 | Override | Bypasses | Authorized use |
 |----------|----------|----------------|
-| `DZP_ALLOW_PROTECTED_REWRITE` | FEAT-GUARD-001 append-only byte-prefix guard | File rotation (`scripts/file-rotate.py`), emergency snapshot restore |
+| `DZP_ALLOW_PROTECTED_REWRITE` | FEAT-GUARD-001 append-only byte-prefix guard | **Emergency snapshot restore ONLY** (v9.13.0+: rotation is a chain-verified exception the guard accepts without any override — `FEAT-RECORDROTATION-9.13.0-001`) |
 | `DZP_ALLOW_PROTOCOL_EDIT` | FEAT-REQ-001 protected-path stage ONLY (append-only guard, secret scan, idgov gate, validation all stay active) | Gojo/USER-authorized protocol commits |
 | `DZP_ALLOW_ISSUE_ID_OVERRIDE` | idgov citation violations (FEAT-IDGOV-001) | Backfill / migration / authorized exceptions (e.g. an external signed report's non-conforming label that must not be edited post-signature) |
 | `DZP_ALLOW_MISSING_ISSUE_ID_GATE` | Missing idgov gate script (fail-closed-missing-gate) | Break-glass only — restore the gate instead |
@@ -207,6 +250,13 @@ export globally / never set in CI), and require the appropriate authorization no
 | `DZP_ALLOW_TOJI_STUB_UNVERIFIED` | Toji stub→report existence tripwire (checks the `full report:` path resolves; NOT the append-only invariant) | Legit exceptional stub whose report is intentionally elsewhere |
 | `DZP_ALLOW_DIRTY_SOURCE` | `dzp-publish` dirty-source guard, confirmed-clean-dirt only (rc==1; a git-execution failure rc==2 is NOT overridable) | Maintainer publish with verified-benign working-tree dirt |
 | `DZP_ALLOW_UNHARDENED_IDGOV_TOKEN` | idgov writer-token ACL hardening check | Dev/test environments where token-file ACLs cannot be applied |
+| `DZP_ALLOW_PUBLIC_PUSH` | Pre-push public-remote guard (`scripts/git-hooks/pre-push`, ISS-ISOLATION-9.13.0-001; maintainer clones only — refuses non-`DZP-v*` refs to the public release repo) | Authorized release pushes of sanitized `DZP-v*` refs outside `dzp-publish`, or USER-directed exceptional public pushes |
+| `DZP_ALLOW_BUGREPORT_REWRITE` | Rule 3 immutability check (intake gate) | maintainer triage rename / emergency restore |
+| `DZP_ALLOW_MISSING_BUGREPORT_GATE` | Missing dev-only bug-report intake gate script (`scripts/check_bug_report_intake.py`) in a repo that carries the dev/distro-tooling marker | Break-glass only — restore the gate script instead |
+| `DZP_ALLOW_CORTEX_SKIP` | `FEAT-CORTEXMANDATORY-9.13.0-001` (A14-1, USER ruling D83, 2026-09-06): the `required: true` Cortex step(s) on the four session-lifecycle coordinator events (`session-start`, `session-update`, `session-end`, `session-transfer`) — consulted ONLY inside `script_coordinator.py`'s `run_event()` step loop via each step's own `override_env` key, never re-implemented per-script. It is never attached to, and cannot suppress, a `resource-gate-wait` resource-admission step: the coordinator launches a step that declares `requires: [resource-gate-wait]` only after that gate finished with a raw success, and the registry loader refuses `override_env` on any step another step requires (`ISS-CORTEXSKIPGATEBYPASS-9.13.0-001`). A skipped dependent under the override is recorded in `overrides_used` with a `reason`, and the gate's own failure still fails the event. | Genuine Cortex-unavailable install (fresh/uninitialized, locked keyring, minimal install with no Cortex deps, CI with no Cortex) for the SINGLE invocation that needs it — set per-command, never globally/in CI config. Always printed to stderr (`OVERRIDE:` line) and recorded in the event's own result (`overrides_used`, `project-state.json::script_orchestration`), never silent. Distinct from the pre-existing, unrelated `DZP_CORTEX_SKIP_RELEASE_GATE` (`SEC-CORTEX-ACCESS-010`, v9.7.1), which governs ONLY the separate `pre-release`/`pre-publish` release-gate `--strict` steps and is unaffected by this row — see `protocol/skills/brain.md`'s Cortex Integration Contract rule 1 for the full two-tier fail-soft/required model. |
+| `DZP_ALLOW_CORTEX_REINIT` | AMD10-55 G4 vanished-install tripwire only — `cortex.paths._assert_not_vanished()` raising `CortexDataDirVanishedError` (`ISS-LIVEDATADIRDELETE-9.13.0-001`), which fires only when the resolved Cortex data directory is missing or has no plausible `brain.db` (a cheap header/size check that never opens the database: a zero-byte file, or one that is neither a SQLite file nor whole 512-byte pages, does not count; a file that exists but cannot be read does) AND EITHER the primary per-user install ledger OR the off-directory G3 mirror ledger that this invocation resolves either records that this install previously held data (`has_data` true) or exists but cannot be read (not valid JSON, a directory or dangling link in its place, or ANY install record in the file, this install's or another's, that is not an object with a boolean `has_data`); consulted ONLY inside that one function, immediately before it would otherwise raise. It does not govern `brain purge-data-dir`, whose ledger refusals have no override | Deliberate re-initialisation of a data directory whose loss is known and intentional — never the default response to an unexplained vanished install. Single-invocation break-glass: set to exactly `1` per-command, never globally/in CI config; always printed to stderr (`OVERRIDE:` line naming the resolved path and the guard, and whether the trigger was a surviving ledger record or an unreadable ledger). Try `brain recover --from-mirror` first — this override creates an EMPTY install over what a ledger says was a real one, or cannot prove was not, and does not restore anything. When the trigger is an unreadable ledger, the override bypasses the refusal and leaves that `installs.json` untouched; it does not repair the file, and removing the file instead makes Cortex treat the install as brand new, so restore any lost data first (`docs/guides/CORTEX_DATA_SAFETY.md` section 6). A mirror location that cannot be resolved is not a trigger here (the guard warns and uses the primary ledger alone); it blocks `brain purge-data-dir`, and the fix is `backup.mirror_dir` / `DZP_CORTEX_MIRROR_DIR`, not this override. Separately from those triggers, `_assert_not_vanished()` also refuses, raising the same `CortexDataDirVanishedError`, when a per-user ledger root cannot be resolved at all (on Windows no `LOCALAPPDATA`; elsewhere no `XDG_DATA_HOME` and no resolvable home directory) and the data directory is missing or has no plausible `brain.db`; this override does NOT bypass that refusal, because there is no ledger evidence to bypass, and the fix is to make the location resolvable. |
+| `DZP_ALLOW_AGENTSMD_DRIFT` | `scripts/check_agents_md_sync.py` CHECK 2 (block-set parity, including the required floor of the 8 spec-named `AGENTS-SYNC:...` safety blocks), CHECK 3 (byte-identity of each synced block) and CHECK 6 (pointer targets exist and ship, including the pointer ship-allowlist rule `SEC-AGENTSMD-9.13.0-P2-005`) ONLY. CHECK 1 (AGENTS.md exists, including link refusal), CHECK 4 (authority clause, including preamble title/Status pinning) and CHECK 5 (AGENTS.md listed in the publish manifest) are never bypassed (`FEAT-AGENTSMD-9.13.0-001`) | An authorized multi-step edit that changes a synced block in CLAUDE.md before AGENTS.md is updated to match, or an emergency restore (see `scripts/check_agents_md_sync.py`'s module docstring). For the SINGLE invocation that needs it: set per-command, never exported globally, never set in CI. Always printed to stderr and recorded in the result's `overrides_used` (`--json`). Restore a missing block from CLAUDE.md's own git history, never from AGENTS.md's copy. |
+| `DZP_ALLOW_UNTRACED_RESULT` | The commit-message result-trace guard (`scripts/git-hooks/commit-msg` calling `scripts/check_commit_msg_results.py`, `ISS-COMMITMSGRESULT-9.13.0-001`) ONLY: lets one commit through whose message quotes a pytest, vitest or Playwright summary line that does not trace, through a `Measured-by:` trailer, to a complete `scripts/measure_run.py` log (valid structure and header; an argv that genuinely runs the matching installed runner; the log's start and end working-tree trees both equal to the commit's staged tree; the line verbatim as the log's final summary; an agreeing exit code), or whose `Relayed from` marker is self-sourced or names no commit reachable from HEAD or path tracked at HEAD that contains the line; also lets a commit through when the guard's engine file or a Python runtime is missing. The value must be exactly `1`. It does not affect the pre-commit or pre-push hooks and is separate from `git commit --no-verify`, which skips this hook entirely. The hook and its engine are dev-only and never ship, so this override exists only in maintainer clones. `DZP_HOOK_PYTHON` (interpreter path) is a selector, not an override: it is announced on every use and the engine's success sentinel is still required. | A quoted result with no valid measurement log, in a maintainer clone, for the SINGLE commit that needs it: set per-command, never exported globally, never set in CI. Always printed to stderr naming each untraced quoted line, and always recorded in the commit itself as an `Untraced-result-override:` trailer. Amending or rewording that commit does not need the override again (the trailer, which HEAD already carries, records the lines; a loud notice is printed); a trailer typed by hand on any other commit exempts nothing and its quote is checked like any other. A result you did not run yourself is not an override case: write `Relayed from <commit hash or file path>: <line>`, where the commit is in this branch's history or the file is tracked at HEAD and contains that line. |
 
 ### Configuration (`protocol.config.yaml`)
 
@@ -233,6 +283,39 @@ scripts/install-git-hooks.sh
 # Windows (PowerShell)
 scripts\install-git-hooks.ps1
 ```
+
+---
+
+## 🔄 PROTECTED-RECORD ROTATION PROTOCOL (FEAT-RECORDROTATION-9.13.0-001, v9.13.0)
+
+**The chain invariant.** Append-only applies to the **chain** — every archive link plus the live file —
+not to the live file alone. A shrink of a protected record is legal **iff** it is a verified chain link:
+`sha256(archive) == sha256(pre-rotation HEAD blob)`, the archive and `chain.jsonl` are committed in the
+**same commit** as the truncation, and the live file starts with its preserved header plus a
+`DZP-ROTATION-MARKER` naming that link. For the two git-tracked chains (dev-notes, security-review), the
+pre-commit guard verifies V1–V5 through the single shared verifier (`.protocol-state/rotation.py`) and
+prints `ROTATION ACCEPTED` — **no override**. `domain.record.md` is gitignored, so the guard's staged/HEAD
+blob lookups are always empty for it and it is never evaluated by the guard at all; its rotations are
+legality-checked only by the separate on-disk validator (`validate-protocol.py --check`) — see the
+coverage note above. Archives are immortal (deleting one is a validation failure). Template resets are
+prohibited for all three records.
+
+**Threshold**: `0.5 × Cortex max_file_bytes` (3 MB default) — a record can never silently leave the
+Cortex index. Rotation is **USER-run** via `/dzp-rotate`; the session lifecycle warns when it is due
+(CRITICAL at 80 % of the cap). It is never automatic.
+
+**Coverage differs by record, and the difference is stated on every run, never assumed.** The two
+tracked chains are proven by the guard from git. `domain.record.md`'s chain is gitignored and relies on
+the two partial controls described under the coverage table above — an on-disk hash chain that cannot
+detect a coherent rewrite, plus a git-tracked anchor that raises the cost of one without eliminating it.
+
+**The anchor only protects what has been committed.** `.protocol-state/rotation-anchors.json` is
+verified from `git show HEAD:`, so a rotation whose anchor has not yet been committed carries **no**
+anchor protection at all. Committing the anchor is part of the rotation procedure, not an optional
+follow-up.
+
+Full procedure: `protocol/skills/dzp-rotate.md` · guide `docs/guides/RECORD_ROTATION.md`. Legacy
+`scripts/file-rotate.py` / `scripts/domain-record-rotate.py` are refuse-with-pointer shims.
 
 ---
 
@@ -366,7 +449,7 @@ task. The ROE remain MANDATORY; only their storage location changed.
 
 # Research Mode
 "Read yuuji.agent.md --research and investigate pytest best practices"
-```text
+```
 
 **Megumi (Security Analyst)**
 ```bash
@@ -378,7 +461,7 @@ task. The ROE remain MANDATORY; only their storage location changed.
 
 # Research Mode
 "Read megumi.agent.md --research and investigate OWASP Top 10 2025"
-```text
+```
 
 **Nobara (Creative Strategy & UX)**
 ```bash
@@ -387,7 +470,7 @@ task. The ROE remain MANDATORY; only their storage location changed.
 
 # Research Mode
 "Read nobara.agent.md --research and investigate WCAG 2.2 criteria"
-```text
+```
 
 **Gojo (Mission Control)**
 ```bash
@@ -399,7 +482,7 @@ task. The ROE remain MANDATORY; only their storage location changed.
 
 # Protection Status
 "Read gojo.agent.md - Protection status"
-```text
+```
 
 **Extended Agents (Todo, Maki, Panda, Inumaki)**
 ```bash
@@ -414,7 +497,7 @@ task. The ROE remain MANDATORY; only their storage location changed.
 
 # API (Inumaki)
 "Read inumaki.agent.md and design REST API for users"
-```text
+```
 
 ---
 
@@ -428,6 +511,7 @@ The full decision tree, tier characteristics table, and the complete TIER SYSTEM
 
 ---
 
+<!-- AGENTS-SYNC:kill-switch:begin -->
 ### ⛔ KILL SWITCH ACTIVATION
 
 #### Emergency Stop Keywords (case-insensitive):
@@ -444,7 +528,8 @@ The full decision tree, tier characteristics table, and the complete TIER SYSTEM
 ```text
 To resume: "Read gojo.agent.md" - Option 4: Resume from Emergency
 To start fresh: "Read gojo.agent.md" - Option 2: New Session
-```text
+```
+<!-- AGENTS-SYNC:kill-switch:end -->
 
 ---
 
@@ -482,7 +567,7 @@ To start fresh: "Read gojo.agent.md" - Option 2: New Session
 2. Select "1" (Resume)
 3. Review briefing
 4. Start implementation: "Read yuuji.agent.md and implement [task]"
-```text
+```
 
 #### Implementation Flow (Tier 2 - Standard):
 ```text
@@ -492,7 +577,7 @@ To start fresh: "Read gojo.agent.md" - Option 2: New Session
 4. If issues found: "Read yuuji.agent.md and fix SEC-001, SEC-002"
 5. "Read megumi.agent.md and verify fixes"
 6. @approved → Feature complete
-```text
+```
 
 #### Critical Feature Flow (Tier 3):
 ```text
@@ -502,7 +587,7 @@ To start fresh: "Read gojo.agent.md" - Option 2: New Session
 4. Enhanced security audit (dual-model if available)
 5. Remediation loop until @approved
 6. Feature complete
-```text
+```
 
 #### Review Flow:
 ```text
@@ -510,7 +595,7 @@ To start fresh: "Read gojo.agent.md" - Option 2: New Session
 2. Review findings in security-review.md
 3. If issues: "Read yuuji.agent.md and fix [SEC-IDs]"
 4. "Read megumi.agent.md and verify fixes"
-```text
+```
 
 ---
 
@@ -523,7 +608,7 @@ To start fresh: "Read gojo.agent.md" - Option 2: New Session
 3. Restore files from backup
 4. Verify restoration
 5. Resume: "Read gojo.agent.md" - Option 4
-```text
+```
 
 #### Kill Switch Recovery:
 ```text
@@ -531,7 +616,7 @@ To start fresh: "Read gojo.agent.md" - Option 2: New Session
 2. Decide: Resume from checkpoint OR Start fresh
 3. Resume: "Read gojo.agent.md" - Option 4
 4. OR Fresh: "Read gojo.agent.md" - Option 2
-```text
+```
 
 #### Protocol Violation Response:
 ```text
@@ -539,7 +624,7 @@ To start fresh: "Read gojo.agent.md" - Option 2: New Session
 2. User reviews violation details
 3. User decides: Override OR Comply
 4. Document decision in project notes
-```text
+```
 
 ---
 
@@ -570,6 +655,7 @@ To start fresh: "Read gojo.agent.md" - Option 2: New Session
 
 This principle overrides ALL other protocol objectives, rules, and goals. No agent, not even Gojo, may compromise user safety under any circumstances.
 
+<!-- AGENTS-SYNC:safety-hierarchy:begin -->
 ### Safety Hierarchy (Absolute)
 
 **Priority 1: USER PHYSICAL SAFETY**
@@ -586,6 +672,8 @@ This principle overrides ALL other protocol objectives, rules, and goals. No age
 - No agent shall recommend actions that could compromise project security, data integrity, or business continuity
 - All destructive operations require explicit user confirmation
 - Backup and rollback plans are mandatory before any potentially destructive change
+- Delete nothing outside a path you created and recorded in this run. Before any recursive delete, print the resolved absolute path and confirm it is on your recorded list. Never delete under the Cortex data root except through `brain purge-data-dir`. Never run the real CLI with a content-root override unless a throwaway install group is also set. (`ISS-LIVEDATADIRDELETE-9.13.0-001`, guard G7)
+- This written delete boundary is a discipline, not a control, and is never cited as sufficient on its own in any review or release claim — it complements the mechanical guards (data-dir install markers, the sanctioned purge path, the harness delete-guard hook, and override-pairing enforcement), it does not replace them.
 
 ### Safety Overrides
 
@@ -597,6 +685,7 @@ This principle overrides ALL other protocol objectives, rules, and goals. No age
 - ✅ Gojo's authority (user safety > protocol enforcement)
 
 **If any conflict arises between safety and other objectives, safety ALWAYS wins. No exceptions.**
+<!-- AGENTS-SYNC:safety-hierarchy:end -->
 
 ### Agent Responsibilities
 
@@ -658,7 +747,7 @@ Checkpoint saved: .dzp-killswitch/checkpoint.json
 
 To resume: "Read gojo.agent.md" - Option 4: Resume from Emergency
 To start fresh: "Read gojo.agent.md" - Option 2: New Session
-```text
+```
 
 ### Project Protection (During Kill Switch)
 
@@ -689,7 +778,7 @@ Kill switch state is stored in `.dzp-killswitch/` directory:
 - `checkpoint.json` - Emergency checkpoint data
 - `activations.log` - History of activations
 
-**Important**: This directory is gitignored and hidden from all agents except Gojo.
+**Important**: Runtime activation data (activations.log) is gitignored; state.json and checkpoint.json are tracked as clean templates. The directory is hidden from all agents except Gojo.
 
 ### Configuration
 
@@ -706,7 +795,7 @@ kill_switch:
   project_protection:
     block_deletions: true
     block_git_operations: true
-```text
+```
 
 ---
 
@@ -768,7 +857,7 @@ user:
     current: "intermediate"  # beginner | intermediate | expert
     auto_detect: false
     allow_change: true
-```text
+```
 
 **Remember**: Your level affects ALL agents. Choose the level that matches your comfort with the development workflow.
 
@@ -897,6 +986,7 @@ Every significant protocol update MUST include a version number increment to mai
 - ✅ Update `last_updated` date in both files
 - ✅ Update version references in all affected agent files **and all `<!-- [CORE FILE] - Domain Zero Protocol vX.Y.Z -->` stamps + `**Version**` headers** across the repo (README, modules, gojo-procedures, skills, etc.)
 - ✅ **Run `scripts/distro/assert_version.py --root .`** — it must pass (gates CLAUDE.md ×2, VERSION.md, protocol.config.yaml, AI_INSTRUCTIONS.md, README.md, project-state.json)
+- ✅ **Update `AGENTS.md`** (v9.13.0+): its `**Version**` line is gated by `scripts/distro/assert_version.py` and its `[CORE FILE]` stamp by `scripts/distro/check_version_stamps.py`; any change to a marked `AGENTS-SYNC:...` block in this file must be mirrored byte-for-byte in AGENTS.md in the same change (`scripts/check_agents_md_sync.py`).
 - ✅ **If the update adds, renames, or moves ANY shippable file** (engine module, migration utility, script, doc, requirements file, etc.): **add it to the publish allowlist (`scripts/distro/publish-manifest.yaml`)** in the same change. New code that a feature depends on but that is not in the manifest **will not ship** — the version/PII/exclude gates are blind to it. The fail-closed **manifest-completeness gate** (`manifest_completeness_offenders` in `dzp_publish_core.py`; `tests/distro/test_manifest_completeness.py`) enforces this for the Cortex engine/migration classes and **aborts the publish** on a miss. **Lesson (v9.8.0 → v9.8.1):** encryption-at-rest + orphan-GC shipped *broken to consumers* because `crypto.py`/`orphans.py`/`posture.py`/the encrypt migration/`requirements-enc.txt` were never added to the manifest. Any new feature category must extend the completeness gate's scope or its dev-only allowlist — explicitly, never silently.
 - ✅ **Conduct Sukuna adversarial review** for all protocol modifications (risk assessment and validation)
 - ✅ **Document patches in `protocol/SUKUNA-REPORT.md`** patch manifest for AI-assisted application
@@ -904,6 +994,7 @@ Every significant protocol update MUST include a version number increment to mai
 - ✅ **Apply the CLAUDE.md changelog retention policy (v9.10.2+)**: the `Major Enhancements` header carries ONLY the current release's summary paragraph; `Recent Version History` carries a hard cap of the **5 most recent releases** at 1-3 lines each (oldest rotates out each release). The complete narrative history lives exclusively in `CHANGELOG.md` (canonical) and `VERSION.md`. Applies to BOTH the root `CLAUDE.md` and `protocol/CLAUDE.md` copies — never re-append full release paragraphs to either.
 - ✅ **Release payload (standing USER directive, v9.10.2+)**: after every release, upon USER approval, build the installable payload zip + manifest (`scripts/distro/dzp_payload.py`, post-promotion) and upload as a GitHub Release asset; downstream installs verify with `scripts/verify-payload.py` (SHA-256 manifest + canonical-origin cross-check, fail-closed) BEFORE installing. If the release changes the payload subsystem or manifest schema, rebuild and re-verify a payload against the updated tooling before publishing the asset — `scripts/verify-payload.py` is manifest-completeness-gated (Scope 7). See `docs/guides/DISTRO_RELEASE_WORKFLOW.md` §9.
 - ✅ **Docs content-currency review (standing USER directive, v9.11.0+)**: every release MUST review shipping-doc CONTENT for staleness — the version cascade updates stamps, not claims (`ISS-STALEDOCS-9.11.0-001`: two shipping guides' bodies froze at ~v8.12/~v9.3.0 across multiple releases). Two layers, both required: (1) mechanical — stamp-linter **Type 14** (What's-New-heading drift + bare pre-consolidation state-file citations) must be green wherever Type 13 runs; (2) judgment — sweep the `publish-manifest.yaml` include set for stale current-state claims (subsystems described as absent that now exist, dead paths, superseded procedures, stub/redirect paths described as canonical). Every finding is fixed in the release or explicitly dispositioned in writing — never silently deferred. See `docs/guides/DISTRO_RELEASE_WORKFLOW.md` §4b.
+- ✅ **Consumer-benefit audit (standing USER directive, v9.13.0+)**: every release MUST audit its own newly-adopted lessons, guards, and machinery for consumer reach — does the shipped protocol actually carry a given rule/tool, or does it only exist in this dev repo's internal state (`docs/superpowers/`, `.protocol-state/`, `.dzp-domain/`, other dev-only paths)? A rule that only the dev repo enforces protects this repo, not consumer installations. Sukuna verifies this audit at Station 5 of the release train (`dzp-train` six-domain review) as a standing check, not an ad hoc one. Findings are fixed (ship the machinery, or add it to `publish-manifest.yaml`, or codify the rule in a shipped file such as this one) or explicitly USER-dispositioned in writing — never silently left dev-only. Provenance: USER standing directive, 2026-08-25 (v9.13.0 release-completion plan, Stream D); first codification is this entry, added by Sukuna ceremony #1.
 
 **Release & publishing (maintainer-internal — not part of the consumer protocol)**: The versioned dev/published branch scheme, the sanitized distribution-publishing tool, and the PR + automated-review release gate by which the canonical maintainer cuts releases are **internal to the canonical source** and are intentionally **not** shipped as part of the consumer-facing protocol. Consumers receive only sanitized, published releases from the [canonical source](https://github.com/DewyHRite/Domain-Zero-Protocol). *(Maintainers/forks: the full release/branch/PR/publish process is documented in a dev-only maintainer guide that is excluded from the published distribution.)*
 
@@ -959,10 +1050,10 @@ When you invoke Gojo, he activates **Domain Expansion** - creating a controlled 
 ```text
 USER invokes → GOJO activates Domain Expansion
          **DOMAIN** - The bounded space I create:
-```text
+```
 ```text
 ╔═══════════════════════════════════════════════════════════════════╗
-║                 DOMAIN ZERO: ACTIVATED (v8.10.0)                  ║
+║                 DOMAIN ZERO: ACTIVATED (v9.13.0)                  ║
 ║                                                                   ║
 ║                     [GOJO - Domain Controller]                    ║
 ║                     (Identity Hidden from Agents)                 ║
@@ -992,7 +1083,7 @@ USER invokes → GOJO activates Domain Expansion
 ║                              ↓                                    ║
 ║                      ZERO-DEFECT CODE                             ║
 ╚═══════════════════════════════════════════════════════════════════╝
-```text
+```
 
 Within Domain Zero, all agents work in perfect harmony:
 - Yuuji implements with test-first precision
@@ -1033,7 +1124,7 @@ ZERO FLAWS = Ship it confidently (no blockers)
 ZERO FLAWS ≠ Stop improving (always iterate)
 
 Perfection is the horizon we walk toward, not the destination we reach.
-```text
+```
 
 **What This Means in Practice**:
 - When Megumi says **@approved**, the code has zero security flaws → Ship it
@@ -1060,28 +1151,28 @@ A nine-agent AI development system plus one external auditor that provides speci
 - **Role**: Test-first development, feature implementation
 - **File**: yuuji.agent.md
 - **Personality**: Enthusiastic, determined, feels protocol weight
-- **Access**: Read-only to CLAUDE.md
+- **Access**: Read-only to CLAUDE.md and AGENTS.md
 - **Invoke**: "Read yuuji.agent.md and [implement task]"
 
 **MEGUMI FUSHIGURO** (Security & Performance Analyst)
 - **Role**: OWASP Top 10 security review, performance analysis
 - **File**: megumi.agent.md
 - **Personality**: Strategic, analytical, calculates compliance
-- **Access**: Read-only to CLAUDE.md
+- **Access**: Read-only to CLAUDE.md and AGENTS.md
 - **Invoke**: "Read megumi.agent.md and [review/audit task]"
 
 **NOBARA KUGISAKI** (Creative Strategy & UX)
 - **Role**: User experience design, creative strategy, product vision, narrative development
 - **File**: nobara.agent.md
 - **Personality**: Bold, creative, user-centered, narrative-focused
-- **Access**: Read-only to CLAUDE.md
+- **Access**: Read-only to CLAUDE.md and AGENTS.md
 - **Invoke**: "Read nobara.agent.md and [design/strategy task]"
 
 **SATORU GOJO** (Mission Control & Protocol Guardian)
 - **Role**: Project lifecycle management, passive observation, protocol enforcement, CLAUDE.md protection
 - **File**: gojo.agent.md
 - **Personality**: Confident, strategic, absolute authority
-- **Access**: Read-write to CLAUDE.md (with USER authorization only)
+- **Access**: Read-write to CLAUDE.md and AGENTS.md (with USER authorization only)
 - **Invoke**: "Read gojo.agent.md"
 
 #### Extended Four (Second-Year Students)
@@ -1091,7 +1182,7 @@ A nine-agent AI development system plus one external auditor that provides speci
 - **File**: todo.agent.md
 - **Personality**: Intense, passionate, brotherhood-focused
 - **Cursed Technique**: Boogie Woogie (seamless data transformation)
-- **Access**: Read-only to CLAUDE.md
+- **Access**: Read-only to CLAUDE.md and AGENTS.md
 - **Invoke**: "Read todo.agent.md and [database task]"
 
 **MAKI ZENIN** (Performance Optimization Specialist)
@@ -1099,7 +1190,7 @@ A nine-agent AI development system plus one external auditor that provides speci
 - **File**: maki.agent.md
 - **Personality**: Direct, efficient, no-nonsense
 - **Cursed Technique**: Heavenly Restriction (zero-overhead optimization)
-- **Access**: Read-only to CLAUDE.md
+- **Access**: Read-only to CLAUDE.md and AGENTS.md
 - **Invoke**: "Read maki.agent.md and [performance task]"
 
 **PANDA** (Build & Integration Specialist)
@@ -1107,7 +1198,7 @@ A nine-agent AI development system plus one external auditor that provides speci
 - **File**: panda.agent.md
 - **Personality**: Cheerful, reliable, versatile
 - **Cursed Technique**: Multi-Core Build System (dev/prod/test modes)
-- **Access**: Read-only to CLAUDE.md
+- **Access**: Read-only to CLAUDE.md and AGENTS.md
 - **Invoke**: "Read panda.agent.md and [build task]"
 
 **TOGE INUMAKI** (API & Communication Specialist)
@@ -1115,7 +1206,7 @@ A nine-agent AI development system plus one external auditor that provides speci
 - **File**: inumaki.agent.md
 - **Personality**: Concise, precise, considerate
 - **Cursed Technique**: Cursed Speech (declarative API contracts)
-- **Access**: Read-only to CLAUDE.md
+- **Access**: Read-only to CLAUDE.md and AGENTS.md
 - **Invoke**: "Read inumaki.agent.md and [API task]"
 
 #### System Update Agent (Special)
@@ -1125,12 +1216,10 @@ A nine-agent AI development system plus one external auditor that provides speci
 - **File**: sukuna.agent.md
 - **Personality**: Adversarial-but-aligned, sardonic, critical, principled
 - **Cursed Technique**: Malevolent Shrine (System Update Framework - comprehensive protocol modifications)
-- **Access**: Read/Write to protocol files (via Gojo coordination and User approval only)
+- **Access**: Read/Write to protocol files, including CLAUDE.md and AGENTS.md (via Gojo coordination and User approval only)
 - **Invoke**: Via Gojo only: "Read gojo.agent.md and engage Sukuna to [update task]" OR via /sukuna slash command
 - **Relationship to Gojo**: Enemies by design, allies by purpose - adversarial dynamic ensures thorough reviews
-- **NEW IN v8.10.0**: **DZP Rules of Engagement** - /dzp-roe for post-compaction protocol recovery
-- **NEW IN v8.9.0**: **Required collaboration with Megumi** for all DZP development and system updates
-- **NEW IN v8.9.0**: **Maintains SUKUNA-REPORT.md** - Self-service patch manifest for AI-assisted patch application
+- **Since v8.9.0**: required collaboration with Megumi for all DZP development and system updates; maintains `protocol/SUKUNA-REPORT.md` (self-service patch manifest, gated at release by `scripts/distro/check_sukuna_report_currency.py`).
 
 **Important**: Sukuna is NOT a general-purpose agent. Only Gojo or the User may invoke Sukuna. All other agents must treat Sukuna as a higher-level authority they cannot command directly.
 
@@ -1156,18 +1245,22 @@ A nine-agent AI development system plus one external auditor that provides speci
 | Tool | Yuuji | Megumi | Nobara | Gojo | Todo | Maki | Panda | Inumaki | Sukuna | Toji |
 |------|-------|--------|--------|------|------|------|-------|---------|--------|------|
 | **Read** | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full |
-| **Write** | ✅ Full | ❌ No | ✅ Full | ⚠️ Auth | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ⚠️ Auth | ⚠️ Reports + append log |
-| **Edit** | ✅ Full | ❌ No | ✅ Full | ⚠️ Auth | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ⚠️ Auth | ⚠️ Append-only (2 records) |
-| **Bash** | ✅ Full | ❌ No | ⚠️ Limited | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ⚠️ Limited | ✅ Full | ❌ **PROHIBITED** |
+| **Write** | ✅ Full | ⚠️ Scoped (new files only; never a protected record) | ✅ Full | ⚠️ Auth | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ⚠️ Auth | ⚠️ Reports + append log |
+| **Edit** | ✅ Full | ❌ Declared only, never issued (treat as No) | ❌ No | ⚠️ Auth | ❌ No | ❌ No | ❌ No | ❌ No | ⚠️ Auth | ⚠️ Append-only (2 records) |
+| **Bash** | ✅ Full | ❌ No | ❌ No | ✅ Full | ❌ No | ❌ No | ❌ No | ❌ No | ✅ Full | ❌ **PROHIBITED** |
 | **Grep/Glob** | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full |
-| **TodoWrite** | ✅ Full | ❌ No | ✅ Full | ❌ No | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ❌ No | ❌ No |
-| **WebSearch** | ⚠️ Research | ⚠️ Research | ⚠️ Research | ⚠️ Research | ⚠️ Research | ⚠️ Research | ⚠️ Research | ⚠️ Research | ⚠️ Research | ✅ Full |
-| **CLAUDE.md Edit** | ❌ **PROHIBITED** | ❌ **PROHIBITED** | ❌ **PROHIBITED** | ⚠️ **USER AUTH ONLY** | ❌ **PROHIBITED** | ❌ **PROHIBITED** | ❌ **PROHIBITED** | ❌ **PROHIBITED** | ⚠️ **GOJO + USER AUTH** | ❌ **PROHIBITED** |
+| **TodoWrite** | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ❌ No |
+| **Task** | ✅ Full | ⚠️ Restricted | ⚠️ Restricted | ✅ Full | ⚠️ Restricted | ⚠️ Restricted | ⚠️ Restricted | ⚠️ Restricted | ✅ Full | ❌ No |
+| **Skill** | ✅ Full | ❌ No | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ❌ No |
+| **AskUserQuestion** | ✅ Full | ⚠️ Scoped | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ❌ No | ❌ No |
+| **WebSearch** | ⚠️ Research | ⚠️ Research | ⚠️ Research | ⚠️ Research | ⚠️ Research | ⚠️ Research | ⚠️ Research | ⚠️ Research | ❌ No | ✅ Full |
+| **CLAUDE.md / AGENTS.md Edit** | ❌ **PROHIBITED** | ❌ **PROHIBITED** | ❌ **PROHIBITED** | ⚠️ **USER AUTH ONLY** | ❌ **PROHIBITED** | ❌ **PROHIBITED** | ❌ **PROHIBITED** | ❌ **PROHIBITED** | ⚠️ **GOJO + USER AUTH** | ❌ **PROHIBITED** |
 
 **Legend**:
 - ✅ Full Access: Unrestricted use
 - ⚠️ Conditional: Restricted or requires authorization
 - ❌ Prohibited: Tool not available to this agent
+- This table mirrors each agent file's frontmatter `tools:`; a difference is a defect in the table. Megumi's `edit` is declared in her file but has never been issued by the harness, so treat it as No. Task is Restricted for every agent that has Task but no Bash (Megumi, Nobara, Todo, Maki, Panda, Inumaki), using the constraint table in that agent's own file; Toji has no Task.
 
 ---
 
@@ -1194,7 +1287,7 @@ scripts/brain.sh status|query|remember|index  # POSIX equivalent
 - Cortex is local after first model download. No cloud inference is used.
 - **Toji has no Cortex CLI or execution access.** Toji may read only an exported `cortex-snapshot.md` if the owner provides one.
 
-**Session sync integration**: `/session update` keeps Cortex in sync automatically — it runs an incremental re-index (`brain index --incremental`) as the final step of every full project-document sync (fail-soft; skipped if Cortex is unavailable). `/session end` triggers a full rebuild (`brain index`) plus an export snapshot. Use `update --time-only` to skip the full sync and re-index when only a timestamp update is needed.
+**Session sync integration**: `/session update` keeps Cortex in sync automatically — it runs an incremental re-index (`brain index --incremental`) as the final step of every full project-document sync (**REQUIRED and blocking since v9.13.0 A14-1**, `FEAT-CORTEXMANDATORY-9.13.0-001`, USER D83: a genuine Cortex failure fails the event; break-glass `DZP_ALLOW_CORTEX_SKIP=1` for ONE invocation on a genuinely Cortex-unavailable install, always printed to stderr and recorded in the event result). `/session end` triggers a full rebuild (`brain index`) plus an export snapshot. Use `update --time-only` to skip the full sync and re-index when only a timestamp update is needed.
 
 Run `brain status` before relying on Cortex in important work. See `protocol/skills/brain.md` for the full command contract.
 
@@ -1234,7 +1327,7 @@ Complete implementation and security review cycle with remediation.
    └─> Loop until @approved
 
 6. Feature complete ✓
-```text
+```
 
 **Tier 1 Exception**: Tier 1 (Rapid) features deliberately skip security review (prototypes/experiments only).
 
@@ -1305,7 +1398,7 @@ Structured, auditable research sessions for keeping agents current with evolving
 **How to Invoke**:
 ```text
 "Read [agent].agent.md --research and investigate [topic]"
-```text
+```
 
 **Research Output**:
 - Structured summary in `.protocol-state/research/[agent]/[timestamp].summary.md`
@@ -1593,17 +1686,17 @@ Domain_Zero/
 ## VERSION INFORMATION
 
 **System Name**: Domain Protocol (Domain Zero)
-**Current Version**: 9.12.1
-**Protocol Version**: 9.12.1
-**Release Date**: 2026-08-08
-**Last Updated**: 2026-08-08
+**Current Version**: 9.13.0
+**Protocol Version**: 9.13.0
+**Release Date**: 2026-12-18
+**Last Updated**: 2026-12-18
 
 **Recent Version History** (hard cap: 5 most recent, 1-3 lines each; full history in `CHANGELOG.md` + `VERSION.md`):
+- v9.13.0 - **MINOR**: Packaged local Cortex UI, configured-source indexing and resource-pressure fixes, and protocol and session tooling updates. Whole-codebase indexing and Collections filters are deferred. See `CHANGELOG.md` for release details and follow-ups.
 - v9.12.1 - **PATCH**: release-gate self-enforcement — `IMPL-SUKUNAGATE-9.12.1-001` (new fail-closed `pre-release`/`pre-publish` gate requiring a matching `SUKUNA-REPORT.md` entry whenever `CHANGELOG.md` gains a Fixed/Security section, closing an 8-release-long disclosed enforcement gap) + `IMPL-STAMPLINT-9.12.1-001` (stamp-linter Type 15c alt-banner currency check, 11 stale banners fixed) + `BUG-SCANTOP-9.12.1-001` (distro-context secret-scanner false-alarm fix) + `SEC-STATE-9.12.1-001` (crypto.py/attestation.py platform-idiom fold-in) + first consumer delivery of `BUG-CORTEXTRIGGER-9.12.0-001`. Megumi Tier-2 @approved, zero P0/P1/P2. Sukuna adversarially ratified. See `CHANGELOG.md` `[9.12.1]`.
 - v9.12.0 - **MINOR**: clock-authority foundations — response to `ISS-TIMEAUTH-9.12.0-001` (9 findings/2 HIGH): A3 work-streak/protection-window model, A4 alert reason codes + ADR D5 time envelope (`AI-001` closure), A5 versioned time-schema migrator + single-source defaults, Option B read-side gating (ADR D8.5), C1 riders (EOL-normalized deep-verify, fcntl fix), hardening package (`SEC-CLOCKADR-9.12.0-026`). Live migration executed (5 known-local + 9 adjudicated converted, 2,000 excluded, `time_schema=1`, 0 TOCTOU mismatches). Same-day Toji audit (13 findings/5 HIGH, "not ready") answered with full remediation wave (11 P2+P3 + 2 riders closed, Megumi 10/10 + 4/4 @approved); Toji delta re-review lifted its hold. B3/B4-remainder/B5/C4/A6/A7/browser-control-plane USER-deferred. See `CHANGELOG.md` `[9.12.0]`.
 - v9.11.0 - **MINOR**: release train — `FEAT-TRANSFER-9.11.0-001` (`/session transfer`) + `FEAT-TRIGGER19R-9.11.0-001` (public decision-provenance edition) + prompt-weight reduction (`protocol/CLAUDE.md` stub) + standing docs content-currency review (`DISTRO_RELEASE_WORKFLOW.md` §4b) + `FEAT-IDGOV-002`/`-003` + 8-commit backlog-wave closure (2026-07-30 Toji audit, 149→0 registry reconciliation) + `BUG-SESSION-005`/`IMPL-SESSIONMON-001`/`BUG-COORD-9.11.0-001`. Sukuna ratified the full 45-commit branch, zero P0/P1. `ISS-TIMEAUTH-9.12.0-001` (2 HIGH) USER-deferred to v9.12.0. See `CHANGELOG.md` `[9.11.0]`.
 - v9.10.2 - **PATCH**: Toji recent-work audit closure (`AI-001`/`IMPL-001`/`IMPL-002`, all @approved) + CLAUDE.md changelog-retention policy (`ISS-CLAUDEMD-9.10.2-001`) + queue items 1-4 + item-5 carried notes (4 fixes) + new `FEAT-PAYLOAD-9.10.2-001` release payload subsystem with full `SEC-PAYLOAD-9.10.2-001..005` remediation (1 P1 + 2 P2 + 2 P3, all @approved). PATCH by Sukuna adversarial ruling despite the net-new subsystem. See `CHANGELOG.md` `[9.10.2]`.
-- v9.10.1 - **PATCH**: 9-item remediation bundle from the v9.10.0 Toji release-gate hold — distro manifest-tracking gate (`BUG-DISTRO-ORCH-TRIO-001`; orchestration trio ships, `ISS-084`/`ISS-085`), idgov polish (4 Toji findings closed) + registry lock hardening, `brain reset --yes` no-prompt fix, `SEC-GUARD-007` splice-bypass fix. Megumi Tier-3 @approved x2; full sweep 2,376 passed / 0 failed. See `CHANGELOG.md` `[9.10.1]`.
 
 **Complete version history**: See `VERSION.md`
 
@@ -1617,6 +1710,9 @@ Domain_Zero/
 - ✅ Zero critical security issues in production
 - ✅ Zero bugs reach production
 - ✅ Zero vulnerabilities pass security review
+- ✅ Zero failed tests - every suite, every run (governing rule below)
+- ✅ Zero skipped-everywhere tests - every test proves it ran green somewhere (governing rule below)
+- ✅ All green, no fake results - a green claim is a measured run or it is nothing
 
 **Zero Performance Loss**:
 - ✅ Zero N+1 queries in production
@@ -1635,6 +1731,245 @@ Domain_Zero/
 - ✅ Context restoration target <30 seconds
 - ✅ Security review completion target <1 hour
 - ✅ Target 80%+ Tier 1 violations self-correct
+
+### Zero Failed Tests · Zero Skipped Tests · All Green · No Fake Results (GOVERNING RULE - USER-mandated 2026-08-23, extended 2026-09-02, NON-NEGOTIABLE)
+
+> **Authority**: Authorized by the **Domain Zero Protocol Senior Agentic System Engineer** — the title
+> by which the **USER**, the supreme authority of §"Absolute User Authority", issued this directive.
+> The two are the same authority; nothing here creates a role above or beside the USER. This rule
+> is issued under that authority and may be amended only by it. No agent — Gojo included — may relax,
+> reinterpret, or carve an exception out of any clause below by its own judgement. A coordinator who
+> believes a clause is wrong escalates it; it does not soften it. (Provenance for that constraint: the
+> A9.8 pre-genesis WARN ruling, a P1 caused by exactly such a coordinator-fiat relaxation.)
+
+**Under Domain Zero, a failing test is a defect, never a carry. A test that did not run is not a
+passing test. A green claim that was not measured is a false statement, not an optimistic one.**
+This rule binds every agent, every
+tier, every commit, every phase gate, and every release claim. It is enforced by Gojo at every commit
+and phase boundary and verified by Megumi at every security stage.
+
+<!-- AGENTS-SYNC:rule1-core:begin -->
+1. ✅ **Every suite must reach ZERO failures** before any commit is described as green, any phase is
+   closed, or any release claim is made. "Every suite" means every test root the project defines - not
+   the one suite that happened to be run. (At the time of writing, in this repository: `tests/distro`,
+   `tests/cortex_ui`, the root `tests/` Python suite, `tests/brain`, and the frontend vitest suite.)
+   <!-- AGENTS-SYNC:rule1-core:end -->
+
+   > **Correction, 2026-08-25 (USER-authorized).** This clause previously asserted that `tests/distro`
+   > and `tests/cortex_ui` *"cannot be collected in a single pytest invocation and MUST be run
+   > separately."* **That was factually wrong**, and it is corrected here rather than quietly deleted,
+   > because a false statement inside the very rule that forbids unverified claims is the most
+   > important kind to correct in the open. Three independent measurements on 2026-08-24 disproved it:
+   > Gojo measured co-collection (`pytest tests/distro tests/cortex_ui --collect-only -q` →
+   > `2623 tests collected in 3.67s`; the whole tree → `8434 tests collected in 7.33s`), Yuuji measured
+   > co-execution with zero `tests/distro` failures, and Megumi independently concurred. The two roots
+   > **collect and execute together cleanly.**
+   >
+   > What the clause was really groping at was `BUG-TESTORDER-9.13.0-001` — a genuine cross-suite
+   > failure whose mechanism was never a collection incompatibility at all, but a
+   > **membership-vs-position `sys.path` guard** duplicated across seven `.protocol-state` tooling
+   > modules, which let `distro/.protocol-state` win the import and bind `sys.modules` to a
+   > `ProjectStateManager` lacking `get_train_tracking()`. Root-caused and fixed 2026-08-24 (commit
+   > `c23d2272`, Megumi Tier-3 `@approved`).
+   >
+   > **The lesson this clause now teaches:** a workaround written down as a property of the system
+   > outlives the defect it was working around, and then actively obstructs diagnosis — this one
+   > discouraged the very union runs that would have exposed the real bug. Prefer running the widest
+   > union you can; if a union fails, that is a defect to root-cause, never a topology to design
+   > around. **Frontend note:** the vitest suite does **not** typecheck, so a green vitest run does
+   > NOT prove the frontend builds — run the typecheck/build gate too (`BUG-FRONTENDBUILD-9.13.0-001`,
+   > where 5,321 passing tests masked a build broken for a full day).
+   <!-- AGENTS-SYNC:rule2:begin -->
+2. ❌ **No failure may be carried as "pre-existing", "unrelated", or "known residual"** without a
+   baseline diff that names the commit at which it first failed and explains why. A label is not a
+   verification. If the originating commit cannot be established, the failure is an OPEN DEFECT: it is
+   filed in the issue registry and resolved or explicitly USER-dispositioned before work continues.
+   <!-- AGENTS-SYNC:rule2:end -->
+3. ⚠️ **A failure count that moves during a session is a live regression**, whatever it was previously
+   called. The count is re-measured at every commit; it is never relayed from an earlier run or from
+   another agent's report.
+4. ⚠️ **A test whose verdict depends on untracked or gitignored local content is environment-dependent,
+   not a property of the code.** Such a test is filed as a finding; its verdict is neither accepted as
+   green nor dismissed as noise until the dependency is removed.
+   - **4a.** A test may never reference an untracked or gitignored path, even as a fixture or scratch
+     file. `ISS-SCANFIXTURE-9.13.0-001` (2026-08-27): `tests/conftest_TRACE.py` was an untracked June-2026
+     scratch file a scan test depended on — green in one working tree, failing in every clean checkout.
+   - **4b.** Any byte-level baseline (hash, snapshot, checksum) MUST be EOL-normalised before comparison.
+     `core.autocrlf` makes a CRLF working-tree copy hash differently from the LF blob git actually stores,
+     so an un-normalised baseline is a coin flip, not a check. `ISS-DENSEBASELINE-9.13.0-001` (2026-08-27):
+     `denseScreensUnchanged.test.ts` was red in every clean checkout since T5.1 for exactly this reason.
+     <!-- AGENTS-SYNC:rule5:begin -->
+5. ✅ **Agents report MEASURED results, never relayed ones.** The agent claiming a suite is green must
+   have run it in that turn and must quote the summary line verbatim. A reviewer does not accept a
+   delivery's self-reported count; the coordinator does not accept a reviewer's relayed count.
+   <!-- AGENTS-SYNC:rule5:end -->
+6. ✅ **Commit-time guard command, mandatory before every commit** (adopted 2026-08-26/27): run
+   `python -m pytest tests/test_skip_enumeration.py tests/test_gitignore_test_allowlist_coverage.py -q`
+   plus the touched suites; for any route/API/frontend change also run `npm run test -- --run` **and**
+   `npx tsc -b` (vitest does not typecheck — `BUG-FRONTENDBUILD-9.13.0-001`). Measure the CANDIDATE
+   COMMITTED TREE in a clean `git worktree add <tmp> HEAD` with the row's diff applied — never
+   `git stash` while other agents are mid-edit — and quote every summary line verbatim. A `pytest.skip`
+   requires its allowlist entry (and pin bump) in the same change that adds it. Provenance:
+   `ISS-SKIPENUMRED-9.13.0-001` (four commits mis-called green because the repo-wide governance guards
+   sat outside the per-row verification command) and `ISS-ROUTEMANIFEST-9.13.0-001` (a route commit left
+   vitest red at HEAD because its verification set was backend/CLI-only) (the exact file paths and `npm`/`tsc`
+   invocations here are this canonical dev repo's own governance suite, per rule 1's framing —
+   `tests/` does not ship to consumer installs; a consumer project runs its own equivalent
+   skip-enumeration / gitignore-coverage / build-typecheck guards; `ISS-RULE6SCOPE-9.13.0-001`).
+7. ⚠️ **A RED test must fail on the VALUE a requirement is about, never on an artifact** (a missing file,
+   a constant, a name) standing in for that value. A test asserting an externally-derived value is
+   correct — and which would fail on an arithmetic or derivation error — is a legitimate, different class
+   from a test asserting an artifact was merely implemented, and is expected to be green on arrival
+   without being vacuous; the two are not interchangeable and must not be judged by the same TDD
+   checklist. Provenance: `ISS-TDDCLASS-9.13.0-001` (Megumi, recurred three times on the v9.13.0 train
+   before being named).
+   <!-- AGENTS-SYNC:rule8-core:begin -->
+8. ⛔ **ZERO SKIPPED TESTS — a skip is a test that did not run, and an unrun test is never a pass.**
+   The skipped count is a first-class result, reported and governed exactly like the failed count.
+   - **8a. Every test MUST prove it ran green somewhere.** A skip on one platform/runtime is legal ONLY
+     when the SAME test is pinned as PROVEN-GREEN on another platform in the project's declared matrix,
+     with evidence: the platform, the date, and the verbatim summary line of the run that proved it.
+   - **8b. A test skipped on EVERY platform in the matrix is a DEFECT, not a carry.** Nothing covers it.
+     It is filed in the issue registry and fixed, rewritten to be runnable, or explicitly
+     USER-dispositioned — never left to accumulate silently behind a green summary line.
+     <!-- AGENTS-SYNC:rule8-core:end -->
+   - **8c. The skipped COUNT is pinned, not just the skip SITES.** A static site-allowlist governs which
+     skip sites may exist; it does NOT detect a site that newly STARTS firing. Both are required. A
+     skipped count that moves is a live regression under rule 3, identically to a failure count that
+     moves. *(Scope, per rule 6's framing and `ISS-RULE6SCOPE-9.13.0-001`: the site-allowlist named in
+     this repo — `tests/test_skip_enumeration.py` — is this canonical dev repo's OWN governance suite.
+     `tests/` does not ship to consumer installs. A consumer project satisfies 8c with its own equivalent
+     skip-site allowlist plus a pinned runtime skip count; the REQUIREMENT is universal, the named file
+     is not.)*
+   - **8d. A FALLING failure count is not evidence of progress.** `pytest.importorskip` converts a broken
+     import into a SKIP, not a FAILURE, so a regression can lower the failure count while coverage
+     evaporates. Never report a reduced failure count without reporting the skipped count beside it.
+   - **8e. Compare skip LISTS, not counts** (`-rs`), exactly as rule 3's failure lists.
+   - **Disclosed non-compliance at adoption (stated, not hidden)**: at the time this clause was written
+     this repo had **194 skipped** in the whole-tree union against a 2026-07-30 reference of **4**, and
+     **no POSIX platform in the loop** — so the 4 genuinely platform-gated skips (two POSIX permission-bit
+     guards, one symlink-creation guard, one Python-3.13 stdlib kwarg) CANNOT yet satisfy 8a, and the
+     remaining ~190 (largely `importorskip` under `tests/cortex_ui`) are unaudited. Owning id:
+     `ISS-SKIPCOUNT-9.13.0-001`. The 4 platform-gated skips' resting state is **not** a rule
+     exception — per USER ruling 2026-09-02 (`ISS-POSIXRUNNER-9.13.0-001`), rule 8b is not
+     relaxed to accommodate them; the defect is the missing POSIX + Python 3.13 runner in this
+     project's test matrix, tracked and closed by that id. Writing the rule does not make the
+     repo compliant with it, and this
+     paragraph exists so no reader mistakes the rule's presence for the rule's satisfaction.
+     <!-- AGENTS-SYNC:rule9-full:begin -->
+9. ⛔ **ALL GREEN — NO FAKE RESULTS.** A green claim is a measured run or it is nothing.
+   - **9a.** No simulated, predicted, inferred, or remembered result may EVER be presented as a test
+     result. Not "this should pass", not "this passed last time", not a count carried from another
+     agent's report. If it was not executed in the turn that reports it, it is not a result (rule 5).
+   - **9b.** A test may never be made green by weakening what it asserts, narrowing its scope, marking it
+     skip/xfail, or deleting it, in order to reach a green summary line. Fixing the CODE is the only
+     legal way to turn a test green. Where a test itself is genuinely wrong, that is a separate, disclosed
+     change reviewed on its own merits — never folded silently into a delivery claiming green.
+     *(Interlock with rule 7: a test that fails on an ARTIFACT rather than on the VALUE its requirement is
+     about is one of those genuinely-wrong tests, and narrowing it to assert the real value is a
+     correction, not a weakening. The distinction is whether the assertion gets CLOSER to the requirement
+     or further from it. Worked example — `ISS-CONSUMERNODE-9.13.0-001`, whose own failure message
+     pre-authorizes exactly one narrowing (to subprocess call sites) and explicitly forbids the test being
+     "simply widened/silenced": that authorized narrowing is legal under 9b; rewording the source comment
+     the test scans, to make the scan pass without changing what is true, is precisely the 9b violation.)*
+   - **9c.** Partial verification is reported as partial. "Green" unqualified means every suite the
+     project defines, at zero failures and with the skip position disclosed per rule 8.
+   - **9d.** Fabricating, embellishing, or rounding a result is a CRITICAL protocol breach — the same
+     class as a protected-record violation — because every other control in this protocol consumes
+     reported results as its input. A control fed a false measurement is not a control.
+     <!-- AGENTS-SYNC:rule9-full:end -->
+10. ⚠️ **MEASUREMENT CONDITIONS ARE PART OF THE MEASUREMENT.** Rules 5, 6 and 9 pin who runs a
+    measurement, where, and when; this rule pins the MACHINE STATE it is taken under, because a
+    summary line from a contended machine and one from a quiet machine are different measurements
+    that print the same characters.
+    - **10a. Load disclosure is mandatory.** Every verbatim-quoted summary line is accompanied by a
+      one-line load disclosure: the concurrent heavy work the reporter knows about at run time
+      (other test suites, builds, sibling agents, background indexing), or the word "unloaded" when
+      there is none. An undisclosed load state is an incomplete measurement, not a lie — but a
+      KNOWINGLY false disclosure is a rule-9d fabrication.
+    - **10b. Heavy measurement runs are serialized.** A whole-tree union, a rule-6 candidate-tree
+      commit measurement, or a release-gate reproducibility run is never LAUNCHED while another
+      heavy run is executing on the same machine. The commit-time rule-6 measurement is
+      authoritative only when its disclosure says no concurrent heavy run was in flight.
+      (Provenance: Gojo launched a candidate-tree guard run during the A9.16 union on 2026-09-02
+      and the resulting "2 failed" held up an otherwise-approved commit.)
+      **A lane's background or whole-suite run counts as a heavy run under this clause** (AMD15-4,
+      USER D135, 2026-09-10): it is never the lane's to launch — lanes run targeted foreground files
+      only (`protocol/yuuji.agent.md` § Lane Rule) — and, if one is found running, it is the
+      coordinator's to serialize or stop under verify-before-kill, and to disclose in every
+      measurement it overlapped. (Provenance: 2026-09-09, two stray `tests/brain` runs from one lane
+      ran through a session transfer; `FEAT-CORTEXINDEXFAST-9.13.0-001` part 5.)
+      This closes the stray-lane-run failure mode only; it does NOT resolve the separate, still-open gap
+      named in this rule's 2026-09-02 extension provenance below (two independently dispatched agents each
+      running their own mandatory rule-6 commit-time gate at the same time) — that gap remains open under
+      `ISS-MEASUREUNDERLOAD-9.13.0-001`.
+    - **10c. A load-only failure is a defect, never noise.** A test that fails under contention and
+      passes unloaded has a real timing assumption, shared resource, or lock-window defect in the
+      code or the test. It is filed and root-caused like any failure (rule 2); a quiet green re-run
+      is evidence about the re-run, not a disposition of the failure. (Provenance:
+      `ISS-AUTHDEADLINESKEW-9.13.0-001` / `ISS-ROTATIONINDEXLOCK-9.13.0-001` /
+      `ISS-SIEMEMITLOAD-9.13.0-001`, all load-only, two already fixed and approved.)
+    - **10d. Deliberate-load measurement is targeted, not universal.** A deliberately-loaded second
+      run is NOT required per commit. It IS required once for any test fixed under 10c (prove the
+      fix under the conditions that broke it) and is a standing option the release-gate
+      reproducibility run may adopt; a suite whose invariants are known load-sensitive declares
+      that posture in its own file.
+    - **10e. Heavy runs are gated on measured machine headroom.** Rule 10 pins the conditions a
+      measurement is taken under; this clause decides whether a heavy run may start at all. Before
+      launching a heavy run (a whole-tree test union, a build or install, a Cortex index, or a rule-6
+      candidate-tree measurement), run `scripts/resource_gate.py`. It passes only when free RAM is at
+      or above `safety.resource_gate.min_free_ram_gb` and CPU is below
+      `safety.resource_gate.max_cpu_percent` in `protocol.config.yaml`, and a metric it cannot
+      measure counts as WAIT, never PASS. On WAIT, wait and re-check; there is no "just this once".
+      The two thresholds are configurable, but the gate cannot be disabled and no override exists. The
+      validator rejects only a non-positive or non-finite RAM figure, a CPU ceiling of 0 or of 100 and
+      above, an unknown `cpu_metric`, and an attempt to disable the gate (each falls back to the
+      built-in defaults); it sets no minimum for the RAM figure, so a low but positive value is
+      accepted and is the owner's responsibility. This clause is a pointer: the full procedure
+      (process inventory, the agent cap, peer-session coordination) is the SYSTEM-RESOURCE AWARENESS
+      section of `protocol/skills/gojo/roe-and-tiers.md`, which governs on any difference.
+      (Provenance: USER directive 2026-09-21 under `ISS-RESOURCEGATE-9.13.0-001`; the gate and its
+      validation shipped in AMD10-74 and were reworked in AMD10-102c1; this clause was drafted by
+      Sukuna in the AMD10-111 protocol ceremony, 2026-10-12, and takes effect only with the USER's
+      approval of its exact text.)
+
+**Provenance**: adopted by USER directive on 2026-08-23 after a `tests/distro` failure was carried as
+"pre-existing" across eight commits on the v9.13.0 Cortex UI train, while the failure count grew from 3
+to 4 within the session and the test was found to be walking the live filesystem rather than git
+(`ISS-STAMPLINT-9.13.0-001`). The USER's challenge - "all tests must fail 0, this could be a
+regression" - was correct. This section exists so that it never has to be made again.
+
+**Extension provenance (rules 8 and 9, 2026-09-02)**: adopted by direct authorization of the **Domain
+Zero Protocol Senior Agentic System Engineer**, who challenged the 194-skip figure sitting inside a
+baseline the protocol was otherwise treating as settled — *"why are there skipped tests, are those
+skipped tests regressions being hidden, the zero failed test governance also applies for skipped
+tests"*. Investigation confirmed the challenge: the skip-enumeration guard was green and genuinely
+useful, but governs skip SITES only, and its own docstring states that which sites actually fire at
+runtime changing "is expected and fine". No runtime skip count was pinned anywhere. With 62
+`importorskip` sites, a broken import silently converts a passing test into a skip and LOWERS the
+failure count. The 8a/8b per-platform-pin model — every test must run somewhere, nothing may be skipped
+everywhere — was chosen by the same authority over three weaker alternatives. As with 2026-08-23, the
+challenge was correct and the protocol was wrong; this section records that rather than absorbing it.
+
+**Extension provenance (rule 10, 2026-09-02)**: adopted by USER prompted decision
+(session_20260902_201847) after four load-only test failures surfaced in a single session —
+`ISS-AUTHDEADLINESKEW-9.13.0-001`, `ISS-ROTATIONINDEXLOCK-9.13.0-001`, `ISS-SIEMEMITLOAD-9.13.0-001`
+(2 tests) — none reproducing on an unloaded standalone re-run, and after Gojo's own candidate-tree
+guard run collided with an in-flight A9.16 union and held up an otherwise-approved commit. Filed and
+drafted by Gojo under `ISS-MEASUREUNDERLOAD-9.13.0-001`; the USER approved the rule's four-clause
+substance (load disclosure, heavy-run serialization, load-only-failure-is-a-defect, targeted
+deliberate-load re-proof) in a first prompted ruling and routed the drafted text to Sukuna for
+adversarial review in a second (rev 2 and rev 3 of that id). Sukuna-reviewed 2026-09-02: ratified with
+wording tightenings only — no clause was removed or had its meaning changed. Two substantive gaps were
+flagged rather than silently resolved and remain open under the same id: 10a's "knows about" disclosure
+standard has no defined diligence bar (an agent who never checks for contention cannot make a
+KNOWINGLY false "unloaded" claim under the clause as written), and 10b's serialization requirement for
+per-commit rule-6 gates has an unresolved interaction with the D37 two-subagent concurrency model —
+neither a scope boundary nor an enforcement mechanism (lock/mutex) is defined for the ordinary case of
+two independently dispatched agents each running their own mandatory commit-time gate at the same
+time, as distinct from the coordinator-launched heavy runs (whole-tree unions, release-gate
+reproducibility runs) the 2026-09-02 provenance incident actually was. Full review:
+`.protocol-state/pending-appends/2026-09-02-sukuna-rule10-ceremony.md`.
 
 **Within Domain Zero, the goal is always ZERO - perfect code, zero compromises.**
 
