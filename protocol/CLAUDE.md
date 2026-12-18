@@ -1,7 +1,7 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 # Domain Zero Protocol — compatibility pointer
 
-**Version**: 9.12.1
+**Version**: 9.13.0
 **Status**: Compatibility pointer (v9.11.0+)
 
 This file is NOT the protocol. It is a retained path so that existing

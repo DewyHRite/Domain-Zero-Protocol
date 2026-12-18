@@ -1,10 +1,10 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 # SUKUNA REPORT - System Update & Patch Manifest
 ## Self-Service Patch Implementation for AI Agents
 
-**Version**: 9.12.1
+**Version**: 9.13.0
 **Status**: Production
-**Last Updated**: 2026-08-08
+**Last Updated**: 2026-12-18
 **Authority**: MAXIMUM (Gojo-invoked with User approval)
 
 ---
@@ -102,6 +102,160 @@ combined with a one-time retroactive catch-up per option (a))**:
 5. **Catch-up below**: the 8-release gap (v9.9.5 → v9.12.0) is closed once, retroactively, by the 8
    entries immediately following this note — condensed, sourced from `CHANGELOG.md`. This is the last
    retroactive catch-up; rule 2 governs every release from v9.12.0 onward.
+
+---
+
+## v9.13.0 MINOR RELEASE MANIFEST — Cortex browser UI and indexing resource-pressure fixes
+
+**Applies To**: upgrades from v9.12.1 and fresh v9.13.0 installations.
+**Priority**: includes the owner-authentication and checkpoint fixes described in the v9.13.0 changelog, including `SEC-CORTEXUI-9.13.0-007` and `BUG-GOJOPROMPT-9.13.0-002`.
+**Category**: Cortex UI, indexing reliability, protocol tooling, and security.
+**Status**: Included in the candidate. Public availability follows the release gates.
+
+The distribution is designed to package the loopback Cortex browser control plane and its built frontend. The interface provides owner authentication, Mission Control, Daily Workspace, Research Studio, Knowledge Graph, and local SIEM. Cortex indexes configured sources. Whole-codebase indexing and Collections filters are planned for v9.14.0.
+
+- **Indexing and recovery** — AMD10-163 covers resource admission, capacity leasing, and index pause and resume under memory pressure. The console exposes the paused state while preserving progress.
+- **Fixed** — See the v9.13.0 changelog for checkpoint staging preservation, Cortex indexing and launcher fixes, and browser behavior fixes. Use the distribution updates for these changes.
+- **Security** — The changelog records local owner authentication, SIEM export and staging safeguards, and the guard that restricts which branches may be pushed to the public repository. `NOTICE.md` and the release notice gate enforce the branding directive.
+- **Protocol tooling** — The release includes `/dzp-train` and the committed session and protocol tooling listed in the changelog. Its carry-forward section names work scheduled for later versions.
+
+**Key files**: `cortex_ui/` and the packaged `cortex_ui/service/static/` browser assets, the Cortex engine, `protocol/skills/dzp-train.md`, and `NOTICE.md`. The frontend source and release-publishing tools are maintained in the development repository.
+
+**Validation**: Follow the v9.13.0 migration guide and verify the official payload before installing. Maintainers use the exact candidate commit's verification record for browser, suite, and packaging results.
+
+**Rollback**: Follow the v9.13.0 migration guide's rollback steps and use its pre-upgrade backups.
+
+The changelog retains the August 14 development checkpoint, including the four UI phases and the August 12 and 13 Toji remediation waves. Its test counts, package state, and review scope apply to that historical checkpoint.
+
+---
+
+### PATCH-DZPTRAINPARK-9130-001 (2026-09-10): `/dzp-train park` — USER-ordered rest with a scheduled resume (`FEAT-DZPTRAINPARK-9.13.0-001`, train Amendment 16)
+
+**Applies To**: v9.13.0 installations carrying `/dzp-train` (skill 1.0.x) — post-release addendum to the v9.13.0 manifest above
+**Priority**: P2 (capability; closes a hand procedure that could replay a stale resume script from a scheduler prompt)
+**Category**: New Capability (`/dzp-train park`) / Session Management / Wellbeing
+**Status**: IMPLEMENTED on the v9.13.0 train (row AMD16-1); Megumi review recorded in `.protocol-state/security-review.md`; USER Step-10 approval gates the commit
+**Required For**: any installation that parks an active train for a usage-window reset or overnight rest
+
+**Description**: `/dzp-train park <duration | until HH:MM>` writes durable `train_tracking.active_train.park`
+state (RUN station only, one open park at a time, resume instant strictly future), records the USER's break
+for the park duration (`dzp_train.park_break_minutes`), schedules a wake-up ONLY where the provider has a
+scheduler, and that wake-up carries ONLY `dzp_train.park_wake_prompt()` — train id, resume instant, "run
+`/dzp-train resume`" — never the resume script, an override, a command, or a code. Resume invariant 4 closes
+the park exactly once (`wake` / `manual` / `session-start-go`); a stale wake-up on a closed park is a
+disclosed no-op (`ParkNotOpenError` keeps the double-close loud). `/session start` Step 0b reports an OPEN
+park (disclosing that a new session means the previous session-only wake-up is gone) and OFFERS resume on
+an EXPIRED park, waiting for the USER's "go" (USER ruling 2026-09-10 — never auto-resume on a cold start).
+Provider honesty: `PARK_WAKE_PROVIDERS = {claude-code-cron, none}`; a Claude Code one-shot is session-only
+and every status print says so.
+Recommended usage — the **Session Parking Method** (USER-named, also "the Parking Method"): start a fresh
+session on a fresh provider usage window (Claude Code: a rolling five-hour window), run the train, and park
+it with the resume instant set just past the window's reset so the wake-up lands on a new window. The USER
+names the instant; the protocol never infers a provider's reset schedule.
+
+**Self-implementation (AI agents on an existing v9.13.0 install)**:
+1. Pull `protocol/skills/dzp-train.md` 1.1.0 (§2 row, §4.7, schema `park`/`park_history`, §5 invariant 4,
+   §6), `protocol/skills/session.md` 2.5.4 (Step 0b), `.claude/commands/dzp-train.md`, and
+   `.protocol-state/dzp_train.py` (park helpers) from canonical.
+2. No state migration: `park` is absent on existing trains and `park_state()` reads that as `none`; the
+   fail-closed consistency check validates named fields only.
+3. Verify: a temporary parked train round-trips through `ProjectStateManager.update_train_tracking()`
+   with `resume_blocked: False` (dev repo pin: `tests/test_dzp_train_park.py`, 42 tests: 26 at delivery + 16 from Megumi's AMD16-1-R findings SEC-DZPTRAIN-9.13.0-005/-006/-P3-001/-P3-002).
+
+**Key files**: `protocol/skills/dzp-train.md`, `protocol/skills/session.md`, `.claude/commands/dzp-train.md`,
+`.protocol-state/dzp_train.py` (all shipped); `docs/superpowers/specs/2026-08-12-dzp-train-skill-design.md`
+Amendment A16 and `tests/test_dzp_train_park.py` (dev-only).
+
+**Validation**: `tests/test_dzp_train_park.py` RED `26 failed in 0.90s` (00:31:22Z, before implementation)
+→ GREEN with `tests/test_dzp_train_resume.py` unchanged; AMD16-1-R RED `14 failed, 28 passed in 2.44s` (00:51:41Z) → GREEN; skip-enumeration + gitignore-coverage guards green;
+exact summary lines in the AMD16-1 commit message and `.dzp-domain/domain.record.md`.
+
+**Rollback**: restore the 8 files from `.protocol-state/backups/sukuna-20260910T002823Z-dzptrainpark/`
+(`sha256sum -c SHA256SUMS` first); remove the AMD16-1 ledger row via the round-trip accessor; the registry
+id is superseded with a note, never deleted. < 5 minutes.
+
+**Adversarial disclosure**: the scheduler half is session-only by construction and is disclosed on every
+print rather than papered over; a durable OS-level scheduler is explicitly out of scope and may land later
+behind the same `park` record. A train that wakes unattended runs only to its first USER gate or alert.
+
+---
+
+### PATCH-DZPTRAINCONSOL-9130-001 (2026-10-21): `/dzp-train` consolidation gate, shared heavy runs, periodic consolidation review (`FEAT-DZPTRAINCONSOL-9.13.0-001`, train Amendment 17, skill 1.2.0)
+
+**Applies To**: v9.13.0 installations carrying `/dzp-train` (skill 1.1.x) — post-release addendum to the v9.13.0 manifest above
+**Priority**: P2 (procedure; removes a measured overhead pattern — one ledger row and one verification pass per one-to-three findings)
+**Category**: Process / Mission Orchestration
+**Status**: APPLIED to the skill text on the v9.13.0 train (row AMD10-157) on the USER's 2026-10-21 approval of the exact text; Megumi Tier 2 review 2026-10-21 @remediation-required (2 P2, 5 P3), USER-approved wording applied, re-review @approved (`2026-10-21-megumi-AMD10-157r1-verify.md`); USER approval gates the commit
+**Required For**: any installation that runs a multi-phase `/dzp-train` mission and accumulates more than a handful of findings
+
+**Description**: three new skill sections, no code. §4.8 places every new registry id before a ledger row is
+materialized (duplicate: amend or supersede; no new code: admin closure list; fits an open row: attach;
+otherwise a new row with a recorded reason), defines a row as one coherent change set, and sets hard limits
+L1-L7 (risk class with Tier 3 in a focused packet, one lane per file set, kept-separate classes, reviewable
+size, urgency exemption, age, plan-row changes); the gate is advisory and logged. §4.9 plans verification per
+batch: heavy runs are hubs in a register, a run covers a row only when its candidate tree contains the commit
+and its scope and instruments match the id's closing condition, closures after a green hub run are one admin
+wave, a red run closes nothing that needs green, and no `CLAUDE.md` measurement rule is relaxed (committing
+ahead of a heavy run needs a cited USER ruling). §4.10 adds a read-only consolidation review that places every
+open row and non-terminal id exactly once, triggered by cheap phase-boundary counters, Station 5, any push or
+release decision, or the USER. Optional ledger annotations (`ids`, `placement`, `verified_by_run`,
+`verification_deferred_by`, `active_train.heavy_runs`, `active_train.consolidation`) are advisory and not
+validated by the fail-closed read.
+
+**Self-implementation (AI agents on an existing v9.13.0 install)**:
+1. Pull `protocol/skills/dzp-train.md` 1.2.0 from canonical.
+2. No state migration: every new key is optional; a train without them reads exactly as before.
+3. Verify: a copy of a live `train_tracking` carrying the new keys round-trips through
+   `ProjectStateManager.update_train_tracking()` / `get_train_tracking()` with `resume_blocked: False`, and an
+   out-of-enum ledger state still returns `resume_blocked: True`.
+
+**Key files**: `protocol/skills/dzp-train.md` (shipped); `docs/superpowers/specs/2026-08-12-dzp-train-skill-design.md`
+Amendment A17 (dev-only).
+
+**Validation**: throwaway `ProjectStateManager` round-trip described above (2026-10-21; control, annotated copy,
+second round-trip, negative control); targeted version-stamp, AGENTS.md sync and validation checks recorded in
+the AMD10-157 delivery entry. No test file was added; a pinned test and the `dzp_train.py` placement and
+balance helpers are recorded follow-ups.
+
+**Rollback**: restore `protocol/skills/dzp-train.md`, the spec and this file from
+`.protocol-state/backups/dispatch-AMD10-157-20261021T124646Z/`; the registry id is superseded with a note,
+never deleted. < 5 minutes.
+
+**Adversarial disclosure**: this is a written discipline, not a control — nothing stops a row being
+materialized without a placement record, and a "no fit" reason is unfalsifiable without the follow-up helper.
+Folding an id into a dispatched row is only safe if the reviewer's brief is re-issued with the fold named
+(invariant 5); §4.8 says so, and the risk remains that it is skipped.
+
+---
+
+### PATCH-FINALREMEDIATION-9130-001 (2026-12-16): final-candidate remediation and release-document ceremony (`ISS-PUBLISHSTATEPATHLEAK-9.13.0-001`, `ISS-PURGEUNLOCKED-9.13.0-001`, `ISS-READINESSMERGEDSPEC-9.13.0-001`, `ISS-COPIEDFEEDBACK-9.13.0-001`, `ISS-CHANGELOGSTALE-9.13.0-001`, `ISS-PARITYCLAIM-9.13.0-001`, `ISS-RELEASEDOCSDISCLOSURE-9.13.0-001`)
+
+**Applies To**: v9.13.0 candidate after `771f1d1b` (commits `2ac5879d`, `5a2085fe`, `febc6847`, `72ce9c62`, `67db8959`, `050c779b`), the release-document edits in this ceremony, and the consumer-install fixes (`ISS-UIARGONDEP-9.13.0-001`, `ISS-DISTROIGNOREKEY-9.13.0-001`, `ISS-DZPTRAINCONSUMER-9.13.0-001`, `ISS-UITZDATADEP-9.13.0-001`)
+**Priority**: P1 for the publish-state leak (a maintainer path would have shipped undetected); P2 for the rest
+**Category**: Security (publish pipeline, data-directory purge), release-gate correctness, UX truthfulness, release-document currency
+**Status**: Code lanes A, B, C, C2 and the end-to-end spec fix are committed and Megumi-reviewed (Lanes A and B in one combined Tier 3 pass, the carried P3s and Lane C at Tier 3, Lane C2 and the spec fix at Tier 2, with a Nobara re-review for C2). The release-document edits were committed in `571b4db1` after a Sukuna delta look; this entry and `CHANGELOG.md` were updated again for the final candidate `c266656b` after section G ran. Toji's 2026-12-17 delta audit of `c266656b` concluded NO-GO until five conditions are met (one HIGH, two MEDIUM, six LOW; no false statement found in the draft text); his verdict stands and no later one exists. The text and date conditions were applied at `172a1259` and `9df382eb`; the matrix, merge and readiness gate were re-run at `9df382eb` (owner decision, verbatim "Freeze, then re-run (Recommended)"), and Sukuna's final read-only review of that text ratified it with carries. Sukuna's consumer-benefit audit of `9df382eb` was BLOCKED on a missing `argon2-cffi` in the documented UI install; Megumi's review of that fix then found that the install also lacked `tzdata` (`ISS-UITZDATADEP-9.13.0-001`). This update records the four consumer-install fixes that followed (owner, verbatim, "Approved, fix it now and use the actual publish date") and corrects the carries Sukuna found. Those fixes are `approved` on Megumi's review, the `tzdata` fix in her second round. Toji's conditions, Sukuna's final review and the consumer-benefit audit must be met again for the release commit, and are not claimed here.
+**Required For**: any publish of v9.13.0
+
+**Description**:
+1. `scrub_state` (publish scrub) now works from a keep-list: any top-level key of `project-state.json` that is not kept ships empty, and kept namespaces ship as `ProjectStateManager`'s own fresh-install defaults read from the staged tree in an isolated `-B -I` subprocess (probe failure aborts the publish). Content audit checks a separator-normalised view and the decoded strings of every JSON file including list values and duplicate-key losers; the scrub pattern accepts repeated and escaped separators. Closes the Toji `SEC-TOJI-504` path where a JSON-escaped maintainer path in `script_orchestration` survived both scrub and audit.
+2. `brain purge-data-dir` fails closed when the install-guard lock cannot be taken (`install-lock-unavailable`, nothing deleted, exit 2). Owner decision "Fail closed".
+3. `check_cortex_ui_release_readiness.py` reads every per-blob spec of a merged Playwright archive (`_find_specs`) and requires every `cortex-ui` entry to be a clean pass.
+4. Frontend copy feedback reports only real clipboard writes, refuses paths containing Unicode Cc/Cf, U+2028 or U+2029, announces once, resets with its id, reverts after 4.5 s; the `document.execCommand` fallback is removed (owner "Remove it").
+5. Release documents: `CHANGELOG.md` `[9.13.0]` gains "Release verification and disclosed carries" (measured skip position with owner dispositions, unattested GPU class, WSL Ubuntu as the accepted POSIX runner, no screen-reader verification, review status), the false "proves every facade function" sentence is corrected, the Known Issues section is regenerated from the registry (the August list named a fixed defect as live and listed ids that have since closed), and Fixed/Security entries are added. `VERSION.md` and `docs/guides/MIGRATION_v9.13.0.md` carry matching pointers. The release date is 2026-12-18, the actual publish date (owner direction, 2026-12-18, replacing the earlier 2026-12-17 approval).
+6. Consumer-install fixes (`ISS-UIARGONDEP-9.13.0-001`: `requirements-cortex-ui.txt` gains `argon2-cffi`, `argon2-cffi-bindings`, `cffi` and `pycparser` with hashes, plus a coverage test; `ISS-DISTROIGNOREKEY-9.13.0-001`: `scripts/distro/distro.gitignore` ignores the attestation key, ledger and lock, the handoff files and the local Cortex config, plus a `git check-ignore` test, and the v9.12.1 template has the same gap; `ISS-DZPTRAINCONSUMER-9.13.0-001`: `/dzp-train` is labelled maintainer-only in five documents, and the command still refuses on consumer installs; `ISS-UITZDATADEP-9.13.0-001`: `requirements-cortex-ui.txt` gains `tzdata` 2026.3, because without it every time zone is refused on Windows and first-time owner enrollment fails even with argon2 present, and the coverage test checks that code importing `zoneinfo` has a `tzdata` pin). Six further ids from Megumi's review were accepted by the owner as v9.13.x carries (verbatim "Approve and keep working"): `ISS-RESETNOPYWIN32-9.13.0-P2-001` (open) and five `accepted-p3`. `ISS-FASTEMBEDPY313-9.13.0-P3-001` (open, accepted by the owner as a carry, verbatim "yes") records that `fastembed` 0.3.6 requires Python below 3.13, so the documented Cortex range is corrected to Python 3.9 to 3.12.
+
+**Self-implementation (AI agents on an existing v9.13.0 candidate)**:
+1. Take the files listed under Key files from the published v9.13.0 release (the publish and gate scripts are maintainer tooling and are not distributed; the purge fix and the frontend copy changes are).
+2. No state migration is required.
+3. Verify: a purge with an unobtainable install-guard lock exits 2 and deletes nothing; a staged copy of the real project state contains no maintainer path in raw or decoded form.
+
+**Key files**: `scripts/distro/dzp_publish_core.py`, `scripts/distro/check_cortex_ui_release_readiness.py`, `.protocol-state/brain/cortex/recover.py`, `.protocol-state/brain/cortex/install_lock.py`, `frontend/cortex-ui/src/lib/copyPlainText.ts`, `frontend/cortex-ui/src/lib/useCopyFeedback.ts`, `requirements-cortex-ui.txt`, `scripts/distro/distro.gitignore`, `tests/test_consumer_requirements_coverage.py`, `tests/distro/test_distro_gitignore_runtime_files.py`, `CHANGELOG.md`, `VERSION.md`, `docs/guides/MIGRATION_v9.13.0.md`, this file.
+
+**Validation**: lane measurements on clean trees (quoted in the commit messages and the domain record): `212 passed, 8 warnings in 44.14s`, `147 passed in 23.66s`, `163 passed in 29.90s`, scoped vitest `Tests  1401 passed (1401)` and `Tests  1673 passed (1673)`. Section G whole-suite measurements at `8eb55434` (the release candidate `c266656b` adds only protected records, the registry and the release plan): frontend `Tests  9646 passed (9646)` with `tsc -b` and `build:size` passing; Ubuntu WebKit `200 passed (24.0m)` with `1 skipped`; Windows Chromium and Firefox `401 passed (40.0m)` with `1 skipped`; merge "Matched all 603 collected cases across 3 browser projects."; readiness gate exit 0; Windows Python `=== 15560 passed, 197 skipped, 77 warnings, 1 error in 11938.87s (3:18:58) ====`. The Python result is not green: it carries 1 setup error (`WinError 1784`, a shared pytest temporary root, `ISS-PYTESTTEMPROOT-9.13.0-P3-001`; isolated rerun `31 passed in 1.52s`) that the owner accepted with disclosure, verbatim "Accept with disclosure". Load disclosures are in the evidence folders and the domain record. These are the `8eb55434` measurements. At `9df382eb` (records and release documents only over `8eb55434`) the Ubuntu WebKit run printed `1 skipped` and `200 passed (24.9m)` after a first run failed and an attempt was refused at the frame-rate admission check, the merge exited 0 and the readiness gate printed `RELEASE READINESS OK`; that evidence is bound to `9df382eb`. The gate binds evidence to the exact commit, so the release commit's own browser, merge and gate figures cannot appear in its own text and are published in the GitHub release notes for `DZP-v9.13.0`. Files that can affect an installation changed after `8eb55434` (the requirements file, the distro `.gitignore` template, two new tests and document labels), so the whole-suite figures above do not include them.
+
+**Rollback**: restore the touched files from the pre-edit backups named in the Lane D evidence folder (`.protocol-state/backups/v913-sukuna-laneD-<UTC>/backups/`, `sha256sum -c backups.sha256` first) or `git revert` the six code commits; registry ids are transitioned, never deleted. < 5 minutes.
+
+**Adversarial disclosure**: the Known Issues enumeration and every registry count are derived from the issue registry that carries the 2026-12-17 dispositions, via `scripts/registry_report.py --version 9.13.0` (measured 2026-12-18, after Megumi approved the four consumer-install ids: 1,631 ids scoped to v9.13.0, 1,235 approved, 151 accepted-p3, 35 superseded, 210 not yet terminal = 196 open, 11 re-review, 3 deferred); they are point-in-time and must be regenerated if any later registry row lands. The owner accepted the not-yet-terminal ids as disclosed carries to v9.13.x on 2026-12-16 (verbatim choice, "Accept as carries (Recommended)"; 203 ids) and, on 2026-12-17, dispositioned the ten ids opened afterward (verbatim "Close 3, accept 7 (Recommended)" and "Accept as carries"): six `accepted-p3` follow-ups (`ISS-CORTEXKEYHERMETIC-9.13.0-P3-001`, `ISS-PYTESTTEMPROOT-9.13.0-P3-001`, `ISS-FRESHCLONEPROOFCFG-9.13.0-P3-001`, `ISS-WEBKITLOADINWSL-9.13.0-P3-001`, `ISS-COPYTRACETIMING-9.13.0-P3-001`, `ISS-FULLPAGEFIXEDCHROME-9.13.0-P3-001`), `ISS-REBUILDCANCELRACE-9.13.0-001` fixed (`aaccff04`, Megumi `approved`), and three that **stay `open` and unexplained** as owner-accepted disclosed carries: `ISS-SEALPACINGFULLRUN-9.13.0-001`, `ISS-REBUILDJOBFAILFIREFOX-9.13.0-001` and `ISS-SEALFIREFOXGPUCOST-9.13.0-001`. A fourth, `ISS-REBUILDLATECADENCE-9.13.0-001`, was found by the Ubuntu WebKit re-run at `172a1259` (`1 failed`, `193 passed`; V17 item 4 saw 2 of the 3 required late polls). An earlier version of this entry said every measured gap was on design; that was false, because the `172a1259` attachment has an early gap of 0.236 s. The unchanged test failed again, unloaded, at `9df382eb` (`1 failed`, `193 passed`; gaps of -0.023 s and -0.009 s, so the test's wall clock went backwards). A direct measurement found the WSL wall clock stepping by about 1.7 s in both directions; the reading that the Windows clock and the NTP client disagreed is an inference. After the Windows clock was resynchronized, a clock log showed 0 steps and the unchanged test passed at `9df382eb` (`1 skipped`, `200 passed (24.9m)`), after one attempt was refused at the frame-rate admission check before any test ran. The probable cause is a stepping wall clock; it is not proven, and the id stays `open` because the test and the app's polling code still use a wall clock. The owner ruled, verbatim, "My decision: prioritize release and accept carry to next release if not critical". Attribution corrected: `ISS-SEALPACINGFULLRUN-9.13.0-001` was accepted under "Close 3, accept 7 (Recommended)", and the other two under "Accept as carries". The release notes record the carry as a disposition, not a claim that any item is fixed. The earlier draft's "4 of 4" Seal pacing parenthesis was an overstatement (Toji `IMPL-TOJI-602`): the evidence at `8eb55434` is one full run and three isolated reruns, and the notes now say so. The Windows Python whole-suite figure is quoted with its error and must not be summarised as green.
 
 ---
 
@@ -6004,3 +6158,1073 @@ OK). 861 tests pass. Yuuji TDD + Megumi Tier-3 @approved.
 - Distro manifest unchanged — no new shipped modules in v9.7.2 beyond already-shipped files.
 - Public advisory warranted: users of brain remember / brain seed / migration on v9.4.0-v9.7.0 should re-run brain seed + brain index after upgrading.
 
+---
+
+## PATCH-CLAUDEMD-001 — v9.13.0 Sukuna Ceremony #1: Standing-Rule Codification (2026-08-27)
+
+**Applies To**: v9.13.0 (mid-train protocol text update; no version bump — `CLAUDE.md` header/stamps unchanged)
+**Priority**: P2-Medium
+**Category**: Documentation / Protocol Governance
+**Status**: APPLIED
+**Required For**: Upgrades (informational for consumers; the rules were already binding by USER directive/practice — this codifies them into the shipped protocol text)
+
+**Description**: Engaged by Gojo under explicit USER authorization (2026-08-27, AskUserQuestion:
+"Sukuna ceremony #1 — authorize now, run when a slot frees") per the v9.13.0 release-completion plan
+(`docs/superpowers/plans/2026-08-26-v9-13-0-release-completion-plan.md` §8, Stream D, USER D21). Codifies
+into the root `CLAUDE.md` four standing rules the v9.13.0 train adopted by practice this week, each with
+provenance, so a consumer install carries them, not just this dev repo (the ceremony's own subject —
+consumer-benefit audit — applied reflexively to itself).
+
+**Files changed**:
+- `CLAUDE.md` — two insertions, no deletions, no version-header text touched:
+  1. New checklist bullet under "Version Update Requirements" (§ VERSION CONTROL & UPDATE ENFORCEMENT):
+     **Consumer-benefit audit** directive (USER standing directive, 2026-08-25) — every release audits its
+     own new lessons/machinery for consumer reach; Sukuna verifies at Station 5.
+  2. Three additions inside the existing "Zero Failed Tests" section (no new section, per scope):
+     - Rule 4 corollaries **4a** (`ISS-SCANFIXTURE-9.13.0-001` — a test may never reference an
+       untracked/gitignored path) and **4b** (`ISS-DENSEBASELINE-9.13.0-001` — byte-level baselines must be
+       EOL-normalised; `core.autocrlf` makes a CRLF working copy hash differently from the LF git blob).
+     - New **rule 6**: the commit-time guard command (skip-enumeration + gitignore-coverage guards + touched
+       suites + `npm run test`/`npx tsc -b` for route/API/frontend changes, measured on the candidate
+       committed tree in a clean `git worktree`, never `git stash` mid-edit). Provenance:
+       `ISS-SKIPENUMRED-9.13.0-001`, `ISS-ROUTEMANIFEST-9.13.0-001`.
+     - New **rule 7**: value-vs-artifact TDD classification (a RED test must fail on the value a requirement
+       is about, never on a stand-in artifact). Provenance: `ISS-TDDCLASS-9.13.0-001`.
+- `protocol/SUKUNA-REPORT.md` — this entry.
+
+**Deliberately NOT implemented this ceremony (adversarial finding, disclosed rather than silently
+actioned)**: the dispatch brief for this ceremony listed a fifth item — a "verify-before-kill" rule
+(match `CommandLine`/`StartTime` against own spawns before any `Stop-Process`/`kill`) — as CLAUDE.md
+content. Cross-checking the authoritative, USER-approved release-completion plan (§8) shows this item's
+actual target is **`gojo.agent.md` § PROCESS TERMINATION SAFETY**, closing `ISS-PROCTERM-9.13.0-001` — a
+DIFFERENT file than the one this ceremony was scoped to touch (`CLAUDE.md` + this report only; the
+dispatch itself said "do NOT touch any file other than the ones named"). Writing safety-rule text into
+the wrong file, or silently expanding this ceremony's write scope to a second protocol file without a
+matching backup/rollback step for that file, are both worse outcomes than declining and flagging. No
+CLAUDE.md text was added for this item. Recommendation: dispatch a follow-up (either an amendment to this
+ceremony's scope to include `protocol/gojo.agent.md` with its own backup, or fold it into ceremony #2)
+so `ISS-PROCTERM-9.13.0-001` actually closes where the plan says it closes.
+
+**Also verified, no action needed**:
+- The `DZP_ALLOW_*` override registry table in `CLAUDE.md` (12 rows) was cross-checked against
+  `scripts/git-hooks/pre-commit` (8 rows wired there) plus the 4 rows known to live in other gates
+  (`DZP_ALLOW_TOJI_STUB_UNVERIFIED`, `DZP_ALLOW_DIRTY_SOURCE`, `DZP_ALLOW_UNHARDENED_IDGOV_TOKEN`,
+  `DZP_ALLOW_PUBLIC_PUSH`) — complete, no gaps. AMD10-3(+R) (`IMPL-BUGINTAKE-9.13.0-001`, triage-rename
+  immutability hardening) introduces no new `DZP_ALLOW_*` env var — confirmed by grep of the delivery
+  record; table needed no new row.
+- The "never run the full brain-suite union while `.protocol-state/*.py` is being edited" line lives in
+  `docs/superpowers/plans/2026-08-17-cortex-ui-full-ship-train-plan.md:166` (a dated train-plan doc, NOT
+  `CLAUDE.md`) and is now stale — `BUG-TESTORDER-9.13.0-001`, the bug that line was working around, was
+  root-caused and fixed 2026-08-24 (commit `c23d2272`), and `CLAUDE.md`'s own "Zero Failed Tests" §1
+  correction note (2026-08-25) already says the opposite ("prefer running the widest union you can").
+  `CLAUDE.md` itself carries no contradiction — nothing to reconcile there. The stale line in the
+  2026-08-17 train-plan doc is a separate, out-of-scope docs-currency finding (that file is not in this
+  ceremony's file list); flagged for Gojo/Yuuji to correct under the standing docs-currency directive.
+
+**Implementation**: prose insertions only — see the diff quoted in
+`.protocol-state/pending-appends/2026-08-27-sukuna-ceremony1-claudemd.md`. No code, no schema, no script
+changes.
+
+**Validation**:
+```bash
+python scripts/distro/assert_version.py --root .
+python scripts/distro/check_version_stamps.py --root .
+python scripts/validate-protocol.py --check
+```
+All three re-run after the edit; results quoted verbatim in the ceremony record
+(`.protocol-state/pending-appends/2026-08-27-sukuna-ceremony1-claudemd.md`).
+
+**Rollback**:
+```bash
+cp CLAUDE.md.backup.2026-08-27T19-30-49Z CLAUDE.md
+diff -q CLAUDE.md.backup.2026-08-27T19-30-49Z CLAUDE.md   # expect no output
+```
+The backup was created and byte-verified identical BEFORE any edit. This patch entry itself is additive
+(append) and needs no rollback beyond leaving it in place with a superseding note if ever revised.
+
+**Risk Assessment (Sukuna adversarial)**:
+- Scope: two prose insertions in `CLAUDE.md`, zero deletions, version-header paragraph untouched, no
+  code/script/schema touched. Risk: LOW.
+- Wording is mechanical (named provenance ids, exact commands, exact rule numbers) rather than
+  aspirational — consistent with the standing lesson that a documented rule with no citation drifts
+  fastest.
+- The one deliberately-withheld item (verify-before-kill) is the adversarial catch of this ceremony:
+  writing it into `CLAUDE.md` would have been a plan-contradicting, unauthorized-file-scope action
+  disguised as compliance with the dispatch brief. Declining and documenting is the correct adversarial
+  response, not a completion shortfall.
+- No protected-record (append-only byte-prefix) files touched by this ceremony — `CLAUDE.md` is governed
+  by the FEAT-REQ-001 protected-path stage (`DZP_ALLOW_PROTOCOL_EDIT`), not the append-only guard; Gojo's
+  commit is expected to need that scoped override, disclosed per USER D25 (no-override attempt first).
+- Commit is Gojo's, not Sukuna's, per the Tool Access Matrix (Sukuna: Write/Edit "Auth" only) and this
+  ceremony's own dispatch instructions.
+
+**Addendum (2026-08-27, Megumi review fold-in — `ISS-RULE6SCOPE-9.13.0-001`)**: Megumi's review
+(`.protocol-state/pending-appends/2026-08-27-megumi-sukuna-ceremony1-review.md`, verdict
+@approved-with-conditions) found one P2: rule 6 (`CLAUDE.md`, then lines ~1720-1729) stated the
+guard command `python -m pytest tests/test_skip_enumeration.py
+tests/test_gitignore_test_allowlist_coverage.py -q` as a flat, unqualified mandate, but `tests/` does
+not ship to consumer installs (`scripts/distro/publish-manifest.yaml:567-573` — "NO DZP test files
+ship in the public distro"); a consumer following rule 6 literally would hit `file or directory not
+found`, not a guard — the same failure class as `ISS-STALEDOCS-9.11.0-001`. Non-blocking (textual only,
+no code/mechanism/test-result impact), but a required condition before v9.13.0 ships. Fixed in place:
+appended a scoping qualifier to the end of rule 6 ("the exact file paths and `npm`/`tsc` invocations
+here are this canonical dev repo's own governance suite, per rule 1's framing — `tests/` does not ship
+to consumer installs; a consumer project runs its own equivalent skip-enumeration / gitignore-coverage
+/ build-typecheck guards"), mirroring rule 1's own "at the time of writing, in this repository"
+self-aware framing. No other rule 6 text changed; corollaries 4a/4b were checked and cleared by Megumi
+(they cite test files as provenance evidence for a general principle, not as literal run instructions,
+so they don't inherit this problem). `ISS-RULE6SCOPE-9.13.0-001` cited here only after Megumi's mint
+spec was executed and the row exists (mint-before-cite). Re-verified after the fix: `assert_version.py`
+OK (20 files at v9.13.0), stamp linter OK (0 violations), `validate-protocol.py --check` SUCCESS
+(38/38 files) — all rc=0. Full detail: `.protocol-state/pending-appends/
+2026-08-27-sukuna-ceremony1-claudemd.md` §9 (addendum). Backup used: the ceremony's original
+`CLAUDE.md.backup.2026-08-27T19-30-49Z` (already covers this fold-in — no new backup needed for a
+same-ceremony, pre-commit addendum). Files changed by this addendum: `CLAUDE.md` (rule 6 only),
+`protocol/SUKUNA-REPORT.md` (this addendum). Commit remains Gojo's, both files together.
+
+## PATCH-GOJOAGENT-001 — v9.13.0 Sukuna Ceremony #1b: Verify-Before-Kill (2026-08-27)
+
+**Applies To**: v9.13.0 (mid-train protocol text update; no version bump — `gojo.agent.md` header/stamps
+unchanged, `agent_file_version` left at `1.3.1` per the file's own convention of cascading with
+`protocol_version`, not per-patch)
+**Priority**: P2-Medium
+**Category**: Documentation / Protocol Governance / Process Safety
+**Status**: APPLIED
+**Required For**: Upgrades (the discipline was already a real-incident lesson by practice; this codifies
+it into the shipped `gojo.agent.md` text so a consumer install carries it, not just this dev repo's
+domain record)
+
+**Description**: Ceremony #1b — the scope amendment Sukuna ceremony #1 itself recommended
+(`.protocol-state/pending-appends/2026-08-27-sukuna-ceremony1-claudemd.md` §3) after finding that its
+dispatch brief named `CLAUDE.md` as the target for verify-before-kill while the authoritative,
+USER-approved release-completion plan (§8, D21) places it under `protocol/gojo.agent.md` §
+PROCESS TERMINATION SAFETY specifically, to close `ISS-PROCTERM-9.13.0-001`. This ceremony executes
+that recommendation on its own dispatch, engaged by Gojo under USER B5 authorization for ceremony #1
+per the plan (which names this file), with Megumi review to follow before Gojo's commit.
+
+**Files changed**:
+- `protocol/gojo.agent.md` — one insertion (new `### ✅ Verify-Before-Kill` subsection under the
+  existing `## ⚠️ PROCESS TERMINATION SAFETY` section), no deletions, no other section touched. Adds a
+  4-step mandatory verify-before-kill procedure (enumerate exact target + ownership; confirm evidence
+  supports THAT target — ambient name/pattern sweeps prohibited even when the actual kill is
+  PID-specific; in a concurrent-agent session assume unowned processes belong to another agent unless
+  start-time/command-line disproves it; record target + evidence in the domain record before acting),
+  with a provenance paragraph citing both `ISS-PROCTERM-9.13.0-001` (the T7.1 PID-15928 incident) and
+  the independently-recurring `ISS-KEYRINGFLOOD-9.13.0-001` cleanup precedent (hand-maintained preserve
+  list missed a live nested install; a follow-up credential sweep was deliberately held pending "a
+  self-excluding process check").
+- `protocol/SUKUNA-REPORT.md` — this entry (folded in by Gojo; not appended directly by ceremony #1b —
+  see the concurrency note above).
+
+**Disclosed wording adaptation**: the dispatch asked this ceremony to cite "the 2026-08-26 ISS-KEYRINGFLOOD
+cleanup lesson ... for the 'a signal that pattern-matches a known failure may have a different cause'
+wording." That exact phrase was searched for (`grep -in "different cause\|pattern-match" ` across the
+rotated domain-record archive and the T7.1/KEYRINGFLOOD source records) and was **not found verbatim** —
+the archive's actual KEYRINGFLOOD text is "dir sweep re-run pending a self-excluding process check" plus
+a separate, related lesson from the same cleanup ("the preserve set must be derived from a machine-wide
+config scan, not a hand list"), and the T7.1 review's own closest phrasing is about the *letter vs.
+spirit* of the PID-specific rule. This is disclosed rather than fabricating a quotation: the rule's
+closing sentence ("a signal that matches a known target by name, pattern, or list membership is not the
+same as verified evidence that THIS specific target is the intended one") is Sukuna's own generalization
+of the two real, cited incidents, written to carry the dispatch's intended meaning without claiming a
+source quotation that does not exist in the record.
+
+**Implementation**: prose insertion only — see the diff quoted in
+`.protocol-state/pending-appends/2026-08-27-sukuna-ceremony1b-gojoagent.md`. No code, no schema, no
+script changes.
+
+**Validation**:
+```bash
+python scripts/distro/assert_version.py --root .
+python scripts/distro/check_version_stamps.py --root .
+python scripts/validate-protocol.py --check
+python scripts/verify-auto-invoked.py
+```
+All four re-run after the edit; results quoted verbatim in the ceremony record
+(`.protocol-state/pending-appends/2026-08-27-sukuna-ceremony1b-gojoagent.md`).
+
+**Rollback**:
+```bash
+cp protocol/gojo.agent.md.backup.2026-08-27T19-40-07Z protocol/gojo.agent.md
+diff -q protocol/gojo.agent.md.backup.2026-08-27T19-40-07Z protocol/gojo.agent.md   # expect no output
+```
+The backup was created and byte-verified identical BEFORE any edit. This patch entry itself is additive
+(append) and needs no rollback beyond leaving it in place with a superseding note if ever revised.
+
+**Risk Assessment (Sukuna adversarial)**:
+- Scope: one prose insertion in `protocol/gojo.agent.md`, zero deletions, no code/script/schema touched,
+  no other section reflowed. Risk: LOW.
+- The rule is deliberately stricter than the incident that caused it required: it also covers
+  credential-cleanup and config-edit operations (not just process kills), generalizing from the
+  KEYRINGFLOOD precedent rather than narrowly patching only the PID case — reviewed as a reasonable,
+  disclosed scope choice rather than scope creep, because both cited incidents are the same underlying
+  failure (acting on a pattern match instead of a verified target) and a rule scoped only to
+  `Stop-Process`/`kill` would not have prevented the KEYRINGFLOOD directory-sweep miss.
+- Adversarial check on step 2 ("ambient sweep by name is PROHIBITED even when the kill is PID-specific"):
+  this is the exact gap Megumi's T7.1 ruling identified — the old section's PID-specific rule was
+  satisfied to the letter while still causing the incident — so the new rule closes precisely that gap
+  rather than restating the existing PID-specific rule under a new heading.
+- No `DZP_ALLOW_*` override registry change needed (no new override introduced).
+- Two-hop file scope discipline observed: this ceremony touched ONLY `protocol/gojo.agent.md` for its
+  edit; `protocol/SUKUNA-REPORT.md` was reverted to untouched per the mid-task concurrency notice and is
+  left for Gojo to fold in, per this ceremony's dispatch's explicit file list and Mission Control's
+  live instruction.
+
+**Handoff**: applied by Sukuna, not committed (Sukuna's protocol-file Write/Edit access is "Auth" —
+Gojo-coordinated). Next step: Gojo folds this entry into `protocol/SUKUNA-REPORT.md` (after the second
+concurrent Sukuna instance's own addendum completes), dispatches Megumi to review the `gojo.agent.md`
+diff, then Gojo commits under `DZP_ALLOW_PROTOCOL_EDIT=1` if the no-override attempt fails (per D25,
+disclosed either way). On approval, Gojo (or its authorized wrapper) should transition
+`ISS-PROCTERM-9.13.0-001` to `approved` via `bash scripts/residentid-gojo.sh state
+ISS-PROCTERM-9.13.0-001 approved --note "closed by protocol/gojo.agent.md verify-before-kill rule,
+PATCH-GOJOAGENT-001, ceremony #1b, Megumi-reviewed <diff/commit ref>"` — left for Gojo to execute after
+Megumi's review names the commit, per the dispatch's own instruction that Sukuna does not run this
+transition itself.
+
+**Commit is Gojo's.**
+```
+
+---
+
+## PATCH-CLAUDEMD-002 — v9.13.0 Zero Skipped Tests / All Green / No Fake Results extension (2026-09-02)
+
+**Status**: **APPLIED** — finalized by Gojo 2026-09-02T15:36:33Z (session_20260902_150411), after
+BOTH of Sukuna's required corrections reached a resting state and Megumi's standing security-stage
+check cleared. The two corrections landed in DIFFERENT forms, and that difference is stated rather
+than smoothed over: **P1** landed as a text edit (rule 8c consumer-scope qualifier). **P2** landed as
+a USER RULING plus a filed registry id, NOT as a text edit — Gojo escalated the unsatisfiable-
+resting-state problem rather than resolving it by coordinator fiat (rule 8's own Authority block
+forbids that), and the USER, shown three loosening alternatives, refused all three and chose to fix
+the infrastructure instead: `ISS-POSIXRUNNER-9.13.0-001`. Sukuna's own review pre-authorized exactly
+that path as option (b) of two, so this satisfies the entry's gate rather than bypassing it — a
+judgement Megumi was asked directly and answered "Yes" to after independently verifying the ruling in
+`.protocol-state/issue-registry.jsonl` rather than taking Gojo's word for it. Both P3 items landed as
+text. Megumi's final verdict on this patch: **@approved-with-conditions**, both conditions
+non-blocking; condition 1 (an additive disclosure pointer to `ISS-POSIXRUNNER-9.13.0-001` in rule 8's
+disclosed-non-compliance paragraph) was folded in by Gojo before this flip and is in the measured
+tree below.
+
+**Applies To**: v9.13.0 (mid-train protocol text update; no version bump — confirmed correct by
+Sukuna adversarial review, precedented by `PATCH-CLAUDEMD-001`/`PATCH-GOJOAGENT-001`, both mid-train,
+both no-bump, while v9.13.0 remains release-unverified)
+**Priority**: P2-Medium
+**Category**: Documentation / Protocol Governance
+**Required For**: Upgrades (informational for consumers — extends binding-by-practice governance
+into the shipped protocol text, same pattern as `PATCH-CLAUDEMD-001`)
+
+**Description**: The USER (styled in their own directive as the **Domain Zero Protocol Senior
+Agentic System Engineer**) challenged the 194 skipped tests sitting inside the v9.13.0 whole-tree
+union baseline, ruling that the existing Zero-Failed-Tests governing rule (`CLAUDE.md` § "Zero Failed
+Tests...") extends to skipped tests. Gojo verified the challenge before drafting text:
+`tests/test_skip_enumeration.py` is a green, genuinely useful STATIC AST scan of skip SITES only —
+its own docstring states that which sites fire at runtime "changing is expected and fine" — and no
+runtime skip COUNT is pinned anywhere. With 62 `pytest.importorskip` sites (32 of 45 files under
+`tests/cortex_ui`), a broken import silently converts a passing test into a skip and LOWERS the
+failure count. Filed as `ISS-SKIPCOUNT-9.13.0-001` (minted with `--version 9.13.0`, confirmed present
+and non-null in the registry). Gojo then took the USER's own choice of remedy — "Zero + per-platform
+pins": every test must run somewhere, and a skip that fires on every platform in the matrix is a
+defect, not a carry.
+
+**Files changed**:
+- `CLAUDE.md` — section header renamed to "Zero Failed Tests · Zero Skipped Tests · All Green · No
+  Fake Results"; new Authority block (binds all agents including Gojo to the issuing authority; may
+  not be relaxed by coordinator judgement — provenance: the A9.8 pre-genesis WARN P1); 2 new bullets
+  in the ZERO Standard checklist; new **rule 8** (8a-8e: per-platform proven-green pins, everywhere-
+  skipped = filed defect, runtime count pinned not just sites, falling-failure-count-is-not-progress
+  warning, compare skip lists not counts) with a disclosed non-compliance paragraph naming
+  `ISS-SKIPCOUNT-9.13.0-001` and the exact 194-vs-4 figures; new **rule 9** (9a-9d: no fake/predicted/
+  relayed results, no green-by-weakening, partial reported as partial, fabrication = CRITICAL
+  protocol breach — same class as a protected-record violation); an extension-provenance paragraph
+  naming the USER's exact challenge quote and the three-option choice made.
+- `protocol/yuuji.agent.md` — new governing section ("⛔ ZERO FAILED · ZERO SKIPPED · ALL GREEN · NO
+  FAKE RESULTS") inserted before "What I Understand About ZERO", binding Yuuji operationally to all
+  four standards with the same Authority provenance, plus the `ISS-PSMDECOYFIXTURE-9.13.0-001`
+  candidate-committed-tree citation for why Yuuji must measure the tree, not the working copy.
+- `protocol/SUKUNA-REPORT.md` — this entry.
+
+**Adversarial findings (Sukuna review, full detail in the pending-append review file)**:
+- **P1 (required correction)**: rule 8c cites `tests/test_skip_enumeration.py` — a dev-only path
+  `scripts/distro/publish-manifest.yaml` explicitly excludes from every consumer install — inside
+  `CLAUDE.md`, which DOES ship (`include_files` line 23). This is the identical defect class Megumi
+  already caught and fixed once this release on the same section (`ISS-RULE6SCOPE-9.13.0-001`, rule
+  6's fold-in). Rule 8c must receive the same consumer-scope qualifier before commit.
+- **P2**: rule 8b's conjunctive "filed... and fixed/rewritten/dispositioned" wording has no
+  achievable resting state for the 4 permanently platform-gated skips (no POSIX runner in this
+  project's matrix) without either a wording addition (an explicit "USER-dispositioned as
+  infrastructure-blocked" category) or an immediate USER disposition of those 4 in this ceremony.
+  **CLOSED 2026-09-02 via the SECOND of those two options, the USER's own choice, no text change.**
+  The USER was shown the alternatives and ruled: *"do NOT add an infrastructure-blocked disposition
+  category and do NOT weaken the clause -- the MISSING RUNNER is the defect, not the rule"*
+  (`ISS-POSIXRUNNER-9.13.0-001`, registry assign event 2026-09-02T13:44:57Z; corroborated by the
+  `ISS-SKIPCOUNT-9.13.0-001` rev-2 amend at 13:45:13Z). Rule 8b's own "explicitly USER-dispositioned"
+  branch is therefore EXERCISED, not worked around. Recorded here because a reader who sees only the
+  finding above would otherwise conclude the text gap was left open. **Second-order note worth
+  keeping**: Megumi's first-pass review — dispatched by Gojo WITHOUT this ruling in the brief —
+  drafted the exact fourth-category clause the USER had already refused, and returned
+  `@remediation-required` requiring it. Had Gojo applied that review's requirement uncritically, an
+  agent would have relaxed a clause the supreme authority declined to relax, laundered through a
+  reviewer's own authority. The omission was Gojo's; the correction was to hand Megumi the registry
+  rows and ask her to verify them herself, which she did before withdrawing the requirement in full.
+- **P2**: this patch entry itself (was missing until this draft).
+- **P3 (non-blocking)**: 9b/rule-7/`ISS-CONSUMERNODE-9.13.0-001` interlock is correct but not
+  cross-referenced; Authority-block title not explicitly equated to "the User." Neither gates commit.
+- Version policy (no bump), internal consistency (rules 8/9 vs 1-7), and enforceability
+  (prose-now/gate-later, consistent with rule 1's own history) were all separately challenged and
+  cleared — no defect found on any of those three questions.
+
+**Implementation**: prose insertions only — see the diff quoted in Gojo's dispatch and
+`.protocol-state/pending-appends/2026-09-02-sukuna-zerogreen-protocol-review.md`. No code, no schema,
+no script changes.
+
+**Validation (POST-correction, re-run by Gojo 2026-09-02T15:36Z against the CANDIDATE COMMITTED TREE,
+per CLAUDE.md rule 6 — a throwaway `git worktree add ... HEAD` holding HEAD `2fd01b34` plus
+exactly the three files this patch commits, NOT the ambient dirty working tree; measured first in
+tree `c2`, then RE-MEASURED in a second fresh tree `c4` carrying the FINAL text of all three files
+including this entry's own APPLIED flip, with byte-identical results — the re-measurement exists
+because the first one predated the flip)**:
+```bash
+python scripts/distro/assert_version.py --root .
+# ASSERT OK: all sources at v9.13.0 (20 files)
+python scripts/distro/check_version_stamps.py --root .
+# Scanning 552 files ...
+# STAMP LINTER OK: all stamps at v9.13.0  (0 violations)
+python scripts/validate-protocol.py --check
+# [OK] Validation SUCCESS
+#    2/4 files passed
+#    2 drift alert(s)                      <- exit 0; see the control below
+```
+**Denominator discrepancy, disclosed rather than reconciled away**: Sukuna's pre-correction quote read
+`38/38 files passed`; the candidate tree reads `2/4`. The two are not the same measurement. Sukuna ran
+in the LIVE working tree, where many gitignored state files exist and are validated; a
+`git worktree add HEAD` materializes tracked files only, so far fewer state files are present to
+validate. Neither number is wrong; they count different populations.
+
+**Control run (the reason the drift alerts are not attributed to this patch)**: a PRISTINE
+`git worktree add /c/dzp-wt/c3 HEAD` with ZERO changes applied, first invocation, produced the
+byte-identical result — `[OK] Validation SUCCESS / 2/4 files passed / 2 drift alert(s)`, exit 0. The
+drift is therefore a pre-existing property of HEAD in any fresh checkout, not an effect of this
+change. Note also that the gate is self-healing: a SECOND invocation in the same tree reports `4/4
+files passed` with no drift, because the first run rewrites the validation baseline. **Only a
+first-run result in a fresh tree is meaningful for this gate**, which is why the control was run at
+all instead of assumed.
+
+No pytest suite is claimed for this patch — it is prose-only, and the repo-wide union measurement
+belongs to the separate AMD10-16/AMD11-5e commit, not to this one (CLAUDE.md rule 9c: partial
+verification is reported as partial).
+
+**Rollback**:
+```bash
+cp .protocol-state/backups/20260902T131837Z-zerogreen-protocol/CLAUDE.md CLAUDE.md
+cp .protocol-state/backups/20260902T131837Z-zerogreen-protocol/yuuji.agent.md protocol/yuuji.agent.md
+```
+Backup integrity independently verified by Sukuna: `git show HEAD:<file>` vs the backup, CRLF
+stripped from both sides, zero content differences (raw byte counts differ only by CRLF
+representation, ~1 byte per line). Rollback confirmed real, not merely asserted.
+
+**Risk Assessment (Sukuna adversarial)**:
+- Scope: two prose insertions, zero deletions beyond the renamed heading's old text, no
+  code/script/schema touched, no other section reflowed. Risk: LOW, contingent on the P1 correction
+  landing (an uncorrected P1 does not raise structural risk, but does ship a document that
+  misdescribes its own governing mechanism to consumers — a documentation-truthfulness risk this
+  protocol has separately named as its own defect class, `ISS-CORTEXUIAUDIT-9.13.0-001`'s framing).
+- No `DZP_ALLOW_*` override needed or used.
+- No protected-record (append-only byte-prefix) file touched — `CLAUDE.md` and `yuuji.agent.md` are
+  governed by the FEAT-REQ-001 protected-path stage (`DZP_ALLOW_PROTOCOL_EDIT`), not the append-only
+  guard; Gojo's eventual commit is expected to need that scoped override, disclosed per prior
+  ceremony precedent (no-override attempt first).
+- Commit is Gojo's, not Sukuna's, per the Tool Access Matrix (Sukuna: Write/Edit "Auth" only on
+  `CLAUDE.md`/agent files) and this ceremony's own dispatch instructions (Sukuna is REPORT-ONLY on
+  the diff; corrections are stated precisely for Gojo to apply, not applied by Sukuna directly).
+
+**Handoff**: COMPLETE as of 2026-09-02T15:36:33Z. Every step of the original handoff was executed:
+corrections applied (P1 + both P3s as text; P2 by USER ruling per the closure note above, plus
+Megumi's additive condition-1 pointer), three fast gates re-run against the candidate committed tree
+and re-quoted above with a pristine-HEAD control, status flipped to `APPLIED`, and Megumi's standing
+security-stage check obtained — she re-checked rule 8c per her prior `ISS-RULE6SCOPE-9.13.0-001`
+catch AND independently swept rules 1, 4a/4b, 6, 8a/8b/8d/8e and all of rule 9 for a second instance
+of the same consumer-scope defect class, finding none. Reviews:
+`.protocol-state/pending-appends/2026-09-02-sukuna-zerogreen-protocol-review.md` (Sukuna) and
+`.protocol-state/pending-appends/2026-09-02-megumi-PATCH-CLAUDEMD-002-review.md` (Megumi, original
+verdict plus a same-session appended re-verdict; the original was deliberately NOT rewritten, so both
+survive). Remaining: Gojo commits `CLAUDE.md`, `protocol/yuuji.agent.md` and this file together, which
+will require the sanctioned scoped override `DZP_ALLOW_PROTOCOL_EDIT=1` for the FEAT-REQ-001
+protected-path stage ONLY — disclosed here in advance, loud by design, with the append-only guard,
+the SEC-001 secret scan and `validate-protocol.py` all remaining active.
+
+---
+
+## PATCH-CLAUDEMD-003 — v9.13.0 governing rule 10, "Measurement Conditions Are Part Of The Measurement" (2026-09-02)
+
+**Status**: **APPLIED (text)** — finalized by Sukuna 2026-09-02T20:51:52Z, engaged by Gojo with
+explicit USER authorization (prompted decision, session_20260902_201847, recorded in
+`ISS-MEASUREUNDERLOAD-9.13.0-001` rev 3) for this ceremony. Unlike `PATCH-CLAUDEMD-002`, where
+Sukuna was REPORT-ONLY and Gojo applied the corrected text, this ceremony's dispatch instructed
+Sukuna to apply the edit directly — within Tool Access Matrix scope (`Write`/`Edit` on `CLAUDE.md`:
+"⚠️ Auth" under Gojo + USER authorization, per `protocol/sukuna.agent.md` §2.3/§4.2). **Commit
+remains Gojo's**: Sukuna does not run `git commit`, per the Tool Access Matrix and this ceremony's
+own constraints (no project-wide test gates while two Yuuji agents work `frontend/cortex-ui` tests
+and `tests/distro` concurrently). The commit will require the scoped override
+`DZP_ALLOW_PROTOCOL_EDIT=1` for the FEAT-REQ-001 protected-path stage ONLY, USER-authorized,
+disclosed here in advance.
+
+**Applies To**: v9.13.0 (mid-train protocol text update; no version bump — precedented by
+`PATCH-CLAUDEMD-001`/`PATCH-CLAUDEMD-002`/`PATCH-GOJOAGENT-001`, all mid-train, all no-bump, while
+v9.13.0 remains release-unverified)
+**Priority**: P2-Medium
+**Category**: Documentation / Protocol Governance
+**Required For**: Upgrades (informational for consumers — extends binding-by-practice governance
+into the shipped protocol text, same pattern as `PATCH-CLAUDEMD-001`/`-002`)
+
+**Description**: On 2026-09-02, four load-only test failures surfaced in a single session —
+`ISS-AUTHDEADLINESKEW-9.13.0-001`, `ISS-ROTATIONINDEXLOCK-9.13.0-001`, `ISS-SIEMEMITLOAD-9.13.0-001`
+(2 tests) — each failing only under machine contention and passing on an unloaded standalone
+re-run, plus one direct Gojo-caused incident where a candidate-tree guard run was launched while
+the A9.16 reproducibility union was still executing, and the resulting "2 failed" held up an
+otherwise-approved commit. Gojo filed `ISS-MEASUREUNDERLOAD-9.13.0-001`, naming the gap precisely:
+CLAUDE.md rules 6 and 9 pin WHERE a measurement is taken (the candidate committed tree) and WHEN
+(in the reporting turn) but say nothing about the MACHINE STATE it is taken under — so a summary
+line from a contended machine and one from a quiet machine are different measurements that print
+the same characters. The USER, in two prompted decisions, directed Gojo to draft rule text (rev 2)
+and then approved the four-clause substance and routed it to Sukuna for adversarial review and
+application (rev 3).
+
+**Files changed**:
+- `CLAUDE.md` — new **rule 10** (10a-10d: mandatory load disclosure alongside every verbatim-quoted
+  summary line; serialization of heavy measurement runs — whole-tree unions, rule-6 candidate-tree
+  commit measurements, release-gate reproducibility runs; a load-only failure is a defect under rule
+  2, never noise; targeted, not universal, deliberate-load re-proof, required once per rule-10c fix)
+  inserted immediately after rule 9d, before the existing "**Provenance**" paragraph; a new
+  "**Extension provenance (rule 10, 2026-09-02)**" paragraph inserted after the existing "Extension
+  provenance (rules 8 and 9, 2026-09-02)" paragraph, naming the USER's two prompted rulings, the four
+  triggering issue ids, and this ceremony's two flagged (unresolved) findings.
+- `protocol/SUKUNA-REPORT.md` — this entry.
+
+**Adversarial findings (Sukuna review, full detail in the pending-append ceremony file)**:
+- **Verdict: ratified-with-tightenings.** No clause was removed and no clause's meaning was changed;
+  the USER approved the four clauses' substance and that substance is intact. Two wording
+  tightenings were applied without altering meaning: the three triggering issue ids in 10c were
+  backtick-formatted for citation-style consistency with the rest of the section (rules 3, 4a, 4b,
+  6, 7, 8's disclosure paragraph all backtick their id citations; the draft had left them bare); and
+  the extension-provenance paragraph makes explicit, in the citation, which two of the three
+  triggering ids are already closed (`ISS-AUTHDEADLINESKEW-9.13.0-001` and
+  `ISS-ROTATIONINDEXLOCK-9.13.0-001`, both Megumi Tier-3 `@approved` — independently verified against
+  the registry before this ceremony, not taken on the draft's word) versus the one still open
+  (`ISS-SIEMEMITLOAD-9.13.0-001`).
+- **Flagged (NOT silently resolved — substance preserved, objection recorded for a future ruling)
+  — 10a's diligence bar is undefined.** The clause disclosure obligation is scoped to "the concurrent
+  heavy work the reporter knows about at run time." As written, an agent who never glances at
+  background job state cannot make a KNOWINGLY false "unloaded" claim under 10a/9d, because they
+  never formed the knowledge the clause conditions fabrication on — willful non-checking is a
+  legal escape hatch from the clause's own enforcement teeth. Tightening this (e.g., requiring a
+  basic environment check before disclosing "unloaded") would be a substantive expansion of the
+  obligation beyond what the USER approved, so it was NOT applied silently. Recommend a follow-up
+  USER ruling under the same id, not a Sukuna rewrite.
+- **Flagged (NOT silently resolved) — 10b's serialization requirement conflicts, in the ordinary
+  case, with the D37 two-subagent concurrency model, and defines no enforcement mechanism.** 10b
+  names three heavy-run classes requiring serialization, one of which is "a rule-6 candidate-tree
+  commit measurement" — the MANDATORY per-commit gate every agent runs before every commit. D37
+  permits up to 2 subagents in flight; if both are independently completing work and each runs its
+  own mandatory rule-6 gate at the same time, that is two rule-6 measurements executing
+  concurrently on the same machine, which 10b as literally written forbids. The clause's own
+  worked-example provenance (Gojo's candidate-tree run colliding with the A9.16 union) is a
+  single-actor case — one coordinator overlapping two of their OWN heavy runs — not the
+  two-independent-agents case D37 routinely produces, and the rule's text does not distinguish the
+  two. No lock, mutex, or scheduling convention is defined anywhere in the rule to make "never
+  launched while another heavy run is executing" mechanically checkable rather than aspirational.
+  `ISS-PARALLELTYPECHECK-9.13.0-001`'s claim of orthogonality (deterministic file-ownership
+  interference vs. probabilistic contention) is CORRECT as far as it goes — the two issues are
+  different failure mechanisms — but it does not resolve this specific gap, because 10b's
+  serialization duty, unlike the worktree convention, has no assigned owner or mechanism at all.
+  This is exactly the "well-defined enough to be applied without a coordinator ruling" question the
+  ceremony's dispatch asked Sukuna to test, and the answer is NO for the two-independent-agents
+  case. Recommend the follow-up ruling choose between: (a) scoping 10b's serialization to
+  coordinator-launched heavy runs only (whole-tree unions, release-gate reproducibility runs),
+  leaving ordinary per-row rule-6 gates governed by 10a's disclosure duty alone; or (b) defining a
+  mechanical lock (e.g., a `.protocol-state/` heavy-run marker file Gojo checks before dispatching a
+  second gate-running agent). Neither was applied here — this ceremony's mandate was to apply the
+  USER-approved substance, not to invent new enforcement machinery.
+- **No consumer-scope defect found** (the class `ISS-RULE6SCOPE-9.13.0-001` and `PATCH-CLAUDEMD-002`
+  P1 both caught in this same section): rule 10's provenance citations (A9.16, the three triggering
+  issue ids) are illustrative history, not normative requirements naming a dev-only tool path — unlike
+  the pre-fix rule 8c, rule 10 does not tell a consumer installation to run a script that
+  `publish-manifest.yaml` excludes. Checked against `scripts/distro/publish-manifest.yaml` line 23
+  (`CLAUDE.md` is itself in the shipped `include_files` set — confirmed, see Risk Assessment below).
+- Version policy (no bump), internal consistency with rules 1-9 (10 composes with, does not amend,
+  rules 5/6/9 per the draft's own "What this draft deliberately does NOT do" section — verified true
+  of the applied text), and marker-severity choice (⚠️ not ⛔, consistent with rule 3's advisory
+  framing rather than rule 8/9's absolute-prohibition framing, since rule 10 is a disclosure/
+  serialization/defect-filing rule, not a zero-tolerance rule) were all separately challenged and
+  cleared — no defect found on any of those three questions.
+
+**Implementation**: prose insertions only — see `CLAUDE.md` lines 1855-1880 (rule 10 body) and
+1900-1918 (extension-provenance paragraph, post-insertion line numbers, confirmed by
+`grep -n` against the applied file) and
+`.protocol-state/pending-appends/2026-09-02-sukuna-rule10-ceremony.md`. No code, no schema, no
+script changes.
+
+**Validation**: no fast-gate or test-suite run was performed as part of this ceremony, by explicit
+ceremony constraint ("do not run project-wide test gates ... your change is prose; no test gate
+applies to it beyond the protected-path stage at commit" — two Yuuji agents are concurrently
+active on `frontend/cortex-ui` tests and `tests/distro`). Per `CLAUDE.md` rule 9c, this is reported
+as partial, not claimed as green: `assert_version.py`, `check_version_stamps.py`, and
+`validate-protocol.py --check` are deferred to Gojo's rule-6 candidate-committed-tree measurement at
+commit time, per the `PATCH-CLAUDEMD-002` precedent (measured in a throwaway `git worktree add`
+holding HEAD plus exactly the files this patch commits). No pytest suite is claimed for this patch —
+it is prose-only.
+
+**Rollback**:
+```bash
+cp ".protocol-state/backups/20260902T205005Z-rule10-measureunderload/CLAUDE.md" CLAUDE.md
+cp ".protocol-state/backups/20260902T205005Z-rule10-measureunderload/SUKUNA-REPORT.md" protocol/SUKUNA-REPORT.md
+```
+Backups taken 2026-09-02T20:50:05Z, before either edit, and confirmed via `git status --porcelain`
+to be byte-identical to the then-current `HEAD` blobs (both files showed zero uncommitted changes
+immediately before backup, so the working-tree copy IS the HEAD blob — no separate hash comparison
+was needed to establish that identity, unlike `PATCH-CLAUDEMD-002`'s CRLF-normalized diff, because
+there was no pre-existing divergence to normalize away).
+
+**Risk Assessment (Sukuna adversarial)**:
+- Scope: two prose insertions (rule 10 body + one provenance paragraph) into `CLAUDE.md`; one
+  appended entry into `protocol/SUKUNA-REPORT.md`. Zero deletions, zero code/script/schema touched,
+  no other section reflowed. Risk: LOW, with the two flagged gaps above carried forward as OPEN
+  follow-up items under `ISS-MEASUREUNDERLOAD-9.13.0-001` rather than blocking — the USER-approved
+  rule text is coherent and enforceable for its disclosure and defect-filing clauses (10a, 10c, 10d)
+  even while 10b's edge case awaits a follow-up ruling; a rule that is enforceable for 3 of 4 clauses
+  today and flagged-not-silent for the 4th is judged safer to ship than to hold the whole rule
+  pending a mechanism design.
+- Consumer-benefit audit (standing check, v9.13.0+): `CLAUDE.md` is in
+  `scripts/distro/publish-manifest.yaml`'s `include_files` set (line 23) — rule 10 SHIPS to every
+  consumer installation as ordinary protocol text, same as rules 1-9. No dev-only machinery is
+  required to exercise it (10a/10c/10d are prose disciplines any installation's agents can follow;
+  10b's provenance citations are dev-repo-specific history, not a normative dependency). `protocol/
+  CLAUDE.md` is confirmed unchanged — it remains the v9.11.0+ compatibility-pointer stub with no
+  protocol content to mirror, verified by reading it in full before this ceremony.
+- No `DZP_ALLOW_*` override used by Sukuna in this ceremony (no commit performed). Gojo's eventual
+  commit is expected to need the scoped `DZP_ALLOW_PROTOCOL_EDIT=1` override for the FEAT-REQ-001
+  protected-path stage ONLY, disclosed here in advance per standing practice — the append-only
+  guard (not applicable to `CLAUDE.md`; it is not one of the three byte-prefix-protected records),
+  the SEC-001 secret scan, and `validate-protocol.py` all remain active regardless.
+- No protected-record (`dev-notes.md`/`security-review.md`/`domain.record.md`) touched.
+- Commit is Gojo's, not Sukuna's, per the Tool Access Matrix and this ceremony's own constraints
+  (Sukuna does not commit, does not touch the issue registry — Gojo transitions
+  `ISS-MEASUREUNDERLOAD-9.13.0-001` to `approved` citing the landing commit).
+
+**Handoff**: Text APPLIED as of 2026-09-02T20:51:52Z. Remaining: Gojo reviews this ceremony's two
+flagged findings (10a diligence bar, 10b/D37 interaction), commits `CLAUDE.md` and
+`protocol/SUKUNA-REPORT.md` together with the scoped `DZP_ALLOW_PROTOCOL_EDIT=1` override, measures
+the candidate committed tree per rule 6, and transitions `ISS-MEASUREUNDERLOAD-9.13.0-001` to
+`approved` citing the commit. Ceremony report:
+`.protocol-state/pending-appends/2026-09-02-sukuna-rule10-ceremony.md`.
+
+---
+
+## PATCH-CORTEXMANDATORY-9.13.0-001 — v9.13.0 Session-Lifecycle Cortex Mandate, `FEAT-CORTEXMANDATORY-9.13.0-001` (Amendment 14, 2026-09-06)
+
+**Status**: **IMPLEMENTED, NOT YET COMMITTED** as of this entry (session_20260906_171542). Applied
+directly by Sukuna, within Tool Access Matrix scope (`Write`/`Edit`: "⚠️ Auth" under Gojo + USER
+authorization, per `protocol/sukuna.agent.md` §2.3/§4.2), precedented by `PATCH-CLAUDEMD-003`.
+**Commit remains Gojo's** — Sukuna does not run `git commit`, per the Tool Access Matrix.
+
+**Applies To**: v9.13.0 (mid-train protocol/coordinator update; no version bump — precedented by
+`PATCH-CLAUDEMD-001`/`-002`/`-003`/`PATCH-GOJOAGENT-001`, all mid-train, all no-bump, while v9.13.0
+remains release-unverified)
+**Priority**: P1-High (closes a disclosed session-lifecycle Cortex reliability gap by USER mandate)
+**Category**: New Capability (mandatory Cortex session-lifecycle gate) / Coordinator Engine Change /
+Protocol Governance
+**Required For**: Upgrades. Consumer impact is real and disclosed, not cosmetic: every
+`session-start`/`session-update`/`session-end`/`session-transfer` invocation now performs a
+required, blocking, `--strict` Cortex step; an install with Cortex unavailable (fresh/uninitialized,
+locked keyring, minimal install with no Cortex deps, CI with no Cortex) will see these commands FAIL
+outright unless `DZP_ALLOW_CORTEX_SKIP=1` is set for the specific invocation.
+
+**USER rulings governing this patch** (verbatim intent, not re-litigated):
+- **D83**: Cortex steps become REQUIRED and BLOCKING in every session-lifecycle skill/event
+  (session-start recall; session-update cortex-medium; session-end and session-transfer
+  cortex-medium/cortex-distill), with a loud, single-invocation break-glass
+  `DZP_ALLOW_CORTEX_SKIP` joining the `CLAUDE.md` `DZP_ALLOW_*` registry; a Cortex failure fails the
+  event (the fail-closed `session-transfer` aborts before the `.INCOMPLETE` marker clears).
+- **D84**: `validation-refresh` stays a `terminal_validator` (unchanged — `required: false`,
+  `non_blocking: true`), with a note explaining why it stays "no" (a terminal validator's execution
+  always runs after the event's own outcome is already persisted, making `required: true` on it
+  structurally unenforceable, not a stronger guarantee; its failure already prints an unconditional
+  stderr `WARNING:`, which satisfies D84's loudness requirement without the flag).
+
+**Description**: Cortex indexing/recall for the four session-lifecycle events was, before this
+patch, either fully absent from the coordinator (`session-start` had no coordinator event at all —
+`/session start` called `session_monitor.py start` directly and documented Cortex recall as a
+manual, fail-soft "Step 2") or explicitly fail-soft/detached (`session-update`/`session-end`'s
+`cortex-medium` carried `detach: true` since BUG-CORTEX-008 R5; `session-transfer`'s
+`cortex-medium`/`cortex-distill` carried `non_blocking: true` since DESIGN-001). This patch makes
+Cortex a hard session-lifecycle dependency, with a single, auditable, named override.
+
+**DZP_CORTEX_SKIP_RELEASE_GATE reconciliation (the one substantive design question this patch had
+to resolve)**: `cortex_trigger.py` already carries an env-var escape hatch,
+`DZP_CORTEX_SKIP_RELEASE_GATE` (`SEC-CORTEX-ACCESS-010`, v9.7.1), that degrades a `--strict` `--level`
+failure to advisory exit 0. Traced in full before implementing: it is consulted ONLY in
+`cortex_trigger.py`'s `--level` code path (never in `--recall`), and grepping every
+`cortex_trigger.py` invocation in `script_dependencies.yaml` confirmed `--strict` was used, before
+this patch, ONLY by `pre-release`/`pre-publish`'s `cortex-high` steps — zero overlap with any
+session-lifecycle step. Rather than alias/extend that mechanism (which would require editing
+`cortex_trigger.py`, a file outside this task's backup manifest, and would not even help
+`session-start`'s `--recall` step, which that mechanism never covers), `DZP_ALLOW_CORTEX_SKIP` is
+consulted EXCLUSIVELY at the coordinator level (`script_coordinator.py`'s `run_event()` step loop) —
+the single choke point every session-lifecycle event already runs through — uniformly for all three
+underlying step shapes (`cortex_trigger.py --level --strict`, `cortex_trigger.py --recall --strict`,
+`brain.py distill`, which has no `--strict` flag at all). This is a clean partition, not two
+overlapping mechanisms for one failure class: `DZP_CORTEX_SKIP_RELEASE_GATE` continues to govern
+ONLY the pre-existing release-gate `--strict` calls, untouched; `DZP_ALLOW_CORTEX_SKIP` governs ONLY
+the new session-lifecycle mandate. One residual, disclosed (not silently resolved) interaction: if a
+FUTURE change ever adds `--strict` to a `cortex_trigger.py --level` call under an event that ALSO
+sets `override_env: DZP_ALLOW_CORTEX_SKIP`, an operator's pre-existing
+`DZP_CORTEX_SKIP_RELEASE_GATE=1` (set for an unrelated release-gate reason) would silently satisfy
+this mandate too, before the coordinator's own check ever saw a failure. Filed as
+`SEC-CORTEXMANDATORY-9.13.0-P3-001` for Megumi/USER disposition, not fixed here (does not apply to
+anything configured by this patch).
+
+**Files changed**:
+- `.protocol-state/script_coordinator.py` — `load_registry()` validates a new per-step
+  `override_env` key (non-empty string); `run_event()`'s step loop consults it ONLY on an actual
+  step failure, converting the failure into a recorded, loud (`OVERRIDE:` to stderr), non-blocking
+  pass; `overrides_used` added to the full result dict and to `_event_summary()`'s persisted compact
+  summary (`project-state.json::script_orchestration`), with per-step `override_used`/`override_env`
+  surfaced when set.
+- `.protocol-state/script_dependencies.yaml` — new `session-start` event (`session_monitor.py start
+  --json` passthrough + required `--strict` `cortex_trigger.py --recall` step); `session-update`'s
+  and `session-end`'s `cortex-medium` promoted `required: true` + `--strict`, `detach` dropped,
+  `timeout_seconds` 90→180; `session-end`'s `cortex-distill` promoted `required: true` (no
+  `--strict`, none exists for `brain.py distill`); `session-transfer`'s `cortex-medium`/
+  `cortex-distill` moved from after `transfer-finalize` to between `end-snapshot` and
+  `transfer-finalize`, `non_blocking`/`detach` dropped, promoted `required: true` + `--strict`
+  (medium only); ALL FIVE promoted steps carry `override_env: DZP_ALLOW_CORTEX_SKIP`.
+  `validation-refresh` UNCHANGED everywhere (D84), with a new comment explaining why.
+- `dzp.py` — `_STATIC_FALLBACK_EVENTS` gains `"session-start"` in this same change (parity with the
+  live registry, per `tests/test_dzp_entry_point.py`).
+- `protocol/skills/brain.md` — NON-NEGOTIABLE rule 1 rewritten as a two-tier rule: the four
+  session-lifecycle events are the ONE named exception (required/blocking/`--strict`, with the
+  override), every other Cortex integration is UNCHANGED fail-soft.
+- `protocol/skills/session.md` — `/session start` now documents `python dzp.py event session-start`
+  as primary (legacy manual `session_monitor.py start` + `brain.ps1 status`/`query` retained as a
+  documented equivalent, not the primary path); `/session update`, `/session end`, `/session
+  transfer` sections updated for required/`--strict`/no-detach/no-`non_blocking`, the
+  `session-transfer` step table renumbered/reordered, and `validation-refresh`'s D84 "why it stays
+  'no'" note added.
+- `.claude/commands/session-start.md`, `session-update.md`, `session-end.md`, `session-transfer.md`
+  and their byte-identical `slash-commands/` twins — Implementation blocks and trailing Cortex
+  Integration Contract HTML-comment footers updated to match; byte-identity re-verified after every
+  edit (`diff` clean for all four pairs).
+- `CLAUDE.md` — new `DZP_ALLOW_CORTEX_SKIP` row in the `DZP_ALLOW_*` override registry table,
+  cross-referencing and distinguishing it from `DZP_CORTEX_SKIP_RELEASE_GATE`.
+- `tests/test_script_coordinator.py` — 3 new tests for the `override_env` mechanic (RED-verified
+  `3 failed, 23 deselected in 2.65s` before implementation, GREEN after);
+  `test_real_registry_detach_scope_matches_bug_cortex_008_r5` rewritten as a disclosed rule-9b
+  spec change (now asserts detach is ABSENT, not present, for session-update/session-end
+  cortex-medium).
+- `tests/test_session_transfer.py` — `TestFinding_DESIGN001NonBlockingTailNeverFailsTransfer`'s
+  `_TAIL_ORDER`/`_REQUIRED_PREFIX`/parametrize list rewritten (cortex-medium/cortex-distill move out
+  of the non_blocking tail into the required prefix, `validation-refresh` is the sole remaining tail
+  member); new class `TestFinding_A141CortexTailPromotedToRequiredPrefix` (2 new tests: a Cortex
+  failure now breaks the event and blocks `transfer-finalize`; the override_env break-glass lets it
+  complete).
+- `tests/test_coordinator_registry.py` — `test_session_end_is_fail_soft` renamed/rewritten to
+  `test_session_end_cortex_medium_is_required_and_strict`;
+  `test_session_end_cortex_distill_is_advisory` renamed/rewritten to
+  `test_session_end_cortex_distill_is_required`; `EXPECTED_CORTEX_STEPS`' session-update/session-end
+  tuples corrected for documentation accuracy (rule 9d) even though only index [0] is consulted by
+  any assertion in the file.
+
+**Verification (measured this session, load-disclosed)**:
+- `python -m pytest tests/test_session_transfer.py tests/test_coordinator_registry.py
+  tests/test_script_coordinator.py -q` → `218 passed in 74.37s (0:01:14)`.
+- `python -m pytest tests/test_skill_routing.py tests/test_impl_001_validation_ledger_refresh.py
+  tests/test_detached_log_rotation.py tests/test_dzp_entry_point.py -q` → `94 passed in 11.96s`.
+- `python -m pytest tests/test_session_transfer.py -k "IMPL002 or IMPL001" -v` → `11 passed in
+  5.44s` (confirms the `.claude/commands`/`slash-commands`/`session.md` contract-parity tests stay
+  green after the doc edits).
+- Load disclosure for all three runs (rule 10a): NOT unloaded — the Cortex UI service (python.exe,
+  idle background service, not pytest), three A12-10 frontend `node.exe` processes (unrelated lane),
+  and an unrelated agent's pytest run in a separate worktree `C:/dzp-wt/a131h` were concurrently
+  active. See the full session record for the pre-fix RED baseline (`6 failed, 305 passed in
+  165.87s`) quoted verbatim.
+- Full six-pinned-file + entry-point + `validate-protocol.py --check` + real `dzp.py event
+  session-update` dry run + simulated-override verification: see this session's checkpoint record,
+  `.protocol-state/pending-appends/2026-09-06-sukuna-A14-1-cortex-mandatory.md`, for the final,
+  complete evidence trail (finalized after this patch entry was written, per this file's own
+  record-first discipline).
+
+**Rollback**: `.protocol-state/backups/A14-1-20260906T152143Z/` (full pre-change copies +
+`MANIFEST.sha256` of all 20 backup-manifest files) — restore each listed file from this backup
+directory over the live path. No schema/state file touched beyond the append-only issue registry
+and `project-state.json::script_orchestration`'s ordinary per-event summary shape extension
+(additive `overrides_used` key, backward compatible with every pre-existing summary that lacks it).
+
+**Open items disposed to Megumi/USER, not resolved here**:
+- `SEC-CORTEXMANDATORY-9.13.0-P3-001` (self-adjudicated reconciliation above — flagged, not
+  silently resolved).
+- Encrypted/keyring-locked brain's exact failure surface under the new `--strict` steps — traced as
+  "presumed, not yet confirmed against real `cortex/crypto.py` behavior" in this session's risk
+  table; unresolved pending Megumi's review.
+- Whether any `.github/workflows/` CI job invokes a session-lifecycle coordinator event (would need
+  `DZP_ALLOW_CORTEX_SKIP=1` in its env) — not yet checked against the live workflow files.
+- The UX cost for consumer installs with no Cortex is a USER disposition, not Sukuna's — presented
+  with a recommendation in this session's full checkpoint record, not decided unilaterally.
+- `timeout_seconds: 180` (session-update/session-end/session-transfer's cortex-medium;
+  `timeout_seconds: 180` also for `session-start`'s cortex-recall, `timeout_seconds: 60`) is a
+  drafted value with a rationale comment, explicitly flagged as USER-reviewable, not a measured
+  bound.
+
+---
+
+## PATCH-DATADIRGUARD-9.13.0-001 — v9.13.0 Cortex Data-Directory Destruction Guards, `ISS-LIVEDATADIRDELETE-9.13.0-001` (AMD10-55, Sukuna G7 Ceremony, 2026-09-23)
+
+**Status**: PARTIALLY APPLIED. G1+G2+G6 committed (`af9c263a`); G3+G4 committed (`ee8938f8`); G7
+(this entry) applied directly by Sukuna, within Tool Access Matrix scope (`Write`/`Edit`: "⚠️ Auth"
+under Gojo + USER authorization, per `protocol/sukuna.agent.md` §2.3/§4.2), precedented by
+`PATCH-CLAUDEMD-001..003`/`PATCH-CORTEXMANDATORY-9.13.0-001`. **Commit remains Gojo's** — Sukuna
+does not run `git commit`. G5 (harness delete-guard hook) is **PENDING in a parallel Yuuji lane** as
+of this entry — not yet committed; no hash is cited for it below, deliberately, per this file's own
+mint-before-cite discipline.
+
+**Applies To**: v9.13.0 installations (mid-train protocol/doc update; no version bump — precedented
+by every `PATCH-CLAUDEMD-00x`/`PATCH-GOJOAGENT-001`/`PATCH-CORTEXMANDATORY-9.13.0-001` entry above,
+all mid-train, all no-bump, while v9.13.0 remains release-unverified)
+
+**Priority**: P0-Critical origin — 2026-09-18T12:19:59Z, an implementation agent's manual
+smoke-test cleanup ran `rm -rf` on the repo's LIVE Cortex data directory, mistaking it for a
+throwaway after an unpaired `DZP_CORTEX_UI_REPO_ROOT` invocation printed that path; lost in place:
+encrypted `brain.db`, `brain.db.salt`, all in-directory backups, `control/control.db`, memories,
+model cache. Recovery was possible only by luck (an unrelated earlier session had left a full copy
+elsewhere on disk). Remediated as 7 independent, defense-in-depth guards (G1-G7), individually
+P1/P2/P3 per the registry ids cited below — none depends on another being present.
+
+**Category**: Security / Data-Loss Prevention / New Capability (install markers, sanctioned purge
+path, off-directory backup mirror + install ledger, harness delete-guard hook, override-pairing
+enforcement, written delete boundary in every agent file with real shell access)
+
+**Required For**: All upgrades. Consumer impact is real, not cosmetic — every guard is designed to
+ship in `scripts/distro/publish-manifest.yaml` per this project's standing consumer-benefit audit
+directive (2026-08-25). G7's text (this entry) ships automatically as part of `CLAUDE.md`/`AGENTS.md`/
+the agent files themselves; G1-G6's manifest entries are each commit's own responsibility — not
+re-verified here.
+
+**Description**: Five independent gaps let the incident happen: (1) nothing distinguished a live
+data directory from a throwaway one on disk; (2) no sanctioned delete path existed, so cleanup was
+ad hoc shell; (3) backups — and the salt, without which the encrypted DB is unrecoverable — lived
+inside the directory they protected; (4) a vanished data directory was indistinguishable from first
+run, so the next Cortex command would silently recreate it empty; (5) no mechanical or written
+delete boundary bound agents, and one env var without its pair silently retargeted the whole data
+directory. G1 (install marker: live vs. throwaway, spoofing-resistant per Megumi's SPEC-1 hardening)
+and G2 (`brain purge-data-dir`, the only sanctioned delete path, refuses live/markerless/own-default/
+escaping targets) close gaps 1-2. G3 (off-directory backup mirror + salt escrow, `backup.mirror_dir`
+containment-checked against living inside a data dir) closes gap 3. G4 (vanished-install tripwire,
+`CortexDataDirVanishedError`, dual-ledger — primary AND mirror — per spec Revision 3 R3-1, wired
+through a non-creating resolver per R3-2) closes gap 4. G6 (override-pairing enforcement: an
+unpaired `DZP_CORTEX_UI_REPO_ROOT` is now refused, not merely disclosed) and G7 (this entry: the
+written delete boundary below, landed in every protocol file whose agent actually has shell access)
+close gap 5 from two directions — mechanical and written. G5 (the harness `PreToolUse` delete-guard
+hook) closes gap 5 for Claude Code installs specifically and is the one guard not yet landed.
+
+**G7 text added, verbatim, to `CLAUDE.md` (Safety Hierarchy, Priority 3: PROJECT SAFETY), its
+byte-identical `AGENTS.md` mirror (`AGENTS-SYNC:safety-hierarchy` span — span-diffed empty after
+edit), `protocol/yuuji.agent.md`, `protocol/gojo.agent.md`, and `protocol/sukuna.agent.md` (self)**:
+
+> Delete nothing outside a path you created and recorded in this run. Before any recursive delete,
+> print the resolved absolute path and confirm it is on your recorded list. Never delete under the
+> Cortex data root except through `brain purge-data-dir`. Never run the real CLI with a
+> content-root override unless a throwaway install group is also set.
+
+Each landing site also carries the SPEC-8-mandated sentence that this written boundary is a
+discipline, not a control, and is never cited as sufficient on its own in any review or release
+claim — it complements the mechanical guards (G1-G6) and does not replace them. Gojo's own copy
+additionally states that every dispatch brief carries the rule verbatim, and
+`protocol/skills/gojo/roe-and-tiers.md` ROE step 6 ("BRIEF ALL DZP AGENTS") now carries the full
+rule text as a checklist bullet, so the dispatch-brief claim has a concrete home to point to.
+
+**Registry ids** (pre-minted; `secid.sh check` confirmed present before citation, none invented in
+this entry): `ISS-LIVEDATADIRDELETE-9.13.0-001`, `ISS-MARKERMIGRATECONFLICT-9.13.0-001`,
+`ISS-DATADIRGUARD-9.13.0-P2-001`, `ISS-CORTEXDATA-9.13.0-001`, `ISS-HOOKHOSTDEATHFLAKE-9.13.0-001`,
+`ISS-LEDGERVANISHFRESH-9.13.0-001`, `ISS-TESTLIVEROOTDIR-9.13.0-001`,
+`ISS-LANELOADDISCLOSE-9.13.0-001`, `ISS-LANERED-9.13.0-001`, `ISS-LANELIVEROOTPROOF-9.13.0-001`,
+plus `SEC-DATADIRGUARD-9.13.0-P1-001` through `-P1-006`, `-P2-001` through `-P2-004`, `-P3-001`
+through `-P3-006` — see commits `af9c263a` / `ee8938f8` for each id's exact per-commit set; not
+re-enumerated per-commit here.
+
+**Files changed** (condensed by category; exhaustive per-file listing lives in the two commits' own
+messages and in `CHANGELOG.md`):
+- G1/G2/G6 (`af9c263a`): install marker (`.dzp-cortex-install.json`), sanctioned
+  `brain purge-data-dir`, e2e lane throwaway marking from first spawn, override-pairing enforcement
+  in `dzp.py`.
+- G3/G4 (`ee8938f8`): off-directory backup mirror restore-from-own-folder fix, unreadable-mirror
+  loud reporting, owner-only mirror folders, `brain status` mirror health, install ledger listing
+  only installs that actually held data, fail-closed test guard against any test resolving the real
+  per-user Cortex folder.
+- G7 (this entry, Sukuna): `CLAUDE.md`, `AGENTS.md`, `protocol/yuuji.agent.md`,
+  `protocol/gojo.agent.md`, `protocol/sukuna.agent.md`, `protocol/skills/gojo/roe-and-tiers.md`,
+  this `protocol/SUKUNA-REPORT.md` entry, `CHANGELOG.md`'s `[9.13.0]` `#### Security` section, and
+  the new `DZP_ALLOW_CORTEX_REINIT` row in `CLAUDE.md`'s override registry.
+- G5 (**pending, parallel Yuuji lane, out of this entry's scope**): `scripts/hooks/dzp_delete_guard.py`
+  + `.claude/settings.template.json` wiring. Referenced here as PENDING only — no hash cited.
+
+**Adversarial findings from this ceremony** (full detail in this session's
+`.protocol-state/pending-appends/2026-09-23-sukuna-AMD10-55-G7-ceremony.md`):
+1. **CLAUDE.md's Tool Access Matrix Bash column is stale for 5 of 8 non-Sukuna resident agents** —
+   Todo, Maki, Panda, and Inumaki each carry "Bash: ❌ REMOVED v8.9.0 (route through Yuuji)" in
+   their OWN agent files, while `CLAUDE.md`'s matrix still shows them "✅ Full"/"⚠️ Limited"; Nobara's
+   own frontmatter `tools:` list never included `bash` at all, while `CLAUDE.md`'s matrix shows her
+   "⚠️ Limited". This is a pre-existing drift, not introduced by this ceremony — not fixed here
+   (correcting the full matrix touches Edit/Task-tool cells too, a larger change than this
+   ceremony's scope); flagged for a follow-up id (Gojo to mint).
+2. **G7 placement was decided against the ACTUAL tool grant, not the stale matrix**: only Yuuji,
+   Gojo, and Sukuna carry the written delete boundary, because only those three currently have real
+   Bash per their own agent files. Adding it to Nobara/Todo/Maki/Panda/Inumaki would be dead text in
+   agents that cannot execute a delete in the first place — and per finding 1, CLAUDE.md's Bash
+   column cannot be trusted as the decision input until it is corrected.
+3. **No contradiction found** with the Protected Documents rules, the kill switch protocol, or the
+   Absolute Safety Principle — G7's text is additive to, and consistent with, the existing Priority 3
+   bullets ("backup and rollback plans are mandatory", "destructive operations require explicit user
+   confirmation").
+4. **Scope discipline maintained**: G7's text nowhere claims G1-G6 are complete, G5 is shipped, or
+   this closes `ISS-LIVEDATADIRDELETE-9.13.0-001` — the spec (§5) is explicit that closure requires
+   G5 too, and this entry says PARTIALLY APPLIED, not APPLIED.
+
+**Verification**: This entry documents protocol/doc text only (G7). No code was executed and no
+tests were run as part of this ceremony (Sukuna's ceremony scope for AMD10-55b3 explicitly excludes
+running pytest or other heavy commands while another session shares the machine); verification of
+G1-G6's code is Yuuji/Megumi's, already recorded against commits `af9c263a`/`ee8938f8`. The
+CLAUDE.md/AGENTS.md safety-hierarchy span was verified byte-identical by a scripted extract-and-diff
+(empty diff) immediately after editing both files.
+
+**Rollback**: `.protocol-state/backups/sukuna-amd1055g7-20260923T210304Z/` — full pre-edit copies,
+sha256-verified against the live files immediately after backup, of all 8 files this entry touches
+(`CLAUDE.md`, `AGENTS.md`, `protocol/yuuji.agent.md`, `protocol/gojo.agent.md`,
+`protocol/sukuna.agent.md`, `protocol/skills/gojo/roe-and-tiers.md`, `protocol/SUKUNA-REPORT.md`,
+`CHANGELOG.md`). Restore any file by copying the matching backup over the live path; no schema or
+state file is touched by this entry.
+
+**Open items disposed to Gojo/USER, not resolved here**:
+- G5's completion and its own SUKUNA-REPORT.md/CHANGELOG.md citation (separate, parallel lane; not
+  this entry's to write).
+- The stale Tool Access Matrix Bash column (adversarial finding 1 above) — follow-up id not yet
+  minted.
+- `.protocol-state/brain/cortex/paths.py`'s own code comment ("Sukuna ceremony row pending for this
+  entry") now describes a row that exists (`DZP_ALLOW_CORTEX_REINIT`, added to `CLAUDE.md` in this
+  entry) — a one-line comment update inside a file this ceremony was told not to touch
+  (Yuuji-lane-owned); left for that lane to close, not edited here.
+
+---
+
+## CORRECTION NOTE — v9.13.0 AMD10-83 (2026-09-24, Sukuna)
+
+**Applies to**: `PATCH-DATADIRGUARD-9.13.0-001` (2026-09-23), the **Status** line, the last sentence
+of the **Description** paragraph, the G5 bullet in **Files changed**, and the first bullet of **Open
+items disposed to Gojo/USER**.
+
+**Original text** (Status line): "PARTIALLY APPLIED. G1+G2+G6 committed (`af9c263a`); G3+G4 committed
+(`ee8938f8`); G7 (this entry) applied directly by Sukuna... **Commit remains Gojo's** — Sukuna does
+not run `git commit`. G5 (harness delete-guard hook) is **PENDING in a parallel Yuuji lane** as of
+this entry — not yet committed; no hash is cited for it below, deliberately, per this file's own
+mint-before-cite discipline."
+
+**Original text** (Description, last sentence): "G5 (the harness `PreToolUse` delete-guard hook)
+closes gap 5 for Claude Code installs specifically and is the one guard not yet landed."
+
+**Original text** (Files changed): "G5 (**pending, parallel Yuuji lane, out of this entry's
+scope**): `scripts/hooks/dzp_delete_guard.py` + `.claude/settings.template.json` wiring. Referenced
+here as PENDING only — no hash cited."
+
+**Original text** (Open items, bullet 1): "G5's completion and its own SUKUNA-REPORT.md/CHANGELOG.md
+citation (separate, parallel lane; not this entry's to write)."
+
+**Correction**: Both guards this entry called pending have since shipped, and an eighth guard this
+entry never named (spec Revision 2's key-escrow protection, added to the spec after this entry's
+G1-G7 accounting was written) has also shipped:
+- **G5** (harness `PreToolUse` delete-guard hook — `scripts/hooks/dzp_delete_guard.py` +
+  `.claude/settings.template.json`) shipped in commit `2ff0d0ba` (AMD10-55 batch 3, lane A).
+- **G8** (key-escrow protection against total key loss on an encrypted install): its keyring-delete
+  block (blocking `cmdkey /delete`, `keyring del`, and equivalent calls naming the Cortex service)
+  shipped inside G5's commit `2ff0d0ba`. Its reporting half — `brain key escrow-status`, the
+  `brain status`/session-start warning when an encrypted install has no verified escrow, and the
+  explicit-acknowledgement gate on `brain key set` / `brain encrypt --execute` — shipped in commit
+  `0de3441d` (train row AMD10-55b4).
+
+All eight guards (G1-G8) are now shipped. `ISS-LIVEDATADIRDELETE-9.13.0-001` is therefore CLOSED by
+this cascade, superseding this entry's "PARTIALLY APPLIED" status and its "one guard not yet landed"
+sentence; the registry's own `state` transition to `approved` remains Gojo's act, following Megumi's
+verification of this correction. Corrected as train row AMD10-83 (Gojo-dispatched Sukuna ceremony,
+Megumi Tier-2 text-vs-commit verification). `CHANGELOG.md`'s `[9.13.0]` `ISS-LIVEDATADIRDELETE-9.13.0-
+001` entries (the Security bullet and the Known Issues bullet) received the matching correction in
+the same change.
+
+**APPEND-ONLY**: history preserved above. This note does not alter or retract the
+`PATCH-DATADIRGUARD-9.13.0-001` patch record — it corrects the claims above (G5's shipped status, and
+G8's omission) that were accurate when written on 2026-09-23 but were overtaken by commits `2ff0d0ba`
+and `0de3441d`, both landed after this entry.
+
+---
+
+## CORRECTION NOTE — v9.13.0 AMD10-83 round 2 (2026-09-25, Sukuna)
+
+**Applies to**: (a) the "CORRECTION NOTE — v9.13.0 AMD10-83" section immediately above (2026-09-24),
+its closing claim "All eight guards (G1-G8) are now shipped... `ISS-LIVEDATADIRDELETE-9.13.0-001` is
+therefore CLOSED by this cascade"; and (b) the original `PATCH-DATADIRGUARD-9.13.0-001` entry's
+**Status** line and **Files changed** G6 bullet, both still reading `af9c263a` as G6's commit.
+Neither the round-1 note nor the original entry is edited in place — both are left verbatim above,
+per this file's own append-only correction convention (precedent: `CORRECTION NOTE — v9.1.1
+stabilization`, line ~5496).
+
+**Original text** (round-1 note, closing paragraph): "All eight guards (G1-G8) are now shipped.
+`ISS-LIVEDATADIRDELETE-9.13.0-001` is therefore CLOSED by this cascade, superseding this entry's
+'PARTIALLY APPLIED' status and its 'one guard not yet landed' sentence..."
+
+**Why this was premature when written**: on 2026-09-24, when the round-1 note was written, only G6's
+override-pairing refusal (`d828014b`) had shipped — the interactive launcher's own startup banner
+did not yet carry the LIVE/THROWAWAY label, and `docs/guides/CORTEX_DATA_SAFETY.md`'s own
+same-day Status line said so explicitly ("G6 is partially shipped"). Megumi's Tier-2 review of that
+note (`CODE-DATADIRGUARDDOC-9.13.0-P1-001`, 2026-09-24T07:41:44Z,
+`.protocol-state/pending-appends/2026-09-24-megumi-AMD10-83-t2-review.md`) caught exactly this: an
+"all eight guards shipped" claim contradicted by this project's own same-day source-of-truth guide,
+and returned `@remediation-required`. The registry did not transition on that text, correctly.
+
+**Original text** (`PATCH-DATADIRGUARD-9.13.0-001` entry, Status line, 2026-09-23): "G1+G2+G6
+committed (`af9c263a`)". **Original text** (same entry, Files changed): "G1/G2/G6 (`af9c263a`):
+install marker (`.dzp-cortex-install.json`), sanctioned `brain purge-data-dir`, e2e lane throwaway
+marking from first spawn, override-pairing enforcement in `dzp.py`."
+
+**Why this was wrong when written**: `af9c263a` (2026-09-23T02:16:47-05:00, confirmed by `git show
+--stat`) shipped only G1 and G2 — its own commit subject reads "every data directory now carries an
+install marker... recover refuses to purge..." with no mention of the override-pairing check. G6's
+override-pairing enforcement shipped in a *different, earlier* commit, `d828014b`
+(2026-09-18T21:12:43-05:00 — five calendar days before `af9c263a`; it landed against an earlier
+version of the spec, ahead of this issue's own G1-G8 accounting, per the spec's own §2a "G6 status"
+note and Megumi's 2026-09-18 ruling), whose own commit subject reads "the cortex-ui repo-root
+override is loud, must be paired with a throwaway install group" — not "install marker", and not
+`af9c263a`. Flagged by Megumi's `CODE-DATADIRGUARDDOC-9.13.0-P2-002`
+(`.protocol-state/pending-appends/2026-09-24-megumi-AMD10-83-t2-review.md`, Finding 2).
+
+**Correction — the full G1-G8 to commit table, verified fresh against `git log`/`git show` on
+2026-09-25, not copied from any prior record**:
+
+| Guard | What shipped | Commit(s) |
+|---|---|---|
+| G1 | Install marker (live vs. throwaway) | `af9c263a` |
+| G2 | `brain purge-data-dir` sanctioned delete path | `af9c263a` |
+| G3 | Off-directory backup mirror + salt escrow | `ee8938f8` |
+| G4 | Vanished-install tripwire (dual-ledger) | `ee8938f8` |
+| G5 | Harness `PreToolUse` delete-guard hook | `2ff0d0ba` |
+| G6 | Override-pairing refusal (part 1) | `d828014b` |
+| G6 | Launcher-banner label, the "G6 remainder" (part 2, AMD10-84) | `d3f41996` |
+| G6 | Label hardened to fail toward LIVE using the purge guard's own four live signals (part 3, AMD10-86) — **G6 is complete only as of this commit** | `35cb2802` |
+| G7 | Written delete boundary in shipped agent files | `4fc71ad4` |
+| G8 | Keyring-delete block (part (c)) | `2ff0d0ba` (same commit as G5) |
+| G8 | Key-escrow-status reporting half (parts (a)/(b)) | `0de3441d` |
+
+**All eight guards (G1-G8) are now shipped**, this time verified against every cited commit's own
+`git show --stat` subject line rather than relayed from a prior record. This is the correct basis
+for the round-1 note's conclusion, which reached the right answer for an unverified reason on
+2026-09-24 and now has the verification it lacked.
+
+**Disclosed limits carried alongside this closure, by explicit USER ruling
+(2026-09-24T14:20:31Z, recorded in `.dzp-domain/domain.record.md`), both deferred to v9.14.0 —
+stated here so closing this issue's guard-code scope is never read as claiming more than it does**:
+1. The spec's `--live` deletion ceremony (part of G3's scope) is not implemented —
+   `purge-data-dir --live` stays refused unconditionally, regardless of mirror state.
+2. G3's off-directory mirror is wired only into `brain reset` and `brain restore`, not into every
+   remaining internal `backup_db()` call site.
+
+**Measured, not assumed**: on this project's own live install, `brain status --json` (read-only,
+2026-09-25T00:35Z UTC) reports its G3 mirror as currently **EMPTY** — `mirror_health: missing`, 3
+primary backups (most recent `2026-09-18T13:37:48`), 0 mirrored. All eight guards shipping closes
+the guard-*code* gap this issue tracks; it is not a claim that this install's own backups are
+mirrored off-directory today. Restoring that is this install's own operational follow-up, tracked
+alongside the two deferrals above, not a code defect.
+
+`ISS-LIVEDATADIRDELETE-9.13.0-001`'s guard-code scope is therefore closed in the sense stated above
+— matching `CHANGELOG.md`'s AMD10-83 re-cut and `docs/guides/CORTEX_DATA_SAFETY.md` v1.5.5 §1/§4/§7.
+The registry's own `state` transition to `approved` remains Gojo's act, following Megumi's
+re-verification of this text against the commits cited above.
+
+**APPEND-ONLY**: history preserved above, including the round-1 note this section corrects. This
+note does not alter or retract either the original `PATCH-DATADIRGUARD-9.13.0-001` entry or the
+round-1 correction note — it supersedes round-1's premature closure claim and the original entry's
+G6 misattribution with a freshly-verified account, on the same convention both already followed.
+
+---
+
+## CORRECTION NOTE — v9.13.0 AMD10-83 round 3 (2026-09-25, Sukuna)
+
+**Remediates**: `CODE-DATADIRGUARDDOC-9.13.0-P2-003` (Megumi's re-review,
+`.protocol-state/pending-appends/2026-09-25-megumi-AMD10-83-t2-rereview.md`, Finding 4).
+
+**Applies to**: the "CORRECTION NOTE — v9.13.0 AMD10-83 round 2" section immediately above — its
+G1-G8 commit table's three G6 rows, and its "Why this was wrong when written" paragraph's
+characterization of the original `PATCH-DATADIRGUARD-9.13.0-001` entry's `af9c263a` attribution.
+**Scope: G6's commit set only** — Megumi's re-review approved `CODE-DATADIRGUARDDOC-9.13.0-P1-001`
+and found everything else in the round-2 re-cut sound; only G6 is corrected here. Round 1 and
+round 2 are left verbatim above, per this file's own append-only correction convention, now used a
+third time on this same entry.
+
+**Original text** (round-2 table, G6 rows): "| G6 | Override-pairing refusal (part 1) |
+`d828014b` |" / "| G6 | Launcher-banner label, the 'G6 remainder' (part 2, AMD10-84) | `d3f41996`
+|" / "| G6 | Label hardened to fail toward LIVE using the purge guard's own four live signals
+(part 3, AMD10-86) — **G6 is complete only as of this commit** | `35cb2802` |" — three commits,
+`af9c263a` never appearing in the G6 rows.
+
+**Original text** (round-2, "Why this was wrong when written"): "G6's override-pairing enforcement
+shipped in a *different, earlier* commit, `d828014b`... whose own commit subject reads 'the
+cortex-ui repo-root override is loud, must be paired with a throwaway install group' — not
+'install marker', and not `af9c263a`" — framing the original entry's `af9c263a` attribution as
+simply wrong.
+
+**Why this was itself incomplete**: I re-verified `af9c263a`'s scope against `cortex_ui/launcher.py`
+directly rather than relying on its one-line commit subject the way round 2 did.
+`git show --stat af9c263a -- cortex_ui/launcher.py` shows `af9c263a` DID touch that file (34 lines
+changed), and `git show af9c263a -- cortex_ui/launcher.py` shows the added code is the
+`--print-launcher-dir` LIVE/THROWAWAY label itself, under a comment that reads verbatim: "AMD10-55
+batch 1 (G6 remainder, ISS-LIVEDATADIRDELETE-9.13.0-001): label the resolved install
+LIVE/THROWAWAY from the G1 marker, on STDERR only...". Independently, `git log -S THROWAWAY --
+cortex_ui/launcher.py` (a pickaxe search for that literal string's introduction/removal across the
+file's whole history) returns exactly three commits — `af9c263a`, `d3f41996`, `35cb2802` — and
+`git show --stat d828014b` confirms `d828014b` never touches `cortex_ui/launcher.py` at all (its
+file list is `dzp.py`, test files, docs, and audit evidence only). So `af9c263a` shipped one of
+G6's three spec-named surfaces (the flag), `d828014b` shipped a fourth thing G6 also covers (the
+pairing refusal, in `dzp.py`, not `launcher.py`), and `d3f41996`/`35cb2802` shipped the remaining
+two surfaces. Round 2's table dropped `af9c263a` from G6 entirely, which is the same class of
+error as the original entry naming only `af9c263a` — both picked one true commit and omitted the
+rest of a four-commit guard.
+
+**Correction**: the original `PATCH-DATADIRGUARD-9.13.0-001` entry's `af9c263a` attribution for G6
+was **incomplete, not wrong** — `af9c263a` genuinely did ship part of G6 (the
+`--print-launcher-dir` label), it simply was not the whole of G6. Round 2 overcorrected by
+replacing one incomplete attribution with another. The corrected G6 row set, replacing round 2's
+three rows:
+
+| Guard | What shipped | Commit |
+|---|---|---|
+| G6 (part 1) | `--print-launcher-dir` LIVE/THROWAWAY label, shipped inside the G1/G2 commit; comment-tagged "G6 remainder" in its own diff | `af9c263a` |
+| G6 (part 2) | Override-pairing refusal of an unpaired `DZP_CORTEX_UI_REPO_ROOT` (`dzp.py` only — confirmed via `git show --stat` to never touch `launcher.py`) | `d828014b` |
+| G6 (part 3) | Interactive launcher's own startup-banner label (the AMD10-84 "G6 remainder" train row) | `d3f41996` |
+| G6 (part 4, completion) | Label hardened to fail toward LIVE, checking the purge guard's own four live signals — **G6 is complete only as of this commit** | `35cb2802` |
+
+**A further inaccuracy, found in the course of this correction and not previously disclosed
+anywhere in this file**: `d3f41996`'s own commit message states "Only the flag had shipped
+(`d828014b`)". This is wrong on both counts confirmed above — `d828014b` never shipped the flag (it
+never touches `launcher.py`), and the flag actually shipped in `af9c263a`. This is a pre-existing
+inaccuracy inside a committed commit message, which cannot be edited after the fact; it is not
+repeated here, and `docs/guides/CORTEX_DATA_SAFETY.md` §4 (v1.5.6) now carries the same correction
+next to its own citation of `d3f41996`.
+
+**G1-G5, G7, and G8's rows from round 2's table are unaffected** — Megumi's re-review found them
+sound and they are not repeated or re-verified here; see round 2 above for the full original table.
+
+`ISS-LIVEDATADIRDELETE-9.13.0-001`'s guard-code scope remains closed in the sense already stated by
+round 2 (all eight guards shipped; the two v9.14.0 deferrals and the empty live mirror measurement
+stand unchanged) — only the G6 commit citation was wrong across every prior record naming it
+(original entry: `af9c263a` alone; round 2: three commits without `af9c263a`), and is corrected
+here to the four-commit set above. `CHANGELOG.md` and `docs/guides/CORTEX_DATA_SAFETY.md` (bumped
+to v1.5.6) received the matching correction in the same change. The registry's own `state`
+transition to `approved` remains Gojo's act, following Megumi's re-verification of this text.
+
+**APPEND-ONLY**: history preserved above, including round 1 and round 2. This note does not alter
+or retract either prior note or the original entry — it corrects round 2's own G6 commit set, on
+the same convention used twice already in this file.
+
+---

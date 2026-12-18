@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 # Resident Mint Wrappers — Issue-ID Governance (Sukuna / Gojo / Yuuji)
 
 **Name:** resident-mint
@@ -6,7 +6,7 @@
 **Introduced:** v9.10.1 (Toji DESIGN-001 remediation, Sukuna Block B2)
 **Risk Level:** Medium (executes local Python via a signed wrapper; append-only ledger writes)
 **Agents:** Sukuna, Gojo, and Yuuji each EXECUTE their own wrapper directly — unlike Megumi, all
-three already have Bash access (root/protocol `CLAUDE.md` tool-access matrix), so no mediated
+three already have Bash access (root `CLAUDE.md` TOOL ACCESS MATRIX), so no mediated
 execution is needed here. See "Why three wrappers, not one" below for why this is NOT a shared
 `--writer` flag.
 **Toji:** READ-only `check`/`list` to author collision-free ids; **Toji writes nothing** (proxy-mint,
@@ -51,7 +51,7 @@ who actually ran it.
 Megumi's mediated-execution model (`protocol/skills/megumi-secid.md` § "Mediated-execution note") is
 a **different** answer to a **different** problem: Megumi has no Bash access at all, so a bash-capable
 mediator must run `secid.sh` on her behalf — but `secid.sh` is still hardcoded to `"megumi"`, never
-parameterized. Sukuna, Gojo, and Yuuji all already have full Bash access (see the tool-access matrix
+parameterized. Sukuna, Gojo, and Yuuji all already have full Bash access (see the TOOL ACCESS MATRIX in the root `CLAUDE.md`
 in root/protocol `CLAUDE.md`), so no mediation is needed — each simply gets its own hardcoded-identity
 wrapper, exactly mirroring `secid.sh`'s design, just three files instead of one.
 

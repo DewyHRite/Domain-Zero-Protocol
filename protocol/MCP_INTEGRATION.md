@@ -1,8 +1,8 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 ---
 title: "MCP Integration Guide"
 version: "1.0.0"
-protocol_version: "9.12.1"
+protocol_version: "9.13.0"
 last_updated: "2025-12-22"
 status: "Production-Ready"
 ---

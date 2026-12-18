@@ -1,5 +1,5 @@
 # WCAG 2.2 Complete Guide
-<!-- Domain Zero Protocol v9.12.1 - Offline Reference -->
+<!-- Domain Zero Protocol v9.13.0 - Offline Reference -->
 
 **Agent**: Nobara (Creative Strategy & UX)
 **Last Updated**: 2025-12-26

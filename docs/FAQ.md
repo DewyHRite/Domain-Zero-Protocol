@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 # Domain Zero Protocol - Frequently Asked Questions (FAQ)
 
 **Version:** v9.12.0

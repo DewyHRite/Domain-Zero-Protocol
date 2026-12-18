@@ -1,17 +1,17 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 ---
 title: "Skill Registry"
-version: "3.2.2"
-protocol_version: "9.12.1"
-last_updated: "2026-07-18"
+version: "3.3.0"
+protocol_version: "9.13.0"
+last_updated: "2026-10-12"
 status: "Production-Ready"
 ---
 
 # Domain Zero Protocol - Skill Registry
 
-**Version**: 3.2.2
-**Protocol Version**: 9.12.1
-**Last Updated**: 2026-07-18
+**Version**: 3.3.0
+**Protocol Version**: 9.13.0
+**Last Updated**: 2026-10-12
 
 ---
 
@@ -66,16 +66,22 @@ These skills are from the official Anthropic repository: https://github.com/anth
 | validate-protocol | 1.0.0 | gojo | Low | Yes (Python) | **script** `scripts/validate-protocol.py` | 2026-07-28 | gojo |
 | verify-installation | 1.0.0 | gojo | Low | Yes (Python) | **script** `scripts/verify-installation.py` | 2026-07-28 | gojo |
 | dependency-scanner | 1.0.0 | gojo | Medium | Yes (Python) | **script** `scripts/dependency-scanner.py` | 2026-07-28 | gojo |
-| file-rotate | 1.0.0 | gojo | Medium | Yes (Python) | **script** `scripts/file-rotate.py` | 2026-07-28 | gojo |
+| ~~file-rotate~~ **DEPRECATED v9.13.0 A9.14** | 1.0.0 | gojo | Medium | **No — non-executing shim (exit 2, pointer to dzp-rotate)** | **script** `scripts/file-rotate.py` | 2026-09-01 | none — see `dzp-rotate` below |
 | verify-auto-invoked | 1.0.0 | gojo | Low | Yes (Python) | **script** `scripts/verify-auto-invoked.py` | 2026-07-28 | gojo |
 | validate-custom-agents | 1.0.0 | gojo | Medium | Yes (Python) | **script** `scripts/validate-custom-agents.py` | 2026-07-28 | gojo |
 | ⚠️ verify-working-directory | 1.0.0 | gojo | Low | Yes (Python, imported module — no skill doc) | **script** `scripts/verify_working_directory.py` (live, shipped; see below) | 2026-08-03 | gojo (imported by tier-statistics.py, gojo-learn.py, sukuna-learn.py) |
 | create-snapshot | 1.0.0 | gojo | Medium | Yes (Python) | **script** `.protocol-state/create-snapshot.py` | 2026-07-28 | gojo |
 | restore-snapshot | 1.0.0 | gojo | High | Yes (Python) | **script** `.protocol-state/restore-snapshot.py` | 2026-07-28 | gojo |
-| domain-record-rotate | 1.0.0 | gojo | Low | Yes (Python) | **script** `scripts/domain-record-rotate.py` | 2026-07-28 | gojo |
+| ~~domain-record-rotate~~ **DEPRECATED v9.13.0 A9.14** | 1.0.0 | gojo | Low | **No — non-executing shim (exit 2, pointer to dzp-rotate)** | **script** `scripts/domain-record-rotate.py` | 2026-09-01 | none — see `dzp-rotate` below |
+| dzp-rotate | 1.0.0 | gojo | Medium | Yes (Python) | skill doc `dzp-rotate.md` + **script** `scripts/dzp-rotate.py` over `.protocol-state/rotation.py` | 2026-09-01 | gojo, sukuna (domain-record) |
 | ~~memory-path-validator~~ **DEPRECATED v9.11.0** | 1.0.0 | gojo | n/a | **No — not executed, not shipped** | 2026-07-28 | none |
 | megumi-secid | 1.0.0 | megumi | Medium | Yes (Python, mediated — Megumi has no Bash; a bash-capable resident executes `secid.{sh,ps1}` on her behalf per D9) | skill doc `megumi-secid.md` + wrapper `scripts/secid.{sh,ps1}` + engine `scripts/idgov/engine.py` | 2026-08-03 | megumi (mediated via gojo/yuuji) |
 | resident-mint | 1.0.0 | gojo/sukuna/yuuji | Medium | Yes (Python) | skill doc `resident-mint.md` + wrappers `scripts/residentid-{sukuna,gojo,yuuji}.{sh,ps1}` | 2026-08-03 | sukuna, gojo, yuuji |
+| brain | 1.0.0 | gojo | Medium | Yes (Python) | skill doc `brain.md` + wrappers `scripts/brain.{sh,ps1}` | 2026-10-12 | all resident agents (Toji has no Cortex CLI) |
+| dzp-train | 1.2.0 | gojo | High | No (orchestration; state helpers in `.protocol-state/dzp_train.py`) | skill doc `dzp-train.md` | 2026-10-12 | gojo |
+| session-transfer | 1.0.0 | gojo | Medium | Yes (Python, via the session coordinator) | slash command `.claude/commands/session-transfer.md` | 2026-10-12 | gojo |
+| input | 1.0.0 | gojo | Low | Yes (Python, via `brain input`) | slash command `.claude/commands/input.md` | 2026-10-12 | gojo |
+| sys-update | 1.0.0 | sukuna | High | No | slash command `.claude/commands/sys-update.md` | 2026-10-12 | sukuna |
 
 > **✅ CORRECTED — `verify-working-directory` (`SEC-SKILLREG-001`, v9.11.0; re-verified 2026-08-03
 > per CodeRabbit PR #115 finding #25, independently re-confirmed before applying — not taken on
@@ -122,6 +128,27 @@ These skills are from the official Anthropic repository: https://github.com/anth
 > If Memory Tool path validation is wanted later, it must be re-introduced **with a live call site
 > and a test asserting it is reached** — not merely present.
 
+> **Deprecation note — `file-rotate` / `domain-record-rotate` (v9.13.0 A9.14,
+> `FEAT-RECORDROTATION-9.13.0-001`).** Both scripts are converted to **non-executing shims**:
+> called with any arguments (including none), each prints a pointer to the replacement CLI to
+> stderr and exits `2`. Neither can perform a rotation or write `.rotation-metadata.json` under
+> any circumstance any more.
+>
+> **Why**: Megumi's A9.19 security review (`SEC-RECORDROTATION-9.13.0-020`) found both scripts
+> independently wrote `.rotation-metadata.json` directly, entirely OUTSIDE the hardened rotation
+> engine (`.protocol-state/rotation.py`) — the same sidecar A9.19 hardened against CWE-59 symlink
+> redirection. While the scripts remained executable they were an unhardened path to a file the
+> engine now guards. Shim conversion closes that path entirely, not merely supersedes it.
+>
+> **Replacement: `dzp-rotate`** (row above) — `scripts/dzp-rotate.py`, backed by the same
+> `.protocol-state/rotation.py` module the append-only guard already imports. Both legacy scripts
+> and their `dzp-rotate.py` replacement remain on the distro allowlist
+> (`scripts/distro/publish-manifest.yaml`) so the shim's pointer message ships too — a missing
+> script would otherwise be a broken invocation for anyone still calling it by old habit. See
+> `docs/guides/RECORD_ROTATION.md` § 4 for the full migration table and
+> `tests/test_legacy_rotation_shims.py` for the mechanical proof neither script can rotate or
+> write that sidecar file any more.
+
 ---
 
 ## Skill Categories
@@ -158,12 +185,22 @@ These skills are from the official Anthropic repository: https://github.com/anth
 | onboarding-flows | User onboarding flow patterns | Planned |
 | design-system-glossary | Design system terminology and patterns | Planned |
 
+### Map-declared skills with no skill doc yet (Planned)
+| Agent | Skills |
+|-------|--------|
+| gojo | work-session-monitoring |
+| todo | migration-planner, orm-configuration, data-normalization |
+| maki | profiling-tools, memory-optimization, critical-path |
+| panda | github-actions, vite-config, docker-builds, build-caching, test-pipelines |
+| inumaki | openapi-design, rest-patterns, api-validation, websocket-design |
+
 ### Mission Control Skills (Gojo)
 | Skill | Description | Status |
 |-------|-------------|--------|
 | session | Unified session management (start/status/update/break/continue/end) | Active |
 | session-check | AUTO-INVOKED: Session alert enforcement (PATCH-SESSION-003) | Active |
 | ts | Troubleshooting tier system (tier1-4/codered/status/history/escalate/complete) | Active |
+| dzp-rotate | Hardened protected-record rotation engine (check/status/verify/rotate/genesis) — replaces file-rotate/domain-record-rotate | Active |
 | protocol-verify | Protocol compliance verification | Planned |
 | release-briefing | Release preparation checklist | Planned |
 | version-audit | Version consistency audit | Planned |
@@ -241,6 +278,20 @@ These skills are from the official Anthropic repository: https://github.com/anth
 ---
 
 ## Changelog
+
+### 3.3.0 (2026-10-12) - ISS-SKILLREGISTRYDRIFT-9.13.0-001 (AMD10-111 Sukuna ceremony)
+- Added rows for brain, dzp-train, session-transfer, input and sys-update; added the table of map-declared skills that have no skill doc yet (Planned).
+- Version bump: 3.2.3 -> 3.3.0.
+
+### 3.2.3 (2026-09-01) - FEAT-RECORDROTATION-9.13.0-001 A9.14
+- **NEW**: **dzp-rotate** skill (hardened protected-record rotation engine) - gojo-owned, backed
+  by `scripts/dzp-rotate.py` over `.protocol-state/rotation.py`. Added to the Mission Control
+  Skills table and the Custom Skills Registry table.
+- **DEPRECATED**: **file-rotate** and **domain-record-rotate** — both scripts are converted to
+  non-executing shims (exit 2, pointer to `dzp-rotate`) closing `SEC-RECORDROTATION-9.13.0-020`
+  (both previously wrote `.rotation-metadata.json` outside the hardened rotation engine). See the
+  Deprecation note immediately following the Custom Skills Registry table.
+- Version bump: 3.2.2 -> 3.2.3.
 
 ### 3.2.2 (2025-12-29) - v8.12.0 post-implementation version sync
 - Version-sync pass only. No skill was added, removed, re-owned or re-scoped.

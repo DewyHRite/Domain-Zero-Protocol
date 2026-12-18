@@ -1,10 +1,12 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 
 # Ryomen Sukuna - JJK Character Reference
+
+> **Disclaimer**: These references describe characters from *Jujutsu Kaisen* (© Gege Akutami / Shueisha / MAPPA) used as naming inspiration only. Domain Zero Protocol is not affiliated with, endorsed by, or sponsored by the Jujutsu Kaisen franchise. See `NOTICE.md`.
 **Source**: Jujutsu Kaisen Fandom Wiki
 **URL**: <https://jujutsu-kaisen.fandom.com/wiki/Ryomen_Sukuna>
 **Downloaded**: 2025-12-01
-**Protocol Version**: v9.12.1
+**Protocol Version**: v9.13.0
 
 ---
 
