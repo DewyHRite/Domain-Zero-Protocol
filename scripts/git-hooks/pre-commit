@@ -1,8 +1,12 @@
 #!/bin/sh
-# Domain Zero Protocol - Unified Pre-commit Hook (FEAT-GUARD-001, v9.12.1)
+# Domain Zero Protocol - Unified Pre-commit Hook (FEAT-GUARD-001, v9.13.0)
 # Combines: protected-records secret scan + publish-branch skip + append-only guard
 #           + agent/protected-file guard + validate-protocol.py state validation
-#           + issue-id registry gate (FEAT-IDGOV-001, Phase G1, INERT by default)
+#           + issue-id registry gate (FEAT-IDGOV-001, Phase G1; live/off posture is governed by
+#             protocol.config.yaml issue_governance.enabled/opt_out -- see that file's own
+#             lifecycle comment for the current default, never restated as a fixed claim here,
+#             ISS-SUKUNASTAMP-9.13.0-001)
+#           + upstream bug-report intake gate (ISS-BUGINTAKE-9.13.0-001, dev-only)
 #           + Trigger 19-R public-edition sanitization gate (FEAT-TRIGGER19R-9.11.0-001).
 #
 # Run order:
@@ -15,15 +19,32 @@
 #   4. Agent/file guard      (FEAT-REQ-001: Cross-Agent Edit Restrictions)
 #   5. Protocol validation   (validate-protocol.py --check)
 #   6. Issue-id registry gate (FEAT-IDGOV-001: check_issue_ids.py — early
-#                              feedback only; INERT while protocol.config.yaml
-#                              issue_governance.enabled=false, see that gate's
-#                              own docstring; the AUTHORITATIVE tier is CI --
+#                              feedback only; actual on/off posture is read
+#                              LIVE from protocol.config.yaml
+#                              issue_governance.enabled/opt_out at every
+#                              invocation, never hardcoded here or in this
+#                              comment — see that config file's own lifecycle
+#                              comment (ISS-IDGOVDEFAULT-9.13.0-001) for the
+#                              current default and rationale; the
+#                              AUTHORITATIVE tier is CI --
 #                              .github/workflows/idgov-gate.yml, Phase G2)
-#   7. Trigger 19-R gate     (FEAT-TRIGGER19R-9.11.0-001: only runs when
+#   7. Bug-report intake gate (ISS-BUGINTAKE-9.13.0-001: check_bug_report_intake.py —
+#                              dev-only; a consumer install (no gate script present)
+#                              loudly SKIPS, never silently, mirroring the
+#                              Trigger-19-R DESIGN-001 precedent below. In the DEV
+#                              repo (detected via scripts/distro/publish-manifest.yaml),
+#                              a MISSING gate script with staged bug-report content is
+#                              a real problem and fails CLOSED instead)
+#   8. Trigger 19-R gate     (FEAT-TRIGGER19R-9.11.0-001: only runs when
 #                              docs/DESIGN-DECISIONS.md is staged; checks the
 #                              INDEX version; fail-closed EXCEPT for a
 #                              deliberately-absent checker, see DESIGN-001
 #                              note below, which loudly skips instead)
+#   9. AGENTS.md sync gate   (FEAT-AGENTSMD-9.13.0-001, AMD10-64: runs when
+#                              CLAUDE.md or AGENTS.md is staged, deletions
+#                              included; refuses a staged/working-tree mismatch;
+#                              fail-closed, loud skip only in a non-dev install
+#                              that lacks the gate script)
 #
 # Install via: scripts/install-git-hooks.sh  (or .ps1 on Windows/PowerShell)
 # Sanctioned overrides are printed on block.
@@ -95,6 +116,24 @@
 # DZP_ALLOW_PROTECTED_REWRITE exactly. Setting DZP_ALLOW_ISSUE_ID_OVERRIDE
 # alone no longer bypasses the missing-gate branches -- only this override
 # does. Never conflated with any of the other five overrides above.
+#
+# DZP_ALLOW_BUGREPORT_REWRITE=1 (ISS-BUGINTAKE-9.13.0-001, v9.13.0+): a
+# SEVENTH, independent, dedicated break-glass override -- for stage 7's
+# immutability check ONLY (an already-committed intake report file being
+# modified/deleted outside the sanctioned triage-rename transition, or a
+# genuine emergency restore). Never conflated with any of the six overrides
+# above. Loud, single-invocation scope, never silent.
+#
+# DZP_ALLOW_MISSING_BUGREPORT_GATE=1 (ISS-BUGINTAKE-9.13.0-001, v9.13.0+): an
+# EIGHTH, independent, dedicated break-glass override -- for stage 7's
+# DEPENDENCY-GAP path ONLY, covering the gate SCRIPT
+# (scripts/check_bug_report_intake.py) being absent IN THE DEV REPO (detected
+# via scripts/distro/publish-manifest.yaml) while staged content exists under
+# .protocol-state/bug-reports/. A consumer install (no publish-manifest.yaml
+# marker) is NOT this case at all -- it loudly SKIPS unconditionally, no
+# override needed, mirroring the Trigger-19-R DESIGN-001 precedent (the gate
+# is deliberately dev-only and never ships, so its absence in a consumer
+# install is an expected property, not a violation to authorize past).
 set -eu
 
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
@@ -177,8 +216,11 @@ esac
 # ============================================================================
 # dev-notes.md, security-review.md and domain.record.md are permanent project
 # memory — the HEAD blob must remain a byte-prefix of the staged blob (pure
-# append). Override a legit rewrite (rotation / authorized restore) with
-# DZP_ALLOW_PROTECTED_REWRITE=1.
+# append). Override a legit rewrite (rotation — as of v9.13.0 A9.14,
+# scripts/dzp-rotate.py's hardened engine is the ONLY rotation path; the
+# legacy scripts/file-rotate.py and scripts/domain-record-rotate.py are now
+# non-executing shims and can no longer produce a legit rewrite here — or
+# authorized restore) with DZP_ALLOW_PROTECTED_REWRITE=1.
 GUARD="$ROOT/scripts/check_protected_append_only.py"
 if [ -f "$GUARD" ]; then
     PYG=""
@@ -239,6 +281,12 @@ if [ -n "$status" ]; then
         # mirrors the same security-critical engine scripts added to
         # protocol.config.yaml immutable_paths, so a degraded (python/yaml
         # unavailable) run of this hook still protects them.
+        # SEC-PROTOCOLGUARD-9.13.0-P1-001 (Sukuna plan-first review,
+        # 2026-09-08): the three Cortex engine scripts added alongside the
+        # engine scripts below -- same rationale (fallback must never be a
+        # WEAKER list than the config-driven path). See protocol.config.yaml
+        # immutable_paths for the full rationale (secret-redaction gate +
+        # --strict exit-code plumbing).
         # WP5b (Gojo-authorized, USER full-remediation directive, 2026-07-30):
         # CLAUDE.md added alongside the engine scripts below -- same rationale
         # (fallback must never be a WEAKER list than the config-driven path).
@@ -246,8 +294,12 @@ if [ -n "$status" ]; then
         # semantics writeup (prefix match; a bare filename entry needs no
         # trailing slash, matches only the root file, not protocol/CLAUDE.md
         # or nested docs/**/CLAUDE.md).
+        # AMD10-65 r1 (SEC-AGENTSMD-9.13.0-P2-007, USER-authorized 2026-09-29):
+        # AGENTS.md added right after CLAUDE.md -- same matcher semantics (bare
+        # filename, root file only), same rule (fallback never weaker than config).
         DEFAULT_PATHS="protocol/
 CLAUDE.md
+AGENTS.md
 .claude/agents/
 .protocol-state/custom-agent-registry.json
 .protocol-state/authorization/
@@ -276,7 +328,10 @@ scripts/residentid-gojo.ps1
 scripts/residentid-yuuji.sh
 scripts/residentid-yuuji.ps1
 .protocol-state/script_coordinator.py
-.protocol-state/script_dependencies.yaml"
+.protocol-state/script_dependencies.yaml
+.protocol-state/brain/cortex_trigger.py
+.protocol-state/brain/brain.py
+.protocol-state/brain/cortex/ingest.py"
 
         get_protected_paths() {
             PY=""
@@ -402,10 +457,15 @@ echo ""
 # ONLY -- the authoritative tier is CI (.github/workflows/idgov-gate.yml,
 # Phase G2), which diffs the full push/PR range, not just the staged index.
 #
-# INERT BY DESIGN: protocol.config.yaml issue_governance.enabled governs
-# whether the gate actually checks anything -- when false (the shipped
-# default while FEAT-IDGOV-001 is pending its own separate, deliberate,
-# USER-gated go-live), check_issue_ids.py itself prints a loud
+# CONFIG-DRIVEN, NOT HARDCODED HERE: protocol.config.yaml
+# issue_governance.enabled/opt_out governs whether the gate actually checks
+# anything, read LIVE by check_issue_ids.py on every invocation -- see that
+# config file's own lifecycle comment (ISS-IDGOVDEFAULT-9.13.0-001) for the
+# CURRENT default and rationale; this hook comment deliberately does not
+# restate a posture that can change out from under it without a hook edit
+# (a prior revision of this comment claimed "INERT by default" long after the
+# shipped default had flipped to enabled -- ISS-SUKUNASTAMP-9.13.0-001).
+# When disabled, check_issue_ids.py itself prints a loud
 # "[idgov-gate] DISABLED via config" notice to stderr and exits 0 without
 # running any check. This stage does NOT duplicate that enabled/disabled
 # logic -- it always invokes the script and trusts the script's own
@@ -455,7 +515,60 @@ else
 fi
 
 # ============================================================================
-# 7. FEAT-TRIGGER19R-9.11.0-001: TRIGGER 19-R PUBLIC-EDITION SANITIZATION GATE
+# 7. ISS-BUGINTAKE-9.13.0-001: UPSTREAM BUG-REPORT INTAKE GATE (dev-only)
+# ============================================================================
+# Dev-only mechanical guard over .protocol-state/bug-reports/{intake,triaged}/**
+# (form + provenance validation, submission-vs-triage commit shapes,
+# immutability). The gate script itself never ships (see
+# scripts/distro/publish-manifest.yaml completeness_dev_only) -- a consumer
+# install loudly SKIPS this stage, never silently. In THIS repo (the dev
+# clone, detected via the git-tracked scripts/distro/publish-manifest.yaml
+# marker), a missing gate script while bug-report content is staged is a real
+# problem and fails CLOSED instead (DZP_ALLOW_MISSING_BUGREPORT_GATE=1
+# break-glass). See the header comment above for both overrides
+# (DZP_ALLOW_BUGREPORT_REWRITE for a genuine immutability violation,
+# DZP_ALLOW_MISSING_BUGREPORT_GATE for this missing-gate path).
+BUGREPORT_GATE="$ROOT/scripts/check_bug_report_intake.py"
+if [ -f "$BUGREPORT_GATE" ]; then
+    PYB=""
+    if command -v python3 >/dev/null 2>&1; then PYB=python3
+    elif command -v python >/dev/null 2>&1; then PYB=python
+    fi
+    if [ -n "$PYB" ]; then
+        "$PYB" "$BUGREPORT_GATE" || exit 1
+    else
+        echo "[bugreport-intake] COMMIT BLOCKED: no Python runtime — bug-report intake gate cannot run." >&2
+        echo "  Fix: install Python 3. This stage has no missing-runtime override — the gate script IS present, so a runtime is required." >&2
+        exit 1
+    fi
+else
+    # Distinguish a consumer install (gate never shipped -- expected, loud
+    # skip, never an error) from the dev repo missing its own tooling (a real
+    # problem). Marker: scripts/distro/publish-manifest.yaml is git-tracked
+    # dev/distro tooling that a genuine consumer install never receives --
+    # unlike internal-docs/, which is gitignored and can be legitimately
+    # absent even in a genuine dev clone (ISS-BUGINTAKE-9.13.0-001 change 7).
+    if [ -f "$ROOT/scripts/distro/publish-manifest.yaml" ]; then
+        BUGREPORT_STAGED=$(git diff --cached --name-only -- .protocol-state/bug-reports/ 2>/dev/null || true)
+        if [ -n "$BUGREPORT_STAGED" ]; then
+            if [ "${DZP_ALLOW_MISSING_BUGREPORT_GATE:-}" = "1" ]; then
+                echo "[bugreport-intake] BYPASS: DZP_ALLOW_MISSING_BUGREPORT_GATE=1 — scripts/check_bug_report_intake.py not found in the DEV repo, bug-report intake gate SKIPPED (authorized)." >&2
+            else
+                echo "[bugreport-intake] COMMIT BLOCKED: scripts/check_bug_report_intake.py not found in the DEV repo, but staged content exists under .protocol-state/bug-reports/." >&2
+                echo "  Fix: restore the gate script." >&2
+                echo "  Authorized exception: DZP_ALLOW_MISSING_BUGREPORT_GATE=1 git commit ..." >&2
+                exit 1
+            fi
+        else
+            echo "[bugreport-intake] NOTE: scripts/check_bug_report_intake.py not found in this dev repo (nothing staged under .protocol-state/bug-reports/ this commit, not blocking)." >&2
+        fi
+    else
+        echo "[bugreport-intake] dev-only stage not present in this install - skipped (not an error)" >&2
+    fi
+fi
+
+# ============================================================================
+# 8. FEAT-TRIGGER19R-9.11.0-001: TRIGGER 19-R PUBLIC-EDITION SANITIZATION GATE
 # ============================================================================
 # docs/DESIGN-DECISIONS.md is the PUBLIC edition of the Sukuna
 # decision-provenance report, sourced from records that include the untracked
@@ -526,6 +639,82 @@ if git diff --cached --name-only --diff-filter=d | grep -qx "docs/DESIGN-DECISIO
             exit 1
         fi
         rm -f "$T19R_TMP"
+    fi
+fi
+
+# ============================================================================
+# 9. FEAT-AGENTSMD-9.13.0-001: AGENTS.md <-> CLAUDE.md SYNC GATE (AMD10-64)
+# ============================================================================
+# scripts/check_agents_md_sync.py proves AGENTS.md (the harness-neutral entry
+# point that carries CLAUDE.md's safety core to harnesses that do not read
+# CLAUDE.md) has not drifted from CLAUDE.md, the sole source of truth. It runs
+# when EITHER root file is staged -- INCLUDING a staged deletion (deliberately
+# no diff filter: `git rm AGENTS.md` is exactly what its CHECK 1 refuses).
+# The pathspecs are relative to the repo root, so protocol/CLAUDE.md or a
+# nested docs/**/CLAUDE.md does NOT trigger it (same root-file-only matcher
+# semantics as stage 4's bare CLAUDE.md / AGENTS.md entries).
+#
+# The gate reads the WORKING TREE, so a commit whose staged bytes differ from
+# the working-tree bytes (a partial `git add -p`, a later unstaged edit) would
+# get a verdict about a commit that will not happen. That case is refused
+# outright, never silently checked. The gate also cannot see `git rm --cached
+# AGENTS.md` (the working-tree copy it reads is still there), so after it
+# passes the index must still hold BOTH CLAUDE.md and AGENTS.md
+# (SEC-AGENTSMD-9.13.0-P3-002).
+#
+# Publish branches (DZP-v* / release) exit at stage 2, BEFORE this stage, so the
+# hook never runs this gate there; the pre-publish event of
+# .protocol-state/script_dependencies.yaml carries it instead (run with
+# --no-override). This stage deliberately does NOT pass --no-override: the
+# per-commit break-glass stays legal for an authorized multi-step edit.
+#
+# Fail-closed. The one exception mirrors the DESIGN-001 precedent above: an
+# install that does not carry the gate script at all and is NOT the dev repo
+# (detected via the git-tracked scripts/distro/publish-manifest.yaml marker)
+# skips LOUDLY, never silently; in the dev repo a missing gate blocks. No new
+# DZP_ALLOW_* override is added: the gate's own scoped break-glass
+# (the CHECK 2/3/6-only drift override in the CLAUDE.md registry) is read by
+# the gate itself, straight from the environment of THIS commit.
+# (Kept in parity with scripts/git-hooks/pre-commit.ps1.)
+AGENTSMD_STAGED=$(git diff --cached --name-only -- CLAUDE.md AGENTS.md 2>/dev/null || true)
+if [ -n "$AGENTSMD_STAGED" ]; then
+    AGENTSMD_GATE="$ROOT/scripts/check_agents_md_sync.py"
+    if [ ! -f "$AGENTSMD_GATE" ]; then
+        if [ -f "$ROOT/scripts/distro/publish-manifest.yaml" ]; then
+            echo "[agentsmd-gate] COMMIT BLOCKED: scripts/check_agents_md_sync.py not found in the DEV repo, but CLAUDE.md or AGENTS.md is staged." >&2
+            echo "  Fix: restore the gate script. No override exists for a missing gate." >&2
+            exit 1
+        else
+            echo "[agentsmd-gate] NOT CHECKED: scripts/check_agents_md_sync.py is not present in this install; AGENTS.md / CLAUDE.md sync was NOT verified this commit." >&2
+        fi
+    else
+        PYA=""
+        if command -v python3 >/dev/null 2>&1; then PYA=python3
+        elif command -v python >/dev/null 2>&1; then PYA=python
+        fi
+        if [ -z "$PYA" ]; then
+            echo "[agentsmd-gate] COMMIT BLOCKED: no Python runtime -- AGENTS.md sync gate cannot run." >&2
+            echo "  Fix: install Python 3. No override exists -- unstage CLAUDE.md / AGENTS.md to proceed." >&2
+            exit 1
+        fi
+        if ! git diff --quiet -- CLAUDE.md AGENTS.md; then
+            echo "[agentsmd-gate] COMMIT BLOCKED: the staged CLAUDE.md / AGENTS.md differs from the working tree." >&2
+            echo "  The sync gate reads the working tree, so its verdict would not describe this commit." >&2
+            echo "  Fix: stage the whole files (git add CLAUDE.md AGENTS.md) or discard the unstaged edits, then commit again." >&2
+            exit 1
+        fi
+        if ! "$PYA" "$AGENTSMD_GATE" --root "$ROOT"; then
+            echo "[agentsmd-gate] COMMIT BLOCKED: AGENTS.md is out of sync with CLAUDE.md (or fails a structural check)." >&2
+            echo "  Fix the file the gate names above. Authorized multi-step edit only: DZP_ALLOW_AGENTSMD_DRIFT=1 git commit ... (CHECK 2/3/6 only)." >&2
+            exit 1
+        fi
+        for AGENTSMD_ROOTFILE in CLAUDE.md AGENTS.md; do
+            if ! git cat-file -e ":$AGENTSMD_ROOTFILE" 2>/dev/null; then
+                echo "[agentsmd-gate] COMMIT BLOCKED: the index does not contain $AGENTSMD_ROOTFILE; the gate reads the working tree, so this commit would remove it from the repository unseen." >&2
+                echo "  Fix: restore it to the index (git add $AGENTSMD_ROOTFILE), or unstage the removal (git reset -q HEAD -- $AGENTSMD_ROOTFILE), then commit again. No override exists." >&2
+                exit 1
+            fi
+        done
     fi
 fi
 

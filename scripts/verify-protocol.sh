@@ -281,9 +281,10 @@ test_file_existence() {
 
     local required_files=(
         "protocol/CLAUDE.md"
-        "protocol/YUUJI.md"
-        "protocol/MEGUMI.md"
-        "protocol/GOJO.md"
+        "protocol/yuuji.agent.md"
+        "protocol/megumi.agent.md"
+        "protocol/nobara.agent.md"
+        "protocol/gojo.agent.md"
         "protocol/TIER-SELECTION-GUIDE.md"
         "protocol.config.yaml"
         ".protocol-state/project-state.json"
@@ -353,7 +354,7 @@ validate_yaml_syntax() {
             return 0
         fi
 
-        if echo "$validation_output" | grep -q "ModuleNotFoundError: No module named 'yaml'"; then
+        if grep -q "ModuleNotFoundError: No module named 'yaml'" <<< "$validation_output"; then
             write_warn "PyYAML not installed; skipping python-based YAML validation"
             if command -v yamllint &> /dev/null; then
                 write_info "Falling back to yamllint for syntax validation..."
@@ -379,7 +380,7 @@ validate_yaml_syntax() {
         # bytes -- emoji/em-dash -- in protocol.config.yaml) is NOT a YAML
         # syntax error. Distinguish it so the reported failure matches its
         # actual cause instead of always saying "Invalid YAML syntax".
-        if echo "$validation_output" | grep -q "UnicodeDecodeError"; then
+        if grep -q "UnicodeDecodeError" <<< "$validation_output"; then
             write_fail_with_context \
                 "Cannot decode protocol.config.yaml (encoding error)" \
                 "Configuration file could not be read as UTF-8 by Python" \
@@ -447,23 +448,77 @@ test_config_completeness() {
     # WARNING so a fresh install passes verification; all other placeholders remain
     # hard ERRORs because they affect project identity / repo references.
     local contact_placeholder="email@example.com"
-    local placeholders=(
+
+    # BUG-VERIFYPLACEHOLDER-9.13.0-001: parity with verify-protocol.ps1
+    # (BUGREPORT-009). The distribution ships UPPER_SNAKE placeholders
+    # (name: "YOUR_NAME", "YOUR_PROJECT_NAME"); a fixed Title-Case literal list
+    # can never match them, so the old check could not fire on the identity
+    # fields it exists to guard. Match the SHAPE instead: case-insensitive,
+    # separator-tolerant (underscore, hyphen, whitespace).
+    #
+    # Legacy literals are kept for hand-edited configs (matched case-insensitively,
+    # fixed-string, exactly like the PS1's escaped -match).
+    local legacy_placeholders=(
         "Your Name"
         "Your Project Name"
         "Your Organization"
         "your-org/your-repo"
         "YYYY-MM-DD"
     )
+    # Each entry is "label|ERE". The trailing boundary is spelled out
+    # ([^A-Za-z0-9_]|$) instead of \b so it behaves the same on GNU and BSD grep.
+    local placeholder_patterns=(
+        "YOUR_NAME-style placeholder|YOUR[_[:space:]-]+NAME([^A-Za-z0-9_]|$)"
+        "YOUR_PROJECT_NAME-style placeholder|YOUR[_[:space:]-]+PROJECT[_[:space:]-]+NAME([^A-Za-z0-9_]|$)"
+        "YOUR_ORGANIZATION-style placeholder|YOUR[_[:space:]-]+ORG(ANIZATION)?([^A-Za-z0-9_]|$)"
+        "YOUR_REPO-style placeholder|YOUR[_[:space:]-]+REPO([^A-Za-z0-9_]|$)"
+    )
+
+    # Scope detection to YAML *values*: strip comments, quote-aware (a '#' opens
+    # a comment only OUTSIDE quotes and at line start or after whitespace --
+    # SEC-VERIFYPS-001 in the PS1 twin). Unbalanced quotes strip nothing, which
+    # fails toward REPORTING a placeholder rather than hiding one.
+    local config_values_only
+    config_values_only=$(awk '
+        {
+            line = $0; n = length(line); in_s = 0; in_d = 0; out = line
+            for (i = 1; i <= n; i++) {
+                ch = substr(line, i, 1)
+                if (in_d && ch == "\\") { i++; continue }   # YAML: a backslash escapes the next char inside double quotes
+                if (ch == "\047" && !in_d) { in_s = !in_s; continue }
+                if (ch == "\"" && !in_s) { in_d = !in_d; continue }
+                if (ch == "#" && !in_s && !in_d) {
+                    prev = (i > 1) ? substr(line, i - 1, 1) : " "
+                    if (i == 1 || prev == " " || prev == "\t") { out = substr(line, 1, i - 1); break }
+                }
+            }
+            print out
+        }' <<< "$config_content")
+
+    # Fixed-string, case-insensitive matching is done by lower-casing BOTH sides
+    # and using plain `grep -F`: GNU grep 3.0 as shipped in Git for Windows
+    # aborts (SIGABRT, rc 134) on the `-i -F` flag combination.
+    local config_values_lower placeholder_lower
+    config_values_lower=$(tr '[:upper:]' '[:lower:]' <<< "$config_values_only")
 
     local placeholders_found=()
-    for placeholder in "${placeholders[@]}"; do
-        if echo "$config_content" | grep -q "$placeholder"; then
+    for placeholder in "${legacy_placeholders[@]}"; do
+        placeholder_lower=$(tr '[:upper:]' '[:lower:]' <<< "$placeholder")
+        if grep -qF -- "$placeholder_lower" <<< "$config_values_lower"; then
             placeholders_found+=("$placeholder")
+        fi
+    done
+    local entry label regex
+    for entry in "${placeholder_patterns[@]}"; do
+        label="${entry%%|*}"
+        regex="${entry#*|}"
+        if grep -qiE -- "$regex" <<< "$config_values_only"; then
+            placeholders_found+=("$label")
         fi
     done
 
     # Check the contact placeholder separately as a warning (SEC-9720-004).
-    if echo "$config_content" | grep -q "$contact_placeholder"; then
+    if grep -qF -- "$contact_placeholder" <<< "$config_values_lower"; then
         write_warn "contact field still contains placeholder '$contact_placeholder' — update protocol.config.yaml with your real contact address."
     fi
 
@@ -506,7 +561,7 @@ test_config_completeness() {
     )
 
     for section in "${required_sections[@]}"; do
-        if echo "$config_content" | grep -q "$section"; then
+        if grep -q "$section" <<< "$config_content"; then
             write_pass "Config section present: $section"
         else
             write_fail_with_context \
@@ -525,49 +580,49 @@ test_isolation_vocabulary() {
 
     local isolation_errors=0
 
-    # Yuuji should not mention Gojo directly in protocol definition
-    if [ -f "protocol/YUUJI.md" ]; then
-        local forbidden_terms=("GOJO" "Satoru Gojo" "Mission Control" "Trigger 19" "trigger-19")
-        local yuuji_found=false
+    # ISS-ISOLATIONVOCABWARN-9.13.0-001: the term list used to include "GOJO",
+    # "Mission Control" and "trigger-19". The shipped agent files now name Gojo
+    # and Mission Control as the handoff / escalation target (the handoffs
+    # frontmatter, the "route through Gojo" instructions) and name the reserved
+    # trigger-19.md path as a file they must not touch, so every pristine
+    # install produced six warnings for text that is correct by design. The
+    # list is reduced to what an agent file must still never contain: the
+    # supervisor's real identity and the private intelligence-report name.
+    # Matching is case-insensitive and whitespace/separator tolerant, so
+    # "SATORU  GOJO" and "trigger_19" are caught; the reserved FILE NAME
+    # "trigger-19.md" is not (the agent files name it as off-limits). Same list
+    # and behaviour as verify-protocol.ps1. Entries are "label|ERE".
+    local forbidden_terms=(
+        "Satoru Gojo|satoru[[:space:]]+gojo"
+        "Trigger 19|trigger[[:space:]_-]*19(\$|[^.]|\.(\$|[^m]))"
+    )
+    local agent agent_file label term found term_label term_re
+    for agent in yuuji megumi; do
+        agent_file="protocol/${agent}.agent.md"
+        label="$(tr '[:lower:]' '[:upper:]' <<< "${agent:0:1}")${agent:1}"
+        if [ -f "$agent_file" ]; then
+            found=false
+            for term in "${forbidden_terms[@]}"; do
+                term_label="${term%%|*}"
+                term_re="${term#*|}"
+                if grep -qiE -- "$term_re" "$agent_file"; then
+                    write_warn "$label protocol mentions forbidden term: $term_label"
+                    isolation_errors=$((isolation_errors + 1))
+                    found=true
+                fi
+            done
 
-        for term in "${forbidden_terms[@]}"; do
-            if grep -q "$term" "protocol/YUUJI.md"; then
-                write_warn "Yuuji protocol mentions forbidden term: $term"
-                ((isolation_errors++))
-                yuuji_found=true
+            if [ "$found" = false ]; then
+                write_pass "$label isolation vocabulary check passed"
             fi
-        done
-
-        if [ "$yuuji_found" = false ]; then
-            write_pass "Yuuji isolation vocabulary check passed"
+        else
+            write_warn "$agent_file not found"
         fi
-    else
-        write_warn "protocol/YUUJI.md not found"
-    fi
-
-    # Megumi should not mention Gojo directly in protocol definition
-    if [ -f "protocol/MEGUMI.md" ]; then
-        local forbidden_terms=("GOJO" "Satoru Gojo" "Mission Control" "Trigger 19" "trigger-19")
-        local megumi_found=false
-
-        for term in "${forbidden_terms[@]}"; do
-            if grep -q "$term" "protocol/MEGUMI.md"; then
-                write_warn "Megumi protocol mentions forbidden term: $term"
-                ((isolation_errors++))
-                megumi_found=true
-            fi
-        done
-
-        if [ "$megumi_found" = false ]; then
-            write_pass "Megumi isolation vocabulary check passed"
-        fi
-    else
-        write_warn "protocol/MEGUMI.md not found"
-    fi
+    done
 
     if [ $isolation_errors -gt 0 ]; then
         write_warn "Found $isolation_errors isolation vocabulary violations"
-        write_info "The 'weight' mechanism requires Yuuji and Megumi to remain unaware of Gojo's existence"
+        write_info "The 'weight' mechanism requires Yuuji and Megumi to not name the supervisor's real identity or its private intelligence report"
     fi
 }
 
@@ -631,13 +686,13 @@ test_backup_configuration() {
     local config_content
     config_content=$(cat "protocol.config.yaml")
 
-    if echo "$config_content" | grep -qi "required_for:.*yuuji"; then
+    if grep -qi "required_for:.*yuuji" <<< "$config_content"; then
         write_pass "Backup requirement configured for Yuuji"
     else
         write_warn "Backup requirement for Yuuji not found in config"
     fi
 
-    if echo "$config_content" | grep -q "retention_days:[[:space:]]*[0-9]\+"; then
+    if grep -q "retention_days:[[:space:]]*[0-9]\+" <<< "$config_content"; then
         write_pass "Backup retention policy configured"
     else
         write_warn "Backup retention policy not found in config"

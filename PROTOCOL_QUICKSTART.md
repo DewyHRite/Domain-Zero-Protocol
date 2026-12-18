@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 # Domain Zero Protocol - Quick Start Guide
 
 ## Get Up and Running with Domain Zero in 2 Minutes
@@ -62,7 +62,7 @@ cp "Domain Zero Protocol/CLAUDE.md" your-project/
 ```
 Add to memory: Domain Zero Protocol
 
-I use Domain Zero Protocol v9.12.1 for AI development. Nine resident agents
+I use Domain Zero Protocol v9.13.0 for AI development. Nine resident agents
 plus one external, non-resident auditor:
 
 Core Four:
@@ -99,7 +99,7 @@ Canonical source: https://github.com/DewyHRite/Domain-Zero-Protocol
 **ChatGPT (Custom Instructions)**:
 Add to Settings → Personalization → Custom Instructions:
 ```
-I use Domain Zero Protocol v9.12.1 (nine resident agents + one external,
+I use Domain Zero Protocol v9.13.0 (nine resident agents + one external,
 non-resident auditor).
 Main protocol: CLAUDE.md (repository root).
 Agent files: protocol/yuuji.agent.md, protocol/megumi.agent.md, protocol/nobara.agent.md, protocol/gojo.agent.md, protocol/todo.agent.md, protocol/maki.agent.md, protocol/panda.agent.md, protocol/inumaki.agent.md, protocol/sukuna.agent.md, protocol/toji.agent.md.
@@ -543,23 +543,63 @@ A controlled collaboration space where agents operate under absolute protocol au
 
 ---
 
-## Issue-ID Governance (Optional, Ships Disabled)
+## Issue-ID Governance (Enabled by Default — Opt Out If You Have Your Own System)
 
-Domain Zero ships an optional append-only issue-ID registry + fail-closed commit gate
-(`FEAT-IDGOV-001`) that mints and validates tracker IDs (e.g. `SEC-001`, `BUG-042`) cited in your
-protected records. **It ships disabled** — a fresh install has no backfilled registry history, so a
-live gate would fail-close your very first protected-record commit.
+Domain Zero ships an append-only issue-ID registry + fail-closed commit gate (`FEAT-IDGOV-001`)
+that mints and validates tracker IDs (e.g. `SEC-001`, `BUG-042`) cited in your protected records.
+**As of v9.13.0 (`ISS-IDGOVDEFAULT-9.13.0-001`) it is enabled by default** — for both fresh
+installs and upgrades of an existing install. A one-time **bootstrap** closes the old first-commit
+failure mode (a live gate with no backfilled registry): it non-destructively backfills legacy
+id-shaped citations already in your protected records, and only flips the gate live **after** that
+backfill succeeds. The bootstrap runs automatically — re-running `scripts/install-git-hooks.sh` /
+`.ps1` (the documented setup/upgrade step) and every ordinary session start both trigger it,
+fail-soft, loudly reported, never blocking.
 
-**To enable it**:
-1. `python scripts/backfill_issue_registry.py --dry-run --corpus <path>` (repeat `--corpus` for
-   each file/directory to scan) to preview, then re-run the same command WITHOUT `--dry-run` and
-   with `DZP_ALLOW_ISSUE_ID_OVERRIDE=1` set to actually backfill from existing history
-   (non-destructive — see the script's `--help`).
-2. `scripts/secid.sh` / `scripts/secid.ps1` — mint your first record. **Do not invoke
+**If you already run your own issue-tracking system**, set this in your **local**
+`protocol.config.yaml`:
+
+```yaml
+issue_governance:
+  opt_out: true
+```
+
+`opt_out: true` is the **only** supported way to keep this gate off, and it is respected forever —
+the bootstrap checks it before ever touching your config, and the commit-time gate itself
+(`scripts/check_issue_ids.py`) checks it independently too. A malformed/non-boolean value never
+counts as opting out (fail-safe: only the literal `true` disables anything).
+
+**Upgrading from a pre-v9.13.0 install?** Read this before you upgrade: your existing
+`protocol.config.yaml` almost certainly has `issue_governance.enabled: false` with **no** `opt_out`
+key — that is the old shipped default's exact byte-shape, and the bootstrap cannot tell it apart
+from "I meant to leave this off." **It will be auto-enabled** on your first post-upgrade bootstrap
+run (after backfilling your existing citations, so nothing fails closed). If you want it to
+**stay** off, add `opt_out: true` to your config **before** upgrading — or, if you're reading this
+after the fact, simply set `opt_out: true` once more and it will stay off from then on (a
+one-time, fully disclosed, non-destructive correction, never data loss).
+
+**Manual control** (if you prefer not to rely on the automatic bootstrap):
+1. `python scripts/idgov/bootstrap.py --repo-root .` — runs the full sequence (materialize
+   registry → backfill → enable) by hand, any time, safely re-runnable.
+2. `python scripts/backfill_issue_registry.py --dry-run --corpus <path>` (repeat `--corpus` for
+   each file/directory to scan) to preview a backfill in isolation, then re-run WITHOUT `--dry-run`
+   and with `DZP_ALLOW_ISSUE_ID_OVERRIDE=1` set to actually write it (non-destructive — see the
+   script's `--help`).
+3. `scripts/secid.sh` / `scripts/secid.ps1` — mint records going forward. **Do not invoke
    `python scripts/issue_id.py` directly**: it requires a signature (`IDGOV_SIG`/`IDGOV_NONCE`)
    that only the signed wrapper can produce and refuses `new`/`state` otherwise.
-3. Set `issue_governance.enabled: true` in your **local** `protocol.config.yaml`.
-4. Re-run `scripts/install-git-hooks.sh` / `scripts\install-git-hooks.ps1` to wire the gate into pre-commit.
+   **`secid.sh`/`secid.ps1` is Megumi's wrapper only** (families `SEC`/`CODE`/`MF`/`SF`/`TEST`).
+   Gojo, Yuuji, and Sukuna each have their own wrapper for their own families —
+   `scripts/residentid-{gojo,yuuji,sukuna}.sh` / `.ps1` — see
+   `protocol/skills/resident-mint.md` for the full writer-authority table
+   (`ISS-IDGOVCONSUMERDOC-9.13.0-001`).
+
+**Not seeing it enable itself?** The automatic `session-start` bootstrap step is deliberately
+fail-soft — it never blocks or fails your session — so a genuine problem (an unreadable/undecodable
+corpus file, a backup that could not be verified, a config it could not parse) does not interrupt
+your session, but it also means you have to go looking to see WHY it hasn't enabled. Run
+`python scripts/idgov/bootstrap.py --repo-root .` directly and read its stderr message — it names
+the exact file or reason. A genuine problem also exits with a nonzero code (`echo $?` / `$LASTEXITCODE`
+on PowerShell), so you can tell "still working on it" apart from "actually stuck."
 
 **Overrides** (loud, never silent): `DZP_ALLOW_ISSUE_ID_OVERRIDE=1` for authorized exceptions
 (backfill/migration/restore); `DZP_ALLOW_MISSING_ISSUE_ID_GATE=1` if the gate script itself is
@@ -601,6 +641,6 @@ You'll know Domain Zero is working when:
 
 ---
 
-**Domain Zero Protocol v9.12.1** - Perfect Code Through Infinite Collaboration
+**Domain Zero Protocol v9.13.0** - Perfect Code Through Infinite Collaboration
 
 *The weight is real. The protocol is absolute. Domain Zero is active.*

@@ -147,6 +147,58 @@ _LATE_NIGHT_THRESHOLD_PATTERN = re.compile(r"^([01]?[0-9]|2[0-3]):([0-5][0-9])$"
 TIMING_POLICY_DEFAULTS: Mapping[str, object] = MappingProxyType(_DEFAULTS)
 
 
+# ---------------------------------------------------------------------------
+# CODE-SESSIONSTATE-9.13.0-001 remediation (Yuuji, AMD10-42): a SECOND
+# `session_metrics` default shape -- `project_state_manager.py`'s
+# `_default_session_tracking()` -- drifted from `session_monitor.py`'s
+# `_default_state()` by missing `alerts_acknowledged`, the exact
+# "two-independently-hardcoded-copies" pattern IMPL-004 already fixed once
+# for `thresholds` above (`TIMING_POLICY_DEFAULTS`). Megumi's review named
+# the RECURRENCE explicitly: a warning comment sitting directly above the
+# `thresholds` block (the first fix) did not stop THIS second, sibling block
+# from drifting anyway, so "derive both shapes from ONE source" is the actual
+# remediation, not another comment.
+#
+# Unlike `_DEFAULTS`/`TIMING_POLICY_DEFAULTS`, these 8 fields are LITERAL
+# zero/empty defaults -- never config-driven (no YAML key resolves any of
+# them) -- so a `MappingProxyType` VIEW is not the right shape here:
+# `break_timestamps` is a `list`, and a frozen view over a dict does not make
+# the VALUES inside it immutable. `default_session_metrics()` is instead a
+# plain FACTORY returning a FRESH dict (and a fresh empty list) on every
+# call, so two independent callers (`session_monitor.py`,
+# `project_state_manager.py`) can never share -- and therefore never mutate
+# through -- the same object.
+_SESSION_METRICS_DEFAULT_SCALARS: Mapping[str, object] = MappingProxyType({
+    "total_duration_minutes": 0,
+    "continuous_work_minutes": 0,
+    "total_breaks": 0,
+    "alerts_issued": 0,
+    # ISS-ALERTAUDIT-9.13.0-001 (P1, AMD10-13): distinct from `alerts_issued`
+    # (incremented the moment an alert is SURFACED, regardless of whether it
+    # is ever answered). This is the field CODE-SESSIONSTATE-9.13.0-001
+    # found missing from the second, independently-hardcoded copy.
+    "alerts_acknowledged": 0,
+    "alerts_ignored": 0,
+    "continues_chosen": 0,
+    "breaks_chosen": 0,
+})
+
+
+def default_session_metrics() -> Dict[str, object]:
+    """Return a FRESH `session_metrics` default dict -- the single source
+    both `session_monitor.py::_default_state()` and
+    `project_state_manager.py::_default_session_tracking()` now read from
+    (CODE-SESSIONSTATE-9.13.0-001). Key order matches the pre-existing
+    literals field-for-field; dict equality does not depend on order.
+    `break_timestamps` is rebuilt as a NEW empty list on every call so no
+    two callers ever share (and could therefore mutate through) the same
+    list object.
+    """
+    metrics = dict(_SESSION_METRICS_DEFAULT_SCALARS)
+    metrics["break_timestamps"] = []
+    return metrics
+
+
 class ConfigSource:
     """Provenance values for a single resolved field (ADR D6.3 -- "the
     source each was resolved from" recorded alongside the value, the same

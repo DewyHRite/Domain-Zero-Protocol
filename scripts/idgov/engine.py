@@ -4,7 +4,7 @@ Writer identity is DERIVED from the per-wrapper signature (never caller-supplied
 mint/transition do read->decide->append atomically under one reentrant registry.Lock."""
 import datetime
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from idgov import grammar, registry, identity
 
 STATES = frozenset({"open", "reserved", "remediation-required", "re-review", "approved",
@@ -22,6 +22,21 @@ ALLOWED = {
 
 def is_legal_transition(frm, to) -> bool:
     return to in ALLOWED.get(frm, set())
+
+# ISS-IDGOV-9.13.0-002: TERMINAL_STATES is the single source of truth for
+# "frozen, no further amendment/transition" -- a state with NO legal outgoing
+# transition at all (a true sink in the ALLOWED graph). Derived FROM ALLOWED
+# itself (never a re-typed hardcoded set), exactly mirroring
+# scripts/registry_report.py's derive_non_terminal_states() rationale, so the
+# two can never drift apart even though registry_report.py is a read-only
+# reporter that cannot import a write-path concept from here. Today this is
+# ONLY {"superseded"} -- every other state, including a "resolved-but-
+# reopenable" one like approved/accepted-p3/deferred, can still legally
+# -> re-review or -> superseded, so amend() (below) is legal there too.
+TERMINAL_STATES = frozenset(state for state, targets in ALLOWED.items() if not targets)
+
+def is_terminal_state(state) -> bool:
+    return state in TERMINAL_STATES
 
 AUTHORITY = {
     "SEC": {"megumi"}, "CODE": {"megumi"},
@@ -74,7 +89,64 @@ _CORPUS_COLLISION_RELATIVE_FILES = (
     ".protocol-state/security-review.md",
     "CHANGELOG.md",
 )
-_CORPUS_COLLISION_GLOB_DIRS = ("audits",)
+
+# ISS-IDGOV-9.13.0-001 (closed by FEAT-RECORDROTATION-9.13.0-001 A9.9, REQ-25
+# mediated via the normal idgov/secid transition -- never implicit): once a
+# protected record rotates, a bare-text id mention that used to live in
+# dev-notes.md/security-review.md moves into its archive and becomes
+# invisible to this advisory unless the archive dirs are globbed too. The
+# three archive-dir PATHS are sourced from `.protocol-state/rotation.py`'s
+# `ARCHIVE_DIRS` -- the single source of truth for archive locations (REQ-1
+# spirit; mirrors check_protected_append_only._existing_stub_identifiers_
+# including_archives(), which globs the same three dirs the same way).
+# `_rotation_archive_dirs()` is fail-soft: if the rotation module cannot be
+# imported (e.g. this engine imported against an unusual/partial working
+# layout, as several of this file's own tests do with a bare tmp_path repo),
+# it falls back to the same three literal paths rather than losing archive
+# coverage -- still never raises, still never blocks a mint. Still
+# non-recursive, still bounded: NOT a repo-wide scan.
+_ARCHIVE_DIR_FALLBACK = (
+    ".protocol-state/archive/dev-notes",
+    ".protocol-state/archive/security-review",
+    ".dzp-domain/archive",
+)
+
+
+def _rotation_archive_dirs() -> tuple:
+    try:
+        state_dir = Path(__file__).resolve().parent.parent.parent / ".protocol-state"
+        if str(state_dir) not in sys.path:
+            sys.path.insert(0, str(state_dir))
+        import rotation  # noqa: WPS433 -- REQ-1 single source of truth for archive dirs
+
+        values = tuple(rotation.ARCHIVE_DIRS.values())
+        return values if set(_ARCHIVE_DIR_FALLBACK) <= set(values) else _ARCHIVE_DIR_FALLBACK
+    except Exception:
+        return _ARCHIVE_DIR_FALLBACK
+
+
+_CORPUS_COLLISION_GLOB_DIRS = ("audits",) + _rotation_archive_dirs()
+
+
+def _symlink_component(root: "Path", rel: str):
+    """Station-3 F-1 spirit (REQ-4), applied here as a self-contained,
+    dependency-free component-wise walk (deliberately NOT importing
+    rotation.assert_no_symlinks(), which RAISES -- this call site must always
+    degrade to 'skip this one dir, warn loudly, keep scanning the rest',
+    never propagate an exception past the advisory). Returns the first path
+    component (root down to `rel`) that is itself a symlink, or None if the
+    walk found none / could not be verified (fail-soft: an unreadable
+    component is treated as 'not provably a symlink' and left to the
+    caller's own glob(), whose OSError handling already fails soft)."""
+    cur = root
+    for part in PurePosixPath(str(rel).replace("\\", "/")).parts:
+        cur = cur / part
+        try:
+            if cur.is_symlink():
+                return cur
+        except OSError:
+            return None
+    return None
 
 
 def _corpus_collision_hits(new_id: str, repo_root) -> list:
@@ -91,6 +163,17 @@ def _corpus_collision_hits(new_id: str, repo_root) -> list:
 
     paths = [root / rel for rel in _CORPUS_COLLISION_RELATIVE_FILES]
     for d in _CORPUS_COLLISION_GLOB_DIRS:
+        offending = _symlink_component(root, d)
+        if offending is not None:
+            # Refused, not followed -- loud, never silent (Station-3 F-1 spirit).
+            print(
+                f"[idgov] WARNING (FEAT-RECORDROTATION-9.13.0-001 A9.9): "
+                f"{d!r} contains a symlink component ({offending}); refusing "
+                "to follow it for the collision-advisory scan -- skipped, "
+                "not blocked (advisory only).",
+                file=sys.stderr,
+            )
+            continue
         try:
             paths.extend(sorted((root / d).glob("*.md")))
         except OSError:
@@ -280,6 +363,109 @@ def transition(reg_path, id_, new_state, *, signature, nonce, note=None) -> None
         f"concurrent writer conflicts for {id_} (last conflict: {last_exc})"
     ) from last_exc
 
+def amend(reg_path, id_, *, signature, nonce, location=None, note=None, title=None) -> None:
+    """ISS-IDGOV-9.13.0-002: record a legal SAME-STATE amendment against an
+    already-minted id -- a new/corrected `location`, `note`, or `title`
+    detail, WITHOUT illegally re-asserting the id's current state as a
+    `transition` (is_legal_transition(frm, frm) is always False by
+    construction -- there is no legal open->open, deferred->deferred, etc.
+    transition, and there should not be one: a real transition claims a
+    state CHANGE). This is a structurally distinct event type from
+    `transition`: it never calls is_legal_transition() at all, it explicitly
+    writes state == prev_state == the id's CURRENT (unchanged) state, and it
+    is rejected outright on a TERMINAL state (TERMINAL_STATES, above --
+    today only "superseded") rather than being checked against the
+    transition-legality graph.
+
+    At least one of location/note/title must be given (an amend that changes
+    nothing is not a legitimate use of this event type). Only the fields
+    actually supplied are written into the event -- an omitted field must
+    NEVER appear with a None value in the appended row, because
+    registry.project_latest()'s merge is `dict.update(ev)`: a present key
+    with value None would silently CLOBBER a previously-set value on
+    projection, which is exactly the "amend accidentally erases unrelated
+    detail" bug this must not introduce.
+    """
+    if location is None and note is None and title is None:
+        raise ValueError("amend requires at least one of location/note/title to be given")
+    # SEC-IDGOV-9.13.0-001 (P3): an explicit empty (or whitespace-only)
+    # string is REJECTED, not silently accepted. registry.project_latest()'s
+    # merge is an unconditional dict.update(ev) -- a present key with value
+    # "" wins the merge exactly like any other present key, silently
+    # CLOBBERING whatever non-empty value that field previously held. That
+    # is the same class of accidental data loss the None-guard immediately
+    # above this comment already exists to prevent for OMITTED fields; an
+    # explicit "" must not be a back door around it. Decision: reject rather
+    # than "preserve as explicit" -- there is no legitimate reviewed use
+    # case for an empty location/note/title (the field's entire purpose is
+    # to carry a human-readable correction), and a caller who genuinely
+    # wants no value there should simply OMIT the field (None) to leave the
+    # prior value untouched, which is already the documented, tested
+    # behaviour. Adding a distinct "explicit clear" affordance is out of
+    # scope for this finding (it was never asked for, and inventing a new
+    # sentinel/parameter to distinguish "clear on purpose" from "empty by
+    # mistake" would be speculative complexity this fix does not need).
+    for _field_name, _value in (("location", location), ("note", note), ("title", title)):
+        if _value is not None and isinstance(_value, str) and _value.strip() == "":
+            raise ValueError(
+                f"amend {_field_name!r} must not be an explicit empty (or "
+                f"whitespace-only) string -- it would silently overwrite any "
+                f"existing non-empty {_field_name} in the project_latest() merge "
+                f"view; omit {_field_name} entirely (leave it as the Python "
+                f"default None) to leave the existing value unchanged, or supply "
+                f"a real value"
+            )
+    who = identity.derive_writer(signature, nonce)
+    if who is None:
+        raise PermissionError("unattested writer")
+    attested_writer, writer_token_id = who
+    # D2-style retry parity with transition(): authority AND terminal-state
+    # legality both depend on the id's CURRENT ledger state, so both must be
+    # re-run against a fresh read on every attempt, never reused stale.
+    last_exc: "registry.ConflictError | None" = None
+    for _attempt in range(1, _MAX_APPEND_ATTEMPTS + 1):
+        with registry.Lock(reg_path):
+            events = registry.read_events(reg_path)
+            latest = registry.project_latest(events).get(id_)
+            if latest is None:
+                raise ValueError(f"unknown id {id_}")
+            family = latest.get("family")
+            if family is None:
+                raise ValueError(f"{id_}: cannot determine family (record missing 'family')")
+            if not is_authorized(attested_writer, family):
+                raise PermissionError(f"{attested_writer} not authorized for family {family}")
+            cur_state = latest.get("state")
+            if is_terminal_state(cur_state):
+                raise ValueError(
+                    f"{id_} is in terminal state {cur_state!r}; amend not permitted "
+                    f"(only {sorted(TERMINAL_STATES)} are terminal/frozen)"
+                )
+            ev = {"schema": registry.SCHEMA_VERSION, "event": "amend", "id": id_,
+                  "rev": int(latest.get("rev", 0)) + 1, "attested_writer": attested_writer,
+                  "writer_token_id": writer_token_id, "state": cur_state, "prev_state": cur_state,
+                  "assigned_at": _now()}
+            if location is not None:
+                ev["location"] = location
+            if note is not None:
+                ev["note"] = note
+            if title is not None:
+                ev["title"] = title
+            try:
+                registry.append(reg_path, ev)
+                return
+            except registry.ConflictError as exc:
+                last_exc = exc
+                # Same shape as transition()'s freshness check (rev-only,
+                # registry.py's _validate_fresh_before_write() treats "amend"
+                # identically to "transition" for this purpose) -- always
+                # retryable: loop back and re-derive rev/cur_state/authority
+                # against the fresh `latest` on the next attempt.
+                continue
+    raise RuntimeError(
+        f"amend failed after {_MAX_APPEND_ATTEMPTS} attempts due to repeated "
+        f"concurrent writer conflicts for {id_} (last conflict: {last_exc})"
+    ) from last_exc
+
 def validate(reg_path) -> list:
     events = registry.read_events(reg_path)
     violations = []
@@ -451,6 +637,62 @@ def validate(reg_path) -> list:
                     violations.append(f"line {i}: illegal transition {frm} -> {to} for {eid}")
                 else:
                     running_state[eid] = to
+                writer = ev.get("attested_writer")
+                fam = family_of.get(eid)
+                if not is_authorized(writer, fam):
+                    violations.append(f"line {i}: {writer!r} not authorized for family {fam!r} ({eid})")
+        elif etype == "amend":
+            # ISS-IDGOV-9.13.0-002: a SAME-STATE amendment (new/corrected
+            # location/note/title). Deliberately NEVER checked against
+            # is_legal_transition() -- that graph has no self-loops by
+            # design (a real transition always claims a state CHANGE); an
+            # amend explicitly claims NO state change and is validated on
+            # its own, narrower terms instead: (1) an assign row must exist
+            # first, (2) the event's own `state` must equal the id's TRUE
+            # current running state (a forged "amend" that actually smuggles
+            # a state change is rejected here, same spirit as the forged
+            # prev_state check the `transition` branch above relies on),
+            # (3) the current state must not be TERMINAL (frozen -- today
+            # only "superseded"), (4) writer authority, bound to the
+            # id-DERIVED family exactly like assign/transition above.
+            if eid not in running_state:
+                violations.append(f"line {i}: amend before assign for {eid}")
+            else:
+                cur = running_state[eid]
+                claimed = ev.get("state")
+                if claimed != cur:
+                    violations.append(
+                        f"line {i}: amend must not change state ({cur!r} -> {claimed!r}) for {eid}"
+                    )
+                elif is_terminal_state(cur):
+                    violations.append(
+                        f"line {i}: amend on terminal state {cur!r} not permitted for {eid}"
+                    )
+                # CODE-001 (Toji audit 2026-08-24, audits/2026-08-24-toji-v9-13-0-
+                # recent-work-through-8ce1332a.md): engine.amend()'s writer
+                # promises state == prev_state == cur_state (lines 348-351
+                # above), but this branch previously checked only `state`
+                # against the reconstructed running state -- `prev_state` was
+                # never read at all, so a forged/manually-appended amend row
+                # could carry false prior-state provenance and still pass. Make
+                # the read side symmetric with the writer: `prev_state` must
+                # independently equal the reconstructed running state `cur`.
+                # Deliberately a SEPARATE `if`, not `elif`-chained onto the
+                # `claimed != cur` check above, so a row that gets `state`
+                # right is still caught if `prev_state` is forged or absent
+                # (per Toji's recommendation: "independently of whether state
+                # matches"). Not a state-smuggling path -- `state` is already
+                # checked independently above -- this is an integrity-of-
+                # evidence check on the append-only ledger's own provenance
+                # field.
+                claimed_prev = ev.get("prev_state")
+                if claimed_prev != cur:
+                    violations.append(
+                        f"line {i}: amend prev_state {claimed_prev!r} does not match "
+                        f"reconstructed state {cur!r} for {eid}"
+                    )
+                # running_state[eid] is intentionally left unchanged -- an
+                # amend never advances the FSM position, valid or not.
                 writer = ev.get("attested_writer")
                 fam = family_of.get(eid)
                 if not is_authorized(writer, fam):

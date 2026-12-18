@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 # 🌀 SATORU GOJO - DZP Prompt Master
 ## Domain Expansion: Domain Zero Protocol Orchestration
 
@@ -567,7 +567,32 @@ cp .protocol-state/dev-notes.md ".protocol-state/backups/dev-notes-$(date +%Y%m%
 # SEC-001 secret scan (scripts/scan_protected_records.py) runs automatically
 # as part of the installed pre-commit hook on every `git commit` -- verify
 # the hook is actually installed before relying on it.
-echo "About to stage and commit .protocol-state/ and src/ for a WIP checkpoint."
+#
+# ‼️ SCOPE ISOLATION (BUG-GOJOPROMPT-9.13.0-001; Toji 2026-08-08 AI-001/AI-002
+# fix, 2026-08-12): this step commits
+# via `git commit --only -m "..." -- <pathspec>`, never a plain `git add` +
+# `git commit`. Per git-commit(1), a pathspec given without -i/--include
+# defaults to --only semantics: the commit takes ONLY the current
+# working-tree content of the named paths and disregards anything staged
+# for paths outside them -- it does not read or mutate the rest of the
+# index, on success or on failure. This makes the checkpoint transaction
+# independent of whatever the user already had staged elsewhere, closing
+# the prior over-broad-commit defect without any save/restore-by-filename
+# machinery (which could not reconstruct staged blob content and is why
+# that approach is gone, not merely NUL-delimited). It also means the
+# checkpoint always captures CURRENT WORKING-TREE content for these two
+# trees -- superseding any older partial staging inside them -- which is
+# the checkpoint's actual purpose, and is disclosed in the prompt below.
+if [ -z "$(git status --porcelain -- .protocol-state/ src/)" ]; then
+  echo "❌ Nothing changed under .protocol-state/ or src/ - nothing to checkpoint"
+  exit 1
+fi
+echo "About to checkpoint the CURRENT WORKING-TREE STATE of .protocol-state/ and src/ ONLY."
+echo "Anything staged OUTSIDE these two trees is left exactly as-is (not committed, not touched)."
+echo ""
+echo "Exact commit set:"
+git status --porcelain -- .protocol-state/ src/
+echo ""
 printf 'Confirm? [y/N] '
 read -r CHECKPOINT_CONFIRM
 case "$CHECKPOINT_CONFIRM" in
@@ -586,30 +611,50 @@ if [ ! -f ".git/hooks/pre-commit" ]; then
   exit 1
 fi
 
-# Capture the pre-existing index state so a commit failure below unstages
-# ONLY what THIS checkpoint staged -- never files the user had already
-# staged before this protocol ran (a bare `git reset HEAD <paths>` would
-# otherwise unstage everything under those paths indiscriminately).
-CHECKPOINT_PRESTAGED="$(mktemp)"
-# NUL-delimited (-z / xargs -0) so filenames containing spaces or shell
-# metacharacters restore exactly (SEC-GOJOPROMPT-9.12.0-001, Megumi
-# CR116-round-1 delta review).
-git diff --cached -z --name-only -- .protocol-state/ src/ > "$CHECKPOINT_PRESTAGED"
-
-git add .protocol-state/ src/  # Be explicit about staged files
-COMMIT_MSG=$(printf 'WIP: %s - checkpoint for break\n\nCurrent status: %s\nNext: %s\n\n🔖 Session checkpoint created\n🤖 Generated with Claude Code\n' "$CHECKPOINT_FEATURE" "$CHECKPOINT_STAGE" "$CHECKPOINT_PENDING")
-if ! git commit -m "$COMMIT_MSG"; then
-  echo "❌ Git commit failed - checkpoint may be incomplete"
-  # Restore the original index: unstage everything under these paths, then
-  # re-stage only what was staged BEFORE this checkpoint began.
-  git reset HEAD -- .protocol-state/ src/
-  if [ -s "$CHECKPOINT_PRESTAGED" ]; then
-    xargs -0 -a "$CHECKPOINT_PRESTAGED" git add --
-  fi
-  rm -f "$CHECKPOINT_PRESTAGED"
+# Mark untracked new files under the two checkpoint trees as intent-to-add so
+# the --only commit below can see and include them (--only otherwise picks
+# up only already-tracked paths). No-op for anything already tracked
+# (staged or not); never touches paths outside .protocol-state/ or src/.
+#
+# ‼️ FAILURE-PATH SCOPE (BUG-GOJOPROMPT-9.13.0-002; Toji 2026-08-13 AI-001
+# fix): BEFORE marking, record the exact set of currently-untracked paths
+# `add -N` is about to touch (NUL-delimited, to a temp file -- shell
+# variables cannot hold NUL bytes). The failure branch below un-adds ONLY
+# this recorded set. Per git-reset(1), a blanket pathspec reset sets index
+# content to HEAD for EVERY matching path -- including hunks or deletions
+# the user had deliberately staged inside these trees before the
+# checkpoint ran -- which is silent staged-state destruction, not cleanup.
+ITA_LIST_FILE=$(mktemp) || {
+  echo "❌ Failed to create temp file for intent-to-add bookkeeping - aborting checkpoint commit"
+  exit 1
+}
+git ls-files --others --exclude-standard -z -- .protocol-state/ src/ > "$ITA_LIST_FILE" || {
+  echo "❌ Failed to record the untracked-file set - aborting checkpoint commit"
+  rm -f "$ITA_LIST_FILE"
+  exit 1
+}
+if ! git add -N -- .protocol-state/ src/; then
+  echo "❌ Failed to mark new files intent-to-add - aborting checkpoint commit"
+  rm -f "$ITA_LIST_FILE"
   exit 1
 fi
-rm -f "$CHECKPOINT_PRESTAGED"
+
+COMMIT_MSG=$(printf 'WIP: %s - checkpoint for break\n\nCurrent status: %s\nNext: %s\n\n🔖 Session checkpoint created\n🤖 Generated with Claude Code\n' "$CHECKPOINT_FEATURE" "$CHECKPOINT_STAGE" "$CHECKPOINT_PENDING")
+if ! git commit --only -m "$COMMIT_MSG" -- .protocol-state/ src/; then
+  echo "❌ Git commit failed - checkpoint not created"
+  # Undo ONLY the intent-to-add marks recorded above, one recorded path at
+  # a time -- NEVER a blanket `git reset HEAD -- .protocol-state/ src/`
+  # (BUG-GOJOPROMPT-9.13.0-002): pre-existing staged hunks, staged
+  # deletions, and any other index state the user had inside these trees
+  # are left exactly as the user staged them. The working tree is never
+  # touched on either path.
+  if [ -s "$ITA_LIST_FILE" ]; then
+    xargs -0 -r git reset -q HEAD -- < "$ITA_LIST_FILE"
+  fi
+  rm -f "$ITA_LIST_FILE"
+  exit 1
+fi
+rm -f "$ITA_LIST_FILE"
 
 # 4. Record break and update session state
 if ! python .protocol-state/session_monitor.py break 15; then

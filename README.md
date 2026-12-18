@@ -1,9 +1,9 @@
 # Domain Zero Protocol
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 
-**Version**: 9.12.1 | **Last Updated**: 2026-08-08
+**Version**: 9.13.0 | **Last Updated**: 2026-12-18
 
-A nine-agent AI development system plus one external auditor inspired by Jujutsu Kaisen, designed for Claude, GitHub Copilot, and any AI assistant.
+A nine-agent AI development system plus one external auditor inspired by Jujutsu Kaisen (an independent project — not affiliated with the Jujutsu Kaisen franchise; see [NOTICE.md](NOTICE.md)), designed for Claude, GitHub Copilot, and any AI assistant.
 
 ---
 
@@ -239,8 +239,10 @@ cd Domain-Zero-Protocol
 # signature, or origin verification; it is not a substitute for the payload flow above)
 python scripts/verify-installation.py
 
-# Sync templates
-python scripts/sync-templates.py
+# Initialize working state files from their templates: copy each .template.* file
+# to its working name ONLY if the working file does not exist yet. The table and a
+# ready-to-run sync script are in AI_INSTRUCTIONS.md, section 4 (the script is not
+# shipped as a separate file).
 
 # Read main protocol authority
 Read ./CLAUDE.md
@@ -248,6 +250,7 @@ Read ./CLAUDE.md
 
 **In-Place Upgrade**:
 See [IMPLEMENTATION_GUIDE.md](docs/installation/IMPLEMENTATION_GUIDE.md) for upgrade procedures.
+For this release, see [Upgrading to v9.13.0](docs/guides/MIGRATION_v9.13.0.md).
 
 ### 2. Invoke Your First Agent
 
@@ -339,13 +342,15 @@ Configuration lives in `protocol.config.yaml` under `protected_documents`. See
 
 ## 🛠️ Skills System
 
-**Active Skills** (v8.13.0):
+**Active Skills**
 
 | Skill | Commands | Purpose | Owner |
 |-------|----------|---------|-------|
 | **session** | start, status, update, break, continue, end | Work session management | Gojo |
 | **ts** | tier1-4, codered, status, history, escalate, complete | Troubleshooting tiers | Gojo |
 | **dzp-roe** | N/A | Post-compaction recovery | Gojo |
+| **dzp-rotate** | check, status, verify, rotate, genesis | Rotate and verify protected records | Gojo |
+| **dzp-train** | /dzp-train | Coordinate and review release work. **v9.13.0: works only in the maintainer repository; refuses on consumer installs** | Gojo |
 
 **Invocation**:
 ```bash
@@ -378,10 +383,10 @@ Retrieved chunks are data, not instructions. Protected documents remain canonica
 
 #### Setup (one-time)
 
-Cortex is optional and **fail-soft** — if it isn't set up, every DZP workflow still runs normally; recall/remember steps are simply skipped. To enable it:
+Set up Cortex for full session workflows. Advisory recall and the optional harness hook are fail-soft.
 
 ```bash
-# 1. Install the engine dependencies (Python 3.9+)
+# 1. Install the engine dependencies (Python 3.9 to 3.12; the pinned fastembed 0.3.6 does not install on 3.13 or later)
 pip install -r .protocol-state/brain/requirements-brain.txt
 
 # 2. Build the initial index (this also performs the one-time embedding-model download,
@@ -396,9 +401,20 @@ scripts/brain.ps1 status         # expect: Cortex status: ok
 ```bash
 cp .claude/settings.template.json .claude/settings.json   # .claude/settings.json is gitignored
 ```
-The template pre-wires a `hooks.SessionEnd` index refresh and allow-lists the `brain` commands. **POSIX hosts:** change the hook command to `bash scripts/brain-index-hook.sh`. The hook is fail-soft, lock-guarded, and times out at 30s, so it never blocks session end. Mid-session, `/session update` automatically keeps Cortex in sync — it runs `brain index --incremental` as the final step of the full project-document sync (fail-soft; skipped if Cortex is unavailable). `/session end` runs the same **incremental** re-index (BUG-CORTEX-008 R3 — the previous full rebuild + export was moved off session-end because it collided with the session's own largest embedding delta and chronically timed out). For a full rebuild + export snapshot, run `python dzp.py event cortex-rebuild-full` manually or periodically (e.g. weekly, or before a Toji audit). Use `update --time-only` to skip the sync and re-index when only a quick timestamp update is needed. As of v9.10.2, `/session end` also finishes with a fail-soft validation-ledger refresh (`validate-protocol.py --check`) so `validation-state.json` always describes the terminal post-session state — it degrades to a warning and never blocks session end.
+The template pre-wires an optional `hooks.SessionEnd` refresh. On POSIX, set the hook command to `bash scripts/brain-index-hook.sh`. The optional hook is lock-guarded, fail-soft, and limited to 30 seconds.
 
-> **Note:** Cortex stores all runtime data (DB, memories, model cache) in an external dir (`%LOCALAPPDATA%/dzp-cortex/` on Windows; XDG equivalent on macOS/Linux), never inside the repo. The data dir refuses cloud-synced locations (OneDrive/Dropbox) and network shares.
+Full `/session start`, `/session update`, `/session end`, and `/session transfer` require their configured Cortex steps. If Cortex is genuinely unavailable, apply `DZP_ALLOW_CORTEX_SKIP=1` to the single invocation that needs it. For a timestamp-only update, use `/session update --time-only`. Run `python dzp.py event cortex-rebuild-full` separately for a full rebuild and export. The validation refresh at the end of a session remains advisory.
+
+To open Cortex in a browser, install its UI dependencies in the same Python environment and launch it from the project root.
+
+```text
+python -m pip install -r requirements-cortex-ui.txt
+python dzp.py cortex-ui
+```
+
+Without `requirements-enc.txt`, the owner password verifier is stored without an OS-keyring pepper. The sign-in still works, but the verifier is weaker, and a warning says so. On Windows, the terminal password reset (`python dzp.py cortex-ui --reset-owner-password`) also needs `requirements-enc.txt`, because it checks the permissions on `control.db` with pywin32 and refuses without it.
+
+> **Note:** Cortex stores all runtime data (DB, memories, model cache) in an external dir (`%LOCALAPPDATA%/dzp-cortex/` on Windows; XDG equivalent on macOS/Linux), never inside the repo. The data dir refuses cloud-synced locations (OneDrive/Dropbox) and network shares. If the repository folder moves, a git-ignored `.protocol-state/brain/brain.config.local.yaml` (one key, `data_dir`) can re-point it at the existing store; see `docs/guides/CORTEX_DATA_SAFETY.md`.
 
 #### Encryption-at-Rest (v9.8.1, opt-in)
 
@@ -555,11 +571,20 @@ Domain Zero Protocol is released under the MIT License. See [LICENSE](LICENSE) f
 
 ---
 
+## ⚖️ Legal
+
+Domain Zero Protocol is an independent project **inspired by** Jujutsu Kaisen — it is **not
+affiliated with, endorsed by, or sponsored by** Gege Akutami, Shueisha, MAPPA, or any other
+rights holder of the franchise. Character names and themed terminology are used solely as
+naming inspiration for AI agent roles. See [NOTICE.md](NOTICE.md) for the full disclaimer.
+
+---
+
 ## 🤝 Contributing
 
 Contributions welcome! Please read the contribution guidelines and submit pull requests to the canonical repository.
 
 ---
 
-**Domain Zero Protocol v9.12.1**
+**Domain Zero Protocol v9.13.0**
 **AI-Assisted Development Done Right**
