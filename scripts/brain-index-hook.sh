@@ -24,56 +24,60 @@ if [ -n "$repo" ] && [ -n "${DZP_PYTHON:-}" ]; then
   fi
 fi
 mkdir -p "$log_root" 2>/dev/null
-lock="$log_root/index.lock"
-# B7: atomic lock acquisition via noclobber redirection (POSIX).
-# Eliminates the TOCTOU window of the prior [ -e "$lock" ] + truncate sequence:
-# the shell raises an error if the file already exists when O_EXCL is implied
-# by noclobber, making test+create a single atomic operation.
-# lock_acquired tracks ownership so the EXIT trap only removes a lock that THIS
-# invocation created (ownership-safe cleanup).
-# Staleness threshold: a lock older than this is treated as orphaned.
-# 600 s is well above any real index run (timeout cap: 30 s).
-STALE_SECONDS=600
-lock_acquired=0
-if (set -C; : >"$lock") 2>/dev/null; then
-  lock_acquired=1
-else
-  # Lock already exists — check if it is stale (orphaned from a killed hook).
-  # Portable mtime: try GNU stat (-c %Y), then BSD/macOS stat (-f %m).
-  lock_mtime=""
-  if lock_mtime=$(stat -c %Y "$lock" 2>/dev/null); then
-    :
-  elif lock_mtime=$(stat -f %m "$lock" 2>/dev/null); then
-    :
-  fi
-  if [ -n "$lock_mtime" ]; then
-    now_ts=$(date +%s 2>/dev/null)
-    if [ -n "$now_ts" ] && [ "$((now_ts - lock_mtime))" -gt "$STALE_SECONDS" ] 2>/dev/null; then
-      printf '%s %s\n' "$(date -Iseconds 2>/dev/null)" "index hook: reaping stale lock (age > ${STALE_SECONDS}s); retrying acquire" >>"$log_root/index.log" 2>/dev/null
-      rm -f "$lock" 2>/dev/null
-      # Retry acquire once after reaping the stale lock.
-      if (set -C; : >"$lock") 2>/dev/null; then
-        lock_acquired=1
-      else
-        printf '%s %s\n' "$(date -Iseconds 2>/dev/null)" "index hook skipped; lock re-acquired by concurrent run after reap" >>"$log_root/index.log" 2>/dev/null
-        exit 0
-      fi
-    else
-      printf '%s %s\n' "$(date -Iseconds 2>/dev/null)" "index hook skipped; lock exists (concurrent run)" >>"$log_root/index.log" 2>/dev/null
-      exit 0
-    fi
-  else
-    # Cannot determine lock age; fall back to current skip behavior.
-    printf '%s %s\n' "$(date -Iseconds 2>/dev/null)" "index hook skipped; lock exists (concurrent run)" >>"$log_root/index.log" 2>/dev/null
-    exit 0
-  fi
-fi
-trap '[ "$lock_acquired" = "1" ] && rm -f "$lock" 2>/dev/null' EXIT
+# ISS-HOOKNOENFORCE-9.13.0-P2-001 (2026-09-15, mirroring the PowerShell hook's
+# identical fix for parity): index.lock is no longer created, reaped, or
+# removed by THIS script. Lock ownership moved into brain.py itself
+# (cortex/index_lock.py, opted into via --own-lock below), so cleanup runs
+# inside the SAME process that does the indexing -- independent of whether
+# THIS hook's own shell process survives long enough to reach its `timeout`
+# wait or the EXIT trap that used to own the lock file. The staleness
+# contract (900 s) is unchanged; it now lives in
+# cortex.index_lock.STALE_SECONDS (reused from cortex.recover
+# .clear_stale_lock's existing default -- one shared constant).
+#
+# ISS-HOOKNOENFORCE-9.13.0-P2-001: log the launch attempt BEFORE the
+# indexer actually starts, so evidence of it exists even if this shell
+# process is killed at the worst possible moment.
+#
+# ISS-HOOKTIMEOUTSHORT-9.13.0-001 (2026-09-16): this hook had the SAME 30s
+# ceiling as its PowerShell sibling, and therefore the same defect -- a real
+# incremental index of this repository was measured at ~37s, so `timeout 30`
+# killed a healthy indexer on an ordinary run. Raised to the same 900s default
+# (cortex.index_lock.STALE_SECONDS: a run past the staleness contract is one
+# the rest of the system already considers dead) and made overridable by the
+# same env var the PowerShell hook uses, so the two hosts share one knob.
+#
+# Disclosed asymmetry, not an oversight: the PowerShell hook ALSO gained an
+# idle/no-progress watchdog, which is what makes a long ceiling safe there.
+# `timeout(1)` has no idle mode, and building a progress watchdog out of a
+# background poller in POSIX sh would add a second process and a kill path to
+# a hook whose entire contract is "fail soft, never block session end". POSIX
+# gets the corrected ceiling only. The residual exposure is narrower here than
+# it was on Windows: this hook redirects the child's stderr to a FILE
+# (`2>>"$log_root/index.log"`), which is exactly why it never had
+# BUG-HOOKSTDERRDEATH-9.13.0-001, and `timeout` remains attached to the child
+# even if this shell is killed.
+DZP_INDEX_HOOK_TIMEOUT="${DZP_INDEX_HOOK_TIMEOUT_SECONDS:-900}"
+case "$DZP_INDEX_HOOK_TIMEOUT" in
+  ''|*[!0-9]*|0) DZP_INDEX_HOOK_TIMEOUT=900 ;;
+esac
 if [ -n "$repo" ] && [ -n "${DZP_PYTHON:-}" ]; then
+  printf '%s %s\n' "$(date -Iseconds 2>/dev/null)" "index hook: launching indexer (own-lock)" >>"$log_root/index.log" 2>/dev/null
+  # AMD10-122 (ISS-INDEXADMISSION-9.13.0-001): the CLI child is the admission boundary. Profile
+  # `hook` = ONE resource-gate measurement, no wait (this hook must never block session end). A
+  # refusal exits 75. Until now this hook recorded NOTHING about a failing child (stdout is
+  # discarded, stderr only appended), so a refusal, a crash or a `timeout` kill (124) was silent in
+  # `brain status`; it now logs "index hook exited with code N" for a nonzero code, the same wording
+  # the PowerShell sibling already writes, which cortex/health.py classifies as a warning.
   if command -v timeout >/dev/null 2>&1; then
-    timeout 30 "$DZP_PYTHON" "$repo/.protocol-state/brain/brain.py" --repo "$repo" index --incremental >/dev/null 2>>"$log_root/index.log"
+    timeout "$DZP_INDEX_HOOK_TIMEOUT" "$DZP_PYTHON" "$repo/.protocol-state/brain/brain.py" --repo "$repo" index --incremental --own-lock --admission-profile hook >/dev/null 2>>"$log_root/index.log"
+    dzp_index_rc=$?
   else
-    "$DZP_PYTHON" "$repo/.protocol-state/brain/brain.py" --repo "$repo" index --incremental >/dev/null 2>>"$log_root/index.log"
+    "$DZP_PYTHON" "$repo/.protocol-state/brain/brain.py" --repo "$repo" index --incremental --own-lock --admission-profile hook >/dev/null 2>>"$log_root/index.log"
+    dzp_index_rc=$?
+  fi
+  if [ "$dzp_index_rc" -ne 0 ]; then
+    printf '%s %s\n' "$(date -Iseconds 2>/dev/null)" "index hook exited with code $dzp_index_rc" >>"$log_root/index.log" 2>/dev/null
   fi
 elif [ -n "$repo" ]; then
   printf '%s %s\n' "$(date -Iseconds 2>/dev/null)" "index hook skipped; no python3/python interpreter found on PATH" >>"$log_root/index.log" 2>/dev/null

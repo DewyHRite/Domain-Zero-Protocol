@@ -43,7 +43,10 @@ if sys.platform == 'win32':
 try:
     # Add .protocol-state to path for importing ProjectStateManager
     protocol_state_dir = Path(__file__).parent.parent / ".protocol-state"
-    if str(protocol_state_dir) not in sys.path:
+    # BUG-TESTORDER-9.13.0-001 (P2): position check, not bare membership --
+    # see .protocol-state/script_coordinator.py's identical fix for the
+    # full mechanism this closes.
+    if not sys.path or sys.path[0] != str(protocol_state_dir):
         sys.path.insert(0, str(protocol_state_dir))
 
     from project_state_manager import ProjectStateManager
@@ -681,7 +684,11 @@ def list_snapshots(tagged_only: bool = False) -> None:
     print(f"Total storage: {storage['total_mb']} MB / {storage['warning_threshold_mb']} MB")
 
     if storage["exceeds_threshold"]:
-        print("⚠️  WARNING: Snapshot storage exceeds recommended threshold")
+        # ISS-SNAPSHOTCHARMAP-9.13.0-001: was a U+26A0 WARNING emoji, which
+        # raises UnicodeEncodeError on a real cp1252 console (PYTHONUTF8
+        # unset). ASCII tag matches this file's existing "[WARN]" convention
+        # (see discover_state_files()'s ProjectStateManager-fallback print).
+        print("[WARN] Snapshot storage exceeds recommended threshold")
         print("   Consider cleaning up old snapshots or increasing storage limit")
 
 
@@ -749,7 +756,13 @@ Retention Limits:
             operation_count=args.operation_count
         )
 
-        print(f"✅ Snapshot created successfully")
+        # ISS-SNAPSHOTCHARMAP-9.13.0-001: was a U+2705 emoji, which raises
+        # UnicodeEncodeError on a real cp1252 console (PYTHONUTF8 unset) --
+        # the originally reported crash, surfacing 2026-09-18 as a completed
+        # session-transfer event that reported exit 3 because ONLY this
+        # print statement failed, after all real work had already succeeded.
+        # ASCII tag matches this file's existing "[WARN]" convention.
+        print(f"[OK] Snapshot created successfully")
         print(f"\nSnapshot ID: {result['snapshot_id']}")
         print(f"Path: {result['snapshot_path']}")
         print(f"Files included: {result['files_included']}")
@@ -761,7 +774,9 @@ Retention Limits:
         # Show storage warning if needed
         storage = calculate_total_storage()
         if storage["exceeds_threshold"]:
-            print(f"\n⚠️  WARNING: Total snapshot storage ({storage['total_mb']} MB) exceeds {storage['warning_threshold_mb']} MB")
+            # ISS-SNAPSHOTCHARMAP-9.13.0-001: was a U+26A0 emoji (see the
+            # matching fix in list_snapshots() above).
+            print(f"\n[WARN] Total snapshot storage ({storage['total_mb']} MB) exceeds {storage['warning_threshold_mb']} MB")
 
         print()
 

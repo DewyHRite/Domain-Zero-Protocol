@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -49,7 +51,19 @@ DETACHED_LOG_BACKUP_SUFFIX = ".1"
 # against a custom repo_root, e.g. in tests, never writes into the real repo).
 # Gitignored (`.protocol-state/logs/` — never committed; see .gitignore).
 
-if str(STATE_DIR) not in sys.path:
+# BUG-TESTORDER-9.13.0-001 (P2): a bare membership check here is not
+# sufficient -- if some OTHER already-collected module has ALSO
+# unconditionally inserted a DIFFERENT ".protocol-state" directory (e.g. the
+# checked-in `distro/.protocol-state/` packaging snapshot, which lacks
+# newer methods like `ProjectStateManager.get_train_tracking()`) ahead of
+# this one, `str(STATE_DIR) not in sys.path` is still False (canonical is
+# still a MEMBER, just no longer first) and this guard silently no-ops,
+# leaving the wrong directory to win `from project_state_manager import
+# ...` below. Checking POSITION 0 specifically (not mere membership)
+# re-asserts canonical precedence every time this module loads, matching
+# the safe, unconditional-insert convention used everywhere else in this
+# repository's own `.protocol-state` bootstrap sites.
+if not sys.path or sys.path[0] != str(STATE_DIR):
     sys.path.insert(0, str(STATE_DIR))
 
 try:
@@ -57,9 +71,131 @@ try:
 except ImportError:  # pragma: no cover - fallback tested through direct JSON path
     ProjectStateManager = None  # type: ignore[assignment]
 
+# UI-74 (v9.13.0): lazy, guarded SIEM emission shim (SIEM design
+# docs/superpowers/specs/2026-08-10-siem-integration-design-megumi.md §5.1
+# "release_gate" row + §5.4 fail-soft contract). Same importlib.util
+# spec-from-path pattern used elsewhere in this repo for hyphen-free sibling
+# modules that must not become a hard import dependency (e.g. the
+# `_attestation` shim in scripts/validate-protocol.py). `scripts/siem_emit.py`
+# is a stdlib-only module one directory up from this file's own location.
+# Absence, or ANY failure while loading it, must never affect coordinator
+# behavior -- `_siem_emit` is simply `None` in that case, and every call site
+# below (`_emit_release_gate_siem_event`) checks for that and additionally
+# wraps its own `emit()` call in a try/except (belt-and-braces on top of
+# `emit()`'s own internal fail-soft boundary, SIEM design §5.4 item 5).
+_SIEM_EMIT_MODULE_NAME = "dzp_siem_emit_module"
+try:
+    import importlib.util as _ilu
+
+    _siem_spec = _ilu.spec_from_file_location(
+        _SIEM_EMIT_MODULE_NAME, REPO_ROOT / "scripts" / "siem_emit.py"
+    )
+    if _siem_spec is not None and _siem_spec.loader is not None:
+        _siem_emit = _ilu.module_from_spec(_siem_spec)
+        sys.modules[_SIEM_EMIT_MODULE_NAME] = _siem_emit
+        _siem_spec.loader.exec_module(_siem_emit)
+    else:
+        _siem_emit = None  # type: ignore[assignment]
+except Exception:  # pragma: no cover - defensive; see module docstring above
+    sys.modules.pop(_SIEM_EMIT_MODULE_NAME, None)
+    _siem_emit = None  # type: ignore[assignment]
+
+# UI-74: the two `script_dependencies.yaml` events that constitute a
+# "release gate" run per SIEM design §5.1's `release_gate` row ("Runs as:
+# dzp-publish / CI process"). No other event (session-update, session-end,
+# ts-complete, pre-protected-edit, ...) emits a `release_gate` event.
+#: ISS-GATEWAITDEADLINE-9.13.0-001 / ISS-GATENONFINITE-9.13.0-001: upper bound
+#: (seconds) for protocol.config.yaml's safety.resource_gate.lifecycle_retry_deadline_s.
+#: Must equal scripts/resource_gate_wait.py's MAX_RETRY_DEADLINE_S.
+MAX_LIFECYCLE_RETRY_DEADLINE_S = 3600
+#: SEC-GATEHARDEN-9.13.0-P3-008: lower bound (seconds) for the same key. A deadline below about 2 s
+#: can never PASS (no check fits 3 samples 1 s apart). Must equal scripts/resource_gate_wait.py's
+#: MIN_RETRY_DEADLINE_S (pinned by a test that reads both).
+MIN_LIFECYCLE_RETRY_DEADLINE_S = 5
+
+
+def _is_valid_gate_deadline(value: Any) -> bool:
+    """True for a finite number, >= MIN_LIFECYCLE_RETRY_DEADLINE_S and <= MAX_LIFECYCLE_RETRY_DEADLINE_S.
+    bool is rejected (an int subclass); an int too large for a float is rejected
+    rather than letting OverflowError escape."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        as_float = float(value)
+    except OverflowError:
+        return False
+    return (
+        math.isfinite(as_float)
+        and MIN_LIFECYCLE_RETRY_DEADLINE_S <= as_float <= MAX_LIFECYCLE_RETRY_DEADLINE_S
+    )
+
+
+_RELEASE_GATE_EVENTS = frozenset({"pre-release", "pre-publish"})
+
+#: ISS-COORDSKIPFIELD-9.13.0-001 (AMD10-145): the line cortex_trigger.py prints on stderr for each distinct
+#: non-success index outcome (the lifecycle cortex-medium step runs without --json). A closed set: any other
+#: value, and a marker that is not at the start of a line, is ignored. (`start_stop_unconfirmed`,
+#: ISS-BELOWNORMALCHILDSTART-9.13.0-001: the index child missed its start wait AND the stop could not be confirmed.)
+#: SEC-OUTCOMELINEFORGE-9.13.0-P3-001 (AMD10-145 round 2): it is read ONLY from the step that runs cortex_trigger.py
+#: (`_is_trigger_command`), and the trigger prefixes every relayed child stderr line, so text a child or another
+#: step prints cannot forge the field.
+_INDEX_OUTCOME_LINE_RE = re.compile(
+    r"^\[CORTEX-TRIGGER:index-outcome\] (skipped_lock_held|lock_lost|start_timeout|start_stop_unconfirmed)[ \t]*$",
+    re.MULTILINE,
+)
+_TRIGGER_SCRIPT_NAME = "cortex_trigger.py"
+
+
+def _safe_print(*args: Any, file: Any = None, sep: str = " ", end: str = "\n") -> None:
+    """ISS-COORDPRINTCRASH-9.13.0-001: print exactly like the builtin, but
+    never let the destination stream's codec raise UnicodeEncodeError.
+
+    A step's captured stdout can legitimately contain any character its own
+    process wrote (e.g. create-snapshot.py's U+2705, ISS-SNAPSHOTCHARMAP-
+    9.13.0-001) -- passthrough_stdout steps print it verbatim, untruncated.
+    On a real Windows console whose active code page is cp1252 (PYTHONUTF8
+    unset), the builtin `print()` raises for any such character. That raise
+    happens AFTER `_record_result()` has already persisted this event's
+    outcome (see `run_event()`: `_record_result()` runs strictly before
+    `_print_result()`), so a print failure here was turning an
+    already-succeeded, already-recorded event into an uncaught exception
+    that `dzp.py` reported as exit 3 "Unexpected error" -- a print failure
+    must never become an event failure.
+
+    Falls back to writing codec-safe replacement bytes directly to the
+    stream's raw `.buffer` (bypassing the failing text-mode encoder,
+    matching the standard `errors="replace"` recovery pattern), or -- for a
+    stream with no `.buffer` (e.g. a test double / io.StringIO standing in
+    for stdout) -- writes back a string that IS guaranteed encodable in the
+    stream's own declared codec. Either way, nothing is ever silently
+    swallowed: unencodable characters are replaced (the standard `?`/`�`
+    -style substitution), never dropped, and every other character prints
+    unchanged.
+    """
+    stream = file if file is not None else sys.stdout
+    text = sep.join(str(arg) for arg in args) + end
+    try:
+        stream.write(text)
+    except UnicodeEncodeError:
+        encoding = getattr(stream, "encoding", None) or "utf-8"
+        safe_bytes = text.encode(encoding, errors="replace")
+        buffer = getattr(stream, "buffer", None)
+        if buffer is not None:
+            buffer.write(safe_bytes)
+        else:
+            stream.write(safe_bytes.decode(encoding, errors="replace"))
+
 
 class RegistryError(Exception):
     """Raised when the orchestration registry is invalid."""
+
+
+def rel_is_distro(target: Path, coordinator) -> bool:
+    try:
+        rel = target.resolve().relative_to(coordinator.repo_root).as_posix()
+    except ValueError:
+        return False
+    return rel.startswith(coordinator._DISTRO_MAINTAINER_ONLY_PREFIX)
 
 
 class ScriptCoordinator:
@@ -88,6 +224,190 @@ class ScriptCoordinator:
         # constant) so tests can override it to a small value without writing
         # multi-megabyte fixtures.
         self._detached_log_max_bytes = DETACHED_LOG_MAX_BYTES
+        # ISS-CORTEXCEILINGTUNABLE-9.13.0-001 (AMD15-2, USER ruling D119):
+        # lazily-populated, per-instance cache for protocol.config.yaml (see
+        # _load_protocol_config()) -- read at most once per coordinator
+        # instance rather than once per cortex-medium step lookup.
+        self._protocol_config_cache: dict[str, Any] | None = None
+
+    def _load_protocol_config(self) -> dict[str, Any]:
+        """Best-effort load of `protocol.config.yaml` from this coordinator's
+        repo root, cached for the life of this instance.
+
+        ISS-CORTEXCEILINGTUNABLE-9.13.0-001 (AMD15-2, USER ruling D119): this
+        is a FAIL-SOFT config read, not enforcement -- a missing, unreadable,
+        or malformed `protocol.config.yaml` simply means "no override found"
+        (the YAML `timeout_seconds` value holds), exactly like every other
+        `protocol.config.yaml`-driven advisory in this repo. It must never
+        raise, and it must never be confused with the separate fail-CLOSED
+        `_resolve_step_timeout()` validation below, which DOES raise when the
+        config key is present but invalid -- a config file that fails to
+        parse at all carries no such value to validate in the first place.
+        """
+        if self._protocol_config_cache is not None:
+            return self._protocol_config_cache
+        config_path = self.repo_root / "protocol.config.yaml"
+        try:
+            with config_path.open("r", encoding="utf-8") as handle:
+                data = yaml.safe_load(handle)
+            self._protocol_config_cache = data if isinstance(data, dict) else {}
+        except Exception:
+            self._protocol_config_cache = {}
+        return self._protocol_config_cache
+
+    def _resolve_step_timeout(self, step: dict[str, Any], defaults: dict[str, Any]) -> Any:
+        """Resolve one step's effective `timeout_seconds`.
+
+        ISS-CORTEXCEILINGTUNABLE-9.13.0-001 (USER ruling D119, AMD15-2; scope
+        corrected AMD15-2-R per Sukuna F1): for a step literally named
+        `cortex-medium` AND marked `required: true` ONLY -- the three
+        D83-mandatory session-lifecycle steps (session-update, session-end,
+        session-transfer) -- `protocol.config.yaml`'s
+        `cortex.index_timeout_seconds` (if present) OVERRIDES the YAML step's
+        own `timeout_seconds` -- letting a per-install ceiling be tuned
+        without touching the FEAT-REQ-001-protected `script_dependencies.yaml`.
+        The best-effort `ts-complete` `cortex-medium` step (`required: false`)
+        and every OTHER step (including `cortex-high`, `cortex-low`, etc.)
+        is unaffected by that key -- neither D119's own
+        ruling text ("the required cortex-medium step ceiling...") nor
+        ISS-CORTEXCEILINGTUNABLE-9.13.0-001's own `location` field (which
+        names only the three required sites) authorized touching ts-complete.
+        Matched on the `required` boolean, not a hardcoded event-name list, so
+        a future `cortex-medium` step of either kind is scoped correctly
+        without this method needing to know event names at all. Absent the
+        config key (file missing, malformed, no `cortex:` section, or the
+        section present without this key), the YAML value is returned
+        unchanged -- fallback-preserving, per `protocol/skills/brain.md`'s
+        "Config keys (wired)" note.
+
+        AMD10-99 (ISS-RECALLTIMEOUTLOAD-9.13.0-001): a step literally named
+        `cortex-recall` AND marked `required: true` (session-start's
+        D83-mandatory recall) likewise honors `cortex.recall_timeout_seconds`
+        -- same validation (integer >= 1, bool rejected, fail loud) and the
+        same fallback-preserving absent-key posture. It is a SEPARATE key from
+        `index_timeout_seconds`: each moves only its own step. The advisory
+        pre-protected-edit `cortex-recall` (`required: false`) is unaffected.
+
+        The return value is intentionally NOT re-validated here for the
+        plain-YAML path -- callers (`load_registry()`'s
+        per-step loop and `_run_step()`) already apply the same generic
+        `isinstance(timeout, int) and timeout >= 1` check to whatever this
+        method returns, so a bad YAML value is still caught by that existing
+        check. A bad CONFIGURED OVERRIDE, however, is validated HERE and
+        raises immediately with a specific message -- a typo'd config value
+        must never be silently treated as "not configured" and fall back to
+        the YAML default, which would hide the mistake instead of surfacing
+        it (fail LOUD, per the row's own brief). Note (SEC-CORTEXTRIGGER-
+        9.13.0-P2-002, AMD15-2-R): `bool` is a subclass of `int` in Python, so
+        `isinstance(override, int)` alone would silently accept
+        `index_timeout_seconds: true` as `1` -- `bool` is excluded explicitly
+        below so a boolean value fails loudly like any other bad value.
+        """
+        yaml_timeout = step.get("timeout_seconds", defaults.get("timeout_seconds", 30))
+
+        # AMD10-74 Part B (ISS-CORTEXINDEXNOTHROTTLE-9.13.0-001): for a step
+        # literally named 'resource-gate-wait' AND marked required: true --
+        # the new bounded-retry gate-wait step run before each lifecycle
+        # cortex-medium step -- protocol.config.yaml's
+        # safety.resource_gate.lifecycle_retry_deadline_s (if present and
+        # valid) OVERRIDES this step's own YAML timeout_seconds, with 60s of
+        # headroom over the script's own internal retry deadline so the
+        # coordinator-level kill timer and resource_gate_wait.py's internal
+        # deadline cannot drift out of sync when an install tunes
+        # lifecycle_retry_deadline_s. Absent the key (file missing,
+        # malformed, no safety.resource_gate section, or the section present
+        # without this key), the YAML value is returned unchanged --
+        # fallback-preserving, matching cortex-medium's own posture below. A
+        # PRESENT but invalid value is validated HERE and raises immediately
+        # (fail loud, same posture as cortex-medium's override) -- bool is
+        # excluded explicitly since it is an int subclass in Python.
+        if step.get("name") == "resource-gate-wait" and step.get("required"):
+            _gate_cfg = self._load_protocol_config().get("safety")
+            _gate_cfg = _gate_cfg.get("resource_gate") if isinstance(_gate_cfg, dict) else None
+            if isinstance(_gate_cfg, dict) and "lifecycle_retry_deadline_s" in _gate_cfg:
+                _deadline = _gate_cfg.get("lifecycle_retry_deadline_s")
+                # ISS-GATENONFINITE-9.13.0-001 (coordinator side): NaN slipped past
+                # `<= 0`, and inf/NaN made int() raise a raw OverflowError/
+                # ValueError out of load_registry(); refuse any non-finite value
+                # with the same RegistryError as every other bad value.
+                # A bare math.isfinite() raises OverflowError on an int such as
+                # 10**400, and a finite 1e300 makes subprocess.run(timeout=...)
+                # itself raise OverflowError -- so the value is also capped at
+                # MAX_LIFECYCLE_RETRY_DEADLINE_S (the shared cap Gojo set; the same
+                # value as resource_gate_wait.py's MAX_RETRY_DEADLINE_S, pinned by
+                # a test that reads both).
+                if not _is_valid_gate_deadline(_deadline):
+                    raise RegistryError(
+                        "protocol.config.yaml "
+                        "'safety.resource_gate.lifecycle_retry_deadline_s' must be a "
+                        f"finite positive number (got {_deadline!r})"
+                        f" no less than {MIN_LIFECYCLE_RETRY_DEADLINE_S}"
+                        f" and no greater than {MAX_LIFECYCLE_RETRY_DEADLINE_S}"
+                    )
+                # ISS-GATEWAITDEADLINE-9.13.0-001: round UP (truncation made 600.9
+                # into 600, shorter than the gate's own deadline). The +60 s outer
+                # timer leaves the deadline outcome to resource_gate_wait.py, whose
+                # DEADLINE CONTRACT bounds its own overrun to about 15 s
+                # (SEC-GATEHARDEN-9.13.0-P3-007: corrected from an older, larger figure).
+                return math.ceil(_deadline) + 60
+            return yaml_timeout
+
+        # AMD10-99 (ISS-RECALLTIMEOUTLOAD-9.13.0-001): for a step literally
+        # named 'cortex-recall' AND marked required: true -- session-start's
+        # D83-mandatory recall -- protocol.config.yaml's
+        # cortex.recall_timeout_seconds (if present) OVERRIDES this step's own
+        # YAML timeout_seconds. The recall's cost scales with machine load (a
+        # peer project's index pushed a ~23s run past the old fixed 60s), and
+        # the only escape from a false timeout was DZP_ALLOW_CORTEX_SKIP,
+        # which skips recall entirely -- so the ceiling is now tunable per
+        # install. Scoped on the `required` boolean, exactly like the
+        # cortex-medium branch below: pre-protected-edit's advisory
+        # cortex-recall (required: false, 30s) is unaffected. Absent the key
+        # (file missing, malformed, no cortex section, or the section present
+        # without this key) the YAML value is returned unchanged -- fallback-
+        # preserving. A PRESENT but invalid value raises immediately (fail
+        # loud); bool is excluded explicitly since it is an int subclass.
+        # D83 is untouched: the step stays required + --strict and
+        # DZP_ALLOW_CORTEX_SKIP stays the only bypass.
+        if step.get("name") == "cortex-recall" and step.get("required"):
+            _recall_cfg = self._load_protocol_config().get("cortex")
+            if not isinstance(_recall_cfg, dict) or "recall_timeout_seconds" not in _recall_cfg:
+                return yaml_timeout
+            _recall_override = _recall_cfg.get("recall_timeout_seconds")
+            if (
+                not isinstance(_recall_override, int)
+                or isinstance(_recall_override, bool)
+                or _recall_override < 1
+            ):
+                raise RegistryError(
+                    "protocol.config.yaml 'cortex.recall_timeout_seconds' must be an "
+                    f"integer >= 1 (got {_recall_override!r})"
+                )
+            return _recall_override
+
+        # Scope: ONLY a step literally named 'cortex-medium' AND marked
+        # required: true -- the three D83-mandatory session-lifecycle steps
+        # (session-update, session-end, session-transfer). ts-complete's
+        # best-effort cortex-medium step (required: false) is deliberately
+        # excluded: neither D119's own ruling text ("the required
+        # cortex-medium step ceiling") nor ISS-CORTEXCEILINGTUNABLE-9.13.0-001's
+        # own location field (which names only the three required sites)
+        # authorized touching it. Matched on the `required` boolean, not a
+        # hardcoded event-name list, so a future cortex-medium step of
+        # either kind is scoped correctly without this method needing to
+        # know event names at all.
+        if step.get("name") != "cortex-medium" or not step.get("required"):
+            return yaml_timeout
+        cortex_cfg = self._load_protocol_config().get("cortex")
+        if not isinstance(cortex_cfg, dict) or "index_timeout_seconds" not in cortex_cfg:
+            return yaml_timeout
+        override = cortex_cfg.get("index_timeout_seconds")
+        if not isinstance(override, int) or isinstance(override, bool) or override < 1:
+            raise RegistryError(
+                "protocol.config.yaml 'cortex.index_timeout_seconds' must be an "
+                f"integer >= 1 (got {override!r})"
+            )
+        return override
 
     def load_registry(self) -> dict[str, Any]:
         """Load and validate the YAML event registry."""
@@ -128,6 +448,13 @@ class ScriptCoordinator:
             # instead of being masked by whichever offending step the
             # per-step loop happens to reach first.
             terminal_validator_hits: list[tuple[int, str]] = []
+            # AMD10-123 (ISS-CORTEXSKIPGATEBYPASS-9.13.0-001): names of the steps
+            # already seen in this event (earlier indexes only) -- what a later
+            # step's `requires` may legally name -- and, per prerequisite name,
+            # the dependent that requires it (for the no-override_env guard
+            # enforced after this loop).
+            seen_step_names: list[str] = []
+            required_by: dict[str, str] = {}
             for index, step in enumerate(steps, start=1):
                 if not isinstance(step, dict):
                     raise RegistryError(f"Event {event_name!r} step {index} must be a mapping")
@@ -136,7 +463,14 @@ class ScriptCoordinator:
                     raise RegistryError(f"Event {event_name!r} step {index} needs a command list")
                 if not all(isinstance(part, str) for part in command):
                     raise RegistryError(f"Event {event_name!r} step {index} command parts must be strings")
-                timeout = step.get("timeout_seconds", defaults.get("timeout_seconds", 30))
+                # ISS-CORTEXCEILINGTUNABLE-9.13.0-001 (AMD15-2, USER ruling
+                # D119): routed through _resolve_step_timeout() so a
+                # 'cortex-medium' step's protocol.config.yaml override is
+                # validated at LOAD time too, not just when the step actually
+                # runs -- a bad override fails loudly here, before any event
+                # is ever executed. (AMD10-99: the same seam also validates the
+                # required 'cortex-recall' step's cortex.recall_timeout_seconds.)
+                timeout = self._resolve_step_timeout(step, defaults)
                 if not isinstance(timeout, int) or timeout < 1:
                     raise RegistryError(f"Event {event_name!r} step {index} has invalid timeout_seconds")
                 # v9.10.2 item-5 carried note: per-step 'env' (if present) must
@@ -148,6 +482,42 @@ class ScriptCoordinator:
                 if not isinstance(env, dict):
                     raise RegistryError(
                         f"Event {event_name!r} step {index} 'env' must be a mapping"
+                    )
+                # A14-1 (FEAT-CORTEXMANDATORY-9.13.0-001, USER ruling D83,
+                # 2026-09-06): a step may declare a break-glass
+                # `override_env: "SOME_ENV_VAR_NAME"` -- consulted ONLY at
+                # run_event() time, ONLY when the step has just failed AND
+                # that failure would otherwise block/fail this event (see
+                # the step-loop override check below). Consistent with the
+                # existing `protected_documents.override_env` config key
+                # (CLAUDE.md's DZP_ALLOW_* override registry) -- same shape,
+                # same "named env var, checked in code, never silent" idea.
+                # Validated here (load time) so a malformed value fails
+                # loudly at registry-load rather than silently evaluating
+                # falsy (or crashing os.environ.get()) deep inside a run.
+                override_env = step.get("override_env")
+                if override_env is not None and (
+                    not isinstance(override_env, str) or not override_env.strip()
+                ):
+                    raise RegistryError(
+                        f"Event {event_name!r} step {index} 'override_env' must be a "
+                        "non-empty string (an environment variable name)"
+                    )
+                # SEC-COORDREQUIRES-9.13.0-P3-005 (Megumi Tier 3 r2): the guard
+                # after this loop refuses `override_env` only on a step another
+                # step `requires`. A hand-edited registry could drop `requires`
+                # from the dependents and keep `override_env` on a step named
+                # resource-gate-wait, and the gate would stop gating. Refuse it
+                # BY NAME as well, so the no-bypass rule holds for any registry,
+                # not only the shipped one. (Same literal as the name test in
+                # _resolve_step_timeout() above.)
+                if step.get("name") == "resource-gate-wait" and override_env is not None:
+                    raise RegistryError(
+                        f"Event {event_name!r} step 'resource-gate-wait' (index {index}) "
+                        "cannot declare 'override_env' whether or not another step "
+                        "'requires' it: an override would suppress the failure the "
+                        "resource-admission gate exists to enforce "
+                        "(SEC-COORDREQUIRES-9.13.0-P3-005)"
                     )
                 # SEC-TRANSFER-9.11.0-009 (P3, CWE-693): `non_blocking: true`
                 # silently and completely neuters `required: true` at
@@ -162,6 +532,16 @@ class ScriptCoordinator:
                 # `required` is simply absent (defaulted later from the
                 # event's fail_soft setting) or explicitly `false` is not
                 # this contradiction and must load exactly as before.
+                # AMD10-53 (R6): 'passthrough_stdout' (if present) must be a
+                # boolean -- same fail-loud-at-load-time posture as the
+                # 'env'/'override_env' checks above, rather than silently
+                # coercing a truthy-but-wrong value (e.g. the string "yes")
+                # at run time.
+                passthrough_stdout = step.get("passthrough_stdout")
+                if passthrough_stdout is not None and not isinstance(passthrough_stdout, bool):
+                    raise RegistryError(
+                        f"Event {event_name!r} step {index} 'passthrough_stdout' must be a boolean"
+                    )
                 if step.get("required") is True and step.get("non_blocking") is True:
                     step_label = step.get("name", f"#{index}")
                     raise RegistryError(
@@ -182,6 +562,98 @@ class ScriptCoordinator:
                 # validated as a whole-event pass below.
                 if step.get("terminal_validator") is True:
                     terminal_validator_hits.append((index, step.get("name", f"#{index}")))
+
+                # AMD10-123 (ISS-CORTEXSKIPGATEBYPASS-9.13.0-001, Toji finding
+                # IMPL-002): `requires: [<step name>, ...]` declares that this
+                # step may be LAUNCHED only if every named step, run earlier in
+                # THIS event, finished with a raw success (or a successful
+                # detach). Enforced at run_event() time on the step's RAW
+                # status -- an override_env can never turn a failed prerequisite
+                # into a launch of its dependent. Validated here so a malformed
+                # or unsatisfiable declaration fails loudly at load time rather
+                # than silently never gating anything.
+                requires = step.get("requires")
+                step_label = step.get("name", f"#{index}")
+                if requires is not None:
+                    if (
+                        not isinstance(requires, list)
+                        or not requires
+                        or not all(isinstance(item, str) and item.strip() for item in requires)
+                    ):
+                        raise RegistryError(
+                            f"Event {event_name!r} step {step_label!r} (index {index}) "
+                            "'requires' must be a non-empty list of step names (strings)"
+                        )
+                    if step.get("terminal_validator") is True:
+                        raise RegistryError(
+                            f"Event {event_name!r} step {step_label!r} (index {index}) cannot "
+                            "combine 'requires' with 'terminal_validator: true' -- a terminal "
+                            "validator runs outside the gated step loop"
+                        )
+                    for prerequisite in requires:
+                        if prerequisite not in seen_step_names:
+                            raise RegistryError(
+                                f"Event {event_name!r} step {step_label!r} (index {index}) "
+                                f"'requires' names {prerequisite!r}, which is not an EARLIER "
+                                "step of the same event (a step can only require a step that "
+                                "runs before it, never itself or a later one)"
+                            )
+                        required_by.setdefault(prerequisite, str(step_label))
+                if isinstance(step.get("name"), str):
+                    seen_step_names.append(step["name"])
+
+            # AMD10-123 (ISS-CORTEXSKIPGATEBYPASS-9.13.0-001): a step that another
+            # step `requires` exists to GATE that step. If it could also carry an
+            # `override_env`, the override would suppress its failure and the gate
+            # would stop gating -- exactly the defect Toji IMPL-002 found in the
+            # three resource-gate-wait steps. Refuse the combination at load time,
+            # so the property is enforced by the registry loader, not by a comment.
+            for gate_step in steps:
+                gate_name = gate_step.get("name")
+                if not (isinstance(gate_name, str) and gate_name in required_by):
+                    continue
+                if gate_step.get("override_env") is not None:
+                    raise RegistryError(
+                        f"Event {event_name!r} step {gate_name!r} is a prerequisite of step "
+                        f"{required_by[gate_name]!r} (via 'requires') and therefore cannot "
+                        "declare 'override_env': an override would suppress the failure the "
+                        "prerequisite exists to enforce (ISS-CORTEXSKIPGATEBYPASS-9.13.0-001)"
+                    )
+                # SEC-COORDREQUIRES-9.13.0-P2-001 (Megumi Tier 3 F1): a prerequisite
+                # must be a step whose failure ALWAYS fails the event. If it were
+                # optional (`required` not explicitly true) or `non_blocking`, its
+                # failure would not fail the event; the dependent would be skipped
+                # and the dependent's own override_env would clear ITS failure flag,
+                # so the event would report success -- a failed admission laundered
+                # into an event-level success. Only an EXPLICIT `required: true`
+                # counts (an absent key defaults from the event's fail_soft setting,
+                # which a future edit could silently flip).
+                if gate_step.get("non_blocking"):
+                    raise RegistryError(
+                        f"Event {event_name!r} step {gate_name!r} is a prerequisite of step "
+                        f"{required_by[gate_name]!r} (via 'requires') and therefore cannot "
+                        "be 'non_blocking': its failure must always fail the event "
+                        "(SEC-COORDREQUIRES-9.13.0-P2-001)"
+                    )
+                if gate_step.get("required") is not True:
+                    raise RegistryError(
+                        f"Event {event_name!r} step {gate_name!r} is a prerequisite of step "
+                        f"{required_by[gate_name]!r} (via 'requires') and therefore must "
+                        "declare 'required: true': a prerequisite whose failure does not "
+                        "fail the event would let a dependent's override report success "
+                        "after a failed prerequisite (SEC-COORDREQUIRES-9.13.0-P2-001)"
+                    )
+                # SEC-COORDREQUIRES-9.13.0-P3-001 (Megumi Tier 3 F2): a detached step
+                # reports status "launched" the moment it is spawned. That proves a
+                # process started, not that it finished or passed, so it can never
+                # genuinely gate anything.
+                if gate_step.get("detach"):
+                    raise RegistryError(
+                        f"Event {event_name!r} step {gate_name!r} is a prerequisite of step "
+                        f"{required_by[gate_name]!r} (via 'requires') and therefore cannot "
+                        "be 'detach: true': a detached step only proves it was spawned, "
+                        "never that it finished or passed (SEC-COORDREQUIRES-9.13.0-P3-001)"
+                    )
 
             # IMPL-001: two invariants enforced here, at LOAD time, rather
             # than left to silently do the wrong thing at runtime:
@@ -265,10 +737,34 @@ class ScriptCoordinator:
 
         results: list[dict[str, Any]] = []
         success = True
+        # A14-1 (FEAT-CORTEXMANDATORY-9.13.0-001, USER ruling D83, 2026-09-06):
+        # per-event evidence trail of every break-glass override that fired
+        # this run -- persisted into project-state.json::script_orchestration
+        # via _event_summary() so a human/Toji reading orchestration history
+        # can see an override fired without grepping stderr logs.
+        overrides_used: list[dict[str, str]] = []
+        # AMD10-123 (ISS-CORTEXSKIPGATEBYPASS-9.13.0-001): per step name, whether
+        # EVERY execution of that name this event finished with a RAW success --
+        # the raw status, never the override-adjusted `failed` below, so an
+        # override can never satisfy a `requires`.
+        step_ok_by_name: dict[str, bool] = {}
 
         for step in steps:
-            step_result = self._dry_step_result(step) if dry_run else self._run_step(step, defaults)
+            unmet = self._unmet_requirements(step, step_ok_by_name)
+            if unmet:
+                # The prerequisite did not pass: the step is NOT LAUNCHED. This
+                # is checked before anything else and on the raw outcome, so it
+                # holds for fail-soft events (no loop break) and regardless of
+                # any override_env on the prerequisite or on this step.
+                step_result = self._skipped_step_result(step, unmet)
+            else:
+                step_result = self._dry_step_result(step) if dry_run else self._run_step(step, defaults)
             results.append(step_result)
+            step_name_key = str(step.get("name") or step["command"][0])
+            step_ok_by_name[step_name_key] = (
+                step_ok_by_name.get(step_name_key, True)
+                and step_result["status"] in ("success", "launched")
+            )
             required = bool(step.get("required", not event_fail_soft))
             # DESIGN-001 (Toji audit 2026-07-29): a step may opt out of the
             # EVENT-level fail-closed policy entirely via `non_blocking: true`.
@@ -294,8 +790,107 @@ class ScriptCoordinator:
             # spawn itself failing (status "failure", see _run_detached_step)
             # counts against the event.
             failed = step_result["status"] not in ("success", "launched")
+            # A14-1 (FEAT-CORTEXMANDATORY-9.13.0-001, USER ruling D83,
+            # 2026-09-06): a step's `override_env` (validated at
+            # load_registry() time -- see the RegistryError guard above) is
+            # consulted ONLY here, ONLY on an actual failure. This is the
+            # SINGLE choke point every session-lifecycle event already runs
+            # through, so pointing `override_env` at a different name in the
+            # yaml cannot silently change behavior without someone actually
+            # setting that named env var. Firing the override converts this
+            # step's failure into a recorded, loud, non-blocking pass: it can
+            # no longer mark the event failed or trigger a fail-closed break,
+            # but the raw step status/exit_code are left untouched (only the
+            # EVENT-level consequence of the failure is suppressed) so the
+            # evidence of what actually happened is never lost.
+            override_env = step.get("override_env")
+            if unmet:
+                # AMD10-123 (ISS-CORTEXSKIPGATEBYPASS-9.13.0-001): a step that was
+                # SKIPPED because a prerequisite did not pass is never "degraded
+                # to a pass" the way a failed Cortex step is. With the step's
+                # override_env set, the operator's authorization to skip the
+                # Cortex work is recorded loudly (stderr + overrides_used + the
+                # step result), but the PREREQUISITE's own failure is untouched
+                # and still fails the event -- the override cannot suppress a
+                # failed resource admission. Without the override the skipped
+                # step is itself a failure of the event.
+                failed = True
+                if override_env and os.environ.get(override_env, "").strip() == "1":
+                    failed = False
+                    step_result["override_used"] = True
+                    step_result["override_env"] = override_env
+                    step_result["warning"] = (
+                        f"step not launched: prerequisite {', '.join(unmet)} did not pass; "
+                        f"{override_env}=1 authorizes skipping this step but does NOT "
+                        "suppress the prerequisite's failure"
+                    )
+                    overrides_used.append(
+                        {
+                            "step": step.get("name", "?"),
+                            "override_env": override_env,
+                            "reason": "prerequisite-unmet:" + ",".join(unmet),
+                        }
+                    )
+                    print(
+                        f"OVERRIDE: event {event_name!r} step {step.get('name', '?')!r} "
+                        f"NOT LAUNCHED: prerequisite {', '.join(unmet)} did not pass and "
+                        f"{override_env}=1 is set, so this step is skipped. The override "
+                        "does NOT bypass a failed resource admission: the prerequisite's "
+                        "failure still fails this event "
+                        "(ISS-CORTEXSKIPGATEBYPASS-9.13.0-001)",
+                        file=sys.stderr,
+                    )
+                else:
+                    print(
+                        f"[SCRIPT-COORDINATOR] event {event_name!r} step "
+                        f"{step.get('name', '?')!r} NOT LAUNCHED: prerequisite "
+                        f"{', '.join(unmet)} did not pass. No override bypasses a failed "
+                        "prerequisite; fix the cause (e.g. a busy machine) and re-run.",
+                        file=sys.stderr,
+                    )
+            elif failed and override_env and os.environ.get(override_env, "").strip() == "1":
+                failed = False
+                step_result["override_used"] = True
+                step_result["override_env"] = override_env
+                step_result["warning"] = (
+                    f"step failed but {override_env}=1 is set; degraded to a "
+                    "recorded, non-blocking pass (D83 break-glass, "
+                    "FEAT-CORTEXMANDATORY-9.13.0-001)"
+                )
+                overrides_used.append({"step": step.get("name", "?"), "override_env": override_env})
+                print(
+                    f"OVERRIDE: event {event_name!r} step {step.get('name', '?')!r} "
+                    f"failed but {override_env}=1 is set; degrading to a loud, "
+                    "non-blocking pass (D83 break-glass, FEAT-CORTEXMANDATORY-9.13.0-001)",
+                    file=sys.stderr,
+                )
             if failed and (step_fail_closed or step_required):
                 success = False
+                # SEC-RECALLDENSEDL-9.13.0-P2-001 (Megumi Finding B,
+                # remediating AMD10-53): a step that declares override_env
+                # but was NOT overridden above (the "if failed and
+                # override_env and ...== '1'" branch did not fire), and
+                # whose failure is about to actually block/fail this event,
+                # should name that break-glass explicitly rather than
+                # leaving the operator to discover it by reading source or
+                # CLAUDE.md's override registry -- the SAME "name it
+                # instead of hiding it" idea cortex_trigger.py's own
+                # 'status'-step message already applies one layer down,
+                # generalized here to this single choke point so it
+                # benefits every override_env-bearing step (cortex-recall
+                # included), not just this one failure mode.
+                if override_env and not step_result.get("override_used") and not unmet:
+                    print(
+                        f"[SCRIPT-COORDINATOR] event {event_name!r} step "
+                        f"{step.get('name', '?')!r} failed "
+                        f"({step_result.get('status', '?')}) and is "
+                        "required/fail-closed. If this is a genuinely "
+                        "Cortex-unavailable install, the break-glass for "
+                        f"THIS single invocation is: set {override_env}=1 "
+                        "(per-command, never globally or in CI) -- see "
+                        "CLAUDE.md's override registry.",
+                        file=sys.stderr,
+                    )
                 if step_fail_closed:
                     break
             elif failed:
@@ -315,7 +910,14 @@ class ScriptCoordinator:
             "strict": strict,
             "dry_run": dry_run,
             "steps": results,
+            "overrides_used": overrides_used,
         }
+        # ISS-COORDSKIPFIELD-9.13.0-001: the skipped/failed index outcome as its OWN event-level field (the first
+        # step that reported one), present only when a step reported one.
+        for _step_result in results:
+            if _step_result.get("index_outcome"):
+                result["index_outcome"] = _step_result["index_outcome"]
+                break
 
         if not dry_run:
             self._record_result(result)
@@ -353,7 +955,61 @@ class ScriptCoordinator:
             result["steps"].append(validator_result)
 
         self._print_result(result, as_json=json_output)
+
+        # UI-74: last-step-only, fail-soft SIEM emission. Fires strictly
+        # AFTER _record_result() (and the terminal_validator step, if any)
+        # -- the true last actions of this event -- and ONLY for a genuine
+        # (non-dry-run) run of a release-gate event. See
+        # _emit_release_gate_siem_event()'s own docstring for the
+        # orchestration-verdict-vs-per-check design rationale.
+        if not dry_run and event_name in _RELEASE_GATE_EVENTS:
+            self._emit_release_gate_siem_event(event_name, success)
+
         return 0 if success else 1
+
+    def _emit_release_gate_siem_event(self, event_name: str, success: bool) -> None:
+        """UI-74: emit ONE `gate.result` SIEM event describing THIS RUN's own
+        aggregate verdict for a release-gate event (SIEM design §5.1
+        `release_gate` row: "After each pre-release/pre-publish gate step").
+
+        DESIGN CHOICE, DISCLOSED (task-UI-74-report.md §2): one event per gate
+        RUN, not one event per individual step (`validate-protocol`,
+        `assert-version`, `check-notice-presence`, ...). Every step already
+        has its own pass/fail outcome captured in
+        `project-state.json::script_orchestration` (via `_record_result()`,
+        called just before this method), and at least one step
+        (`validate-protocol.py`) is itself an independently-wired
+        `protocol_validation` SIEM emitter. Re-emitting each step a second
+        time from here would be per-check spam against a SIEM feed whose
+        whole point is a small number of high-signal events -- the
+        ORCHESTRATION layer's own terminal verdict (this method) IS
+        `release_gate`'s "gate result" per SIEM design §5.1's own framing
+        ("Runs as: dzp-publish / CI process" -- this coordinator, via
+        `dzp.py event pre-release`/`pre-publish`, literally is that process).
+
+        Called ONLY for `event_name in _RELEASE_GATE_EVENTS`, ONLY on a
+        genuine (non-dry-run) run, and ONLY after `_record_result()` has
+        already persisted this run's own outcome -- an emission failure here
+        must never be able to affect what gets recorded. Never raises: wraps
+        the call in its own try/except on top of `siem_emit.emit()`'s
+        internal fail-soft boundary (SIEM design §5.4), so even a call-site
+        failure (e.g. a test/patch that replaces `emit` itself with a raiser,
+        bypassing `emit()`'s own catch) can never propagate into
+        `run_event()`'s return value.
+        """
+        if _siem_emit is None:
+            return
+        try:
+            _siem_emit.emit(
+                event_class="gate",
+                type="gate.result",
+                severity="info" if success else "error",
+                source_component="release_gate",
+                outcome="pass" if success else "fail",
+                repo_root=self.repo_root,
+            )
+        except Exception:
+            pass
 
     def status(self, *, json_output: bool = False) -> int:
         """Print coordinator registry and last-run status."""
@@ -412,7 +1068,23 @@ class ScriptCoordinator:
                 if target is None:
                     continue
                 if not target.exists():
-                    errors.append(f"{event_name}/{step.get('name', command[0])}: missing {self._display(target)}")
+                    if self._is_unshipped_maintainer_target(target):
+                        # BUG-DOCTORCONSUMERNOISE-9.13.0-001: scripts/distro/** is
+                        # maintainer-only tooling that is intentionally never
+                        # shipped. On a consumer install (no scripts/distro/
+                        # directory at all) a step targeting it is an expected
+                        # absence, not a defect. A maintainer tree (directory
+                        # present) with a missing file stays an error below.
+                        checks.append(
+                            f"{event_name}/{step.get('name', command[0])}: "
+                            f"maintainer-only, not shipped ({self._display(target)})"
+                        )
+                    else:
+                        note = ""
+                        if self._maintainer_assumed and rel_is_distro(target, self):
+                            note = (" (git could not answer, so this install was assumed to be a "
+                                    "maintainer tree; run doctor where git works to confirm)")
+                        errors.append(f"{event_name}/{step.get('name', command[0])}: missing {self._display(target)}{note}")
                 elif not self._is_inside_repo(target):
                     errors.append(f"{event_name}/{step.get('name', command[0])}: target escapes repo")
                 else:
@@ -420,6 +1092,8 @@ class ScriptCoordinator:
 
         if os.environ.get("DZP_AGENT", "").lower() == "gojo":
             warnings.append("DZP_AGENT=gojo is advisory only; it is not used as an authorization boundary")
+
+        warnings.extend(self._commit_msg_hook_findings())
 
         payload = {
             "status": "error" if errors else ("warning" if warnings else "ok"),
@@ -439,12 +1113,91 @@ class ScriptCoordinator:
                 print(f"error: {item}")
         return 1 if errors else 0
 
+    def _commit_msg_hook_findings(self) -> list[str]:
+        """AMD10-133 (ISS-COMMITMSGRESULT-9.13.0-001, Sukuna: 'nothing verifies
+        commit-msg is installed'): on a MAINTAINER tree only, report when the
+        commit-message result-trace hook is not installed in this clone's hooks
+        directory, or is stale against scripts/git-hooks/commit-msg. The hook
+        source is pruned from published distributions, so a consumer install
+        (no source) reports nothing. Warnings only -- never fails doctor."""
+        src = self.repo_root / "scripts" / "git-hooks" / "commit-msg"
+        if not src.is_file() or not self._has_maintainer_marker():
+            return []
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(self.repo_root), "rev-parse", "--path-format=absolute",
+                 "--git-path", "hooks/commit-msg"],
+                capture_output=True, text=True, timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return ["commit-msg result-trace hook: could not ask git where hooks live, so install state is UNKNOWN"]
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return ["commit-msg result-trace hook: not a git work tree, so install state is UNKNOWN"]
+        dest = Path(proc.stdout.strip())
+        fix = "run scripts/install-git-hooks.sh (or .ps1) to install it"
+        if not dest.is_file():
+            return [f"commit-msg result-trace hook is not installed ({dest}); quoted test results in commit messages are NOT being traced -- {fix}"]
+        try:
+            want = src.read_bytes().replace(b"\r\n", b"\n")
+            have = dest.read_bytes().replace(b"\r\n", b"\n")
+        except OSError as exc:
+            return [f"commit-msg result-trace hook: could not read it ({exc}); install state is UNKNOWN"]
+        if want != have:
+            return [f"commit-msg result-trace hook is stale against scripts/git-hooks/commit-msg ({dest}) -- {fix}"]
+        return []
+
     # P2-b (Megumi Tier-3 bundle review, v9.10.1): scripts/distro/** is
     # intentionally maintainer-only tooling that never ships in the public
     # distro (see scripts/distro/distro.gitignore + publish-manifest.yaml).
     # Used by _missing_script_diagnostic() to distinguish that specific,
     # documented case from any other missing script.
     _DISTRO_MAINTAINER_ONLY_PREFIX = "scripts/distro/"
+
+    def _is_unshipped_maintainer_target(self, target: Path) -> bool:
+        """True when `target` is a missing scripts/distro/** path on an install
+        that has no scripts/distro/ directory at all (a consumer install; the
+        directory is maintainer-only and never ships). False for every other
+        missing path, including a missing file inside an existing
+        scripts/distro/ (a real defect on a maintainer tree)."""
+        try:
+            rel = target.resolve().relative_to(self.repo_root).as_posix()
+        except ValueError:
+            return False
+        if not rel.startswith(self._DISTRO_MAINTAINER_ONLY_PREFIX):
+            return False
+        return not self._has_maintainer_marker()
+
+    _MAINTAINER_MARKER = "scripts/distro/publish-manifest.yaml"
+    # Set when git could not answer on a git checkout and maintainer was ASSUMED
+    # (so the doctor error can say so instead of looking like a plain missing file).
+    _maintainer_assumed = False
+
+    def _has_maintainer_marker(self) -> bool:
+        """BUG-DOCTORDISTROBOUNDARY-9.13.0-001: positive evidence that this is the
+        maintainer (dev) tree, not a consumer install. The marker is the same one
+        the pre-commit hook's bug-report intake gate uses: scripts/distro/
+        publish-manifest.yaml, git-tracked dev tooling that a genuine consumer
+        install never receives. Absence of scripts/distro/ alone proves nothing,
+        because a maintainer tree that lost the directory would then look like a
+        consumer, so the marker is looked up in two places that fail differently:
+        the working-tree file, and git's index (which survives the directory being
+        deleted). If git cannot answer but this is a git checkout, assume
+        maintainer (loud) rather than consumer (quiet)."""
+        if (self.repo_root / self._MAINTAINER_MARKER).is_file():
+            return True
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(self.repo_root), "ls-files", "--", self._MAINTAINER_MARKER],
+                capture_output=True, text=True, timeout=10,
+            )
+            if proc.returncode == 0:
+                return bool(proc.stdout.strip())
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if (self.repo_root / ".git").exists():
+            self._maintainer_assumed = True
+            return True
+        return False
 
     def _missing_script_diagnostic(self, command: list[str]) -> str | None:
         """Return a clear diagnostic message if `command` targets a script
@@ -509,7 +1262,13 @@ class ScriptCoordinator:
         if step.get("detach"):
             return self._run_detached_step(name, command)
 
-        timeout = int(step.get("timeout_seconds", defaults.get("timeout_seconds", 30)))
+        # ISS-CORTEXCEILINGTUNABLE-9.13.0-001 (AMD15-2, USER ruling D119): a
+        # 'cortex-medium' step's applied timeout honors
+        # protocol.config.yaml's cortex.index_timeout_seconds override, if
+        # configured -- see _resolve_step_timeout()'s docstring. (AMD10-99: the
+        # required 'cortex-recall' step likewise honors
+        # cortex.recall_timeout_seconds.)
+        timeout = int(self._resolve_step_timeout(step, defaults))
         env = os.environ.copy()
         for key, value in step.get("env", {}).items():
             env[str(key)] = str(value)
@@ -518,6 +1277,16 @@ class ScriptCoordinator:
         # the child's own I/O layer use UTF-8 instead of the OS default, e.g.
         # cp1252 on Windows) AND our capture side (encoding= / errors=).
         env.setdefault("PYTHONUTF8", "1")
+        # AMD10-53 (R6, ISS-COORDOUTPUTDROP-9.13.0-001): a step may opt out of
+        # the OUTPUT_LIMIT truncation for its own captured stdout via
+        # `passthrough_stdout: true` -- both the printed (non-JSON) form and
+        # the persisted-in-THIS-dict --json form read from the SAME `stdout`
+        # value, so exempting it here covers both without a second code path.
+        # stderr is NEVER exempted (out of this row's scope; truncation there
+        # is unchanged). project-state.json's persisted summary
+        # (_event_summary(), below) never includes stdout at all regardless
+        # of this flag -- confirmed unaffected by this change.
+        passthrough_stdout = bool(step.get("passthrough_stdout", False))
         started = time.monotonic()
         try:
             proc = subprocess.run(
@@ -532,15 +1301,23 @@ class ScriptCoordinator:
                 shell=False,
             )
             status = "success" if proc.returncode == 0 else "failure"
-            return {
+            step_result = {
                 "name": name,
                 "command": self._display_command(command),
                 "status": status,
                 "exit_code": proc.returncode,
                 "duration_seconds": round(time.monotonic() - started, 3),
-                "stdout": self._compact(proc.stdout),
+                "stdout": self._compact(proc.stdout, passthrough=passthrough_stdout),
                 "stderr": self._compact(proc.stderr),
             }
+            # ISS-COORDSKIPFIELD-9.13.0-001: read from the RAW stderr, before the output limit can cut the line.
+            # SEC-OUTCOMELINEFORGE-9.13.0-P3-001: and only for the step that runs cortex_trigger.py.
+            outcome_match = (
+                _INDEX_OUTCOME_LINE_RE.search(proc.stderr or "") if self._is_trigger_command(command) else None
+            )
+            if outcome_match:
+                step_result["index_outcome"] = outcome_match.group(1)
+            return step_result
         except subprocess.TimeoutExpired as exc:
             return {
                 "name": name,
@@ -548,7 +1325,7 @@ class ScriptCoordinator:
                 "status": "timeout",
                 "exit_code": None,
                 "duration_seconds": round(time.monotonic() - started, 3),
-                "stdout": self._compact(exc.stdout),
+                "stdout": self._compact(exc.stdout, passthrough=passthrough_stdout),
                 "stderr": self._compact(exc.stderr),
                 "timeout_seconds": timeout,
             }
@@ -686,6 +1463,34 @@ class ScriptCoordinator:
             log_file.flush()
             subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT, **kwargs)
 
+    @staticmethod
+    def _unmet_requirements(step: dict[str, Any], step_ok_by_name: dict[str, bool]) -> list[str]:
+        """AMD10-123 (ISS-CORTEXSKIPGATEBYPASS-9.13.0-001): names from this step's
+        `requires` that did NOT finish with a raw success earlier in this event --
+        failed, timed out, or were themselves skipped. A name with no recorded
+        result counts as unmet (fail closed). Empty list means the step may launch."""
+        requires = step.get("requires")
+        if not requires:
+            return []
+        return [name for name in requires if not step_ok_by_name.get(name, False)]
+
+    def _skipped_step_result(self, step: dict[str, Any], unmet: list[str]) -> dict[str, Any]:
+        """Result for a step that was NOT launched because a `requires` prerequisite
+        did not pass. status "skipped" is never "success"/"launched", so it can
+        never satisfy a further `requires` and is recorded as a non-pass."""
+        command = self._normalize_command(step["command"])
+        reason = "prerequisite did not pass: " + ", ".join(unmet)
+        return {
+            "name": str(step.get("name") or step["command"][0]),
+            "command": self._display_command(command),
+            "status": "skipped",
+            "exit_code": None,
+            "duration_seconds": 0.0,
+            "stdout": "",
+            "stderr": "",
+            "skipped_reason": reason,
+        }
+
     def _dry_step_result(self, step: dict[str, Any]) -> dict[str, Any]:
         command = self._normalize_command(step["command"])
         return {
@@ -702,6 +1507,15 @@ class ScriptCoordinator:
         if command[0] in {"python", "python3"}:
             return [sys.executable] + command[1:]
         return command
+
+    def _is_trigger_command(self, command: list[str]) -> bool:
+        """True when `command` runs cortex_trigger.py (the only producer of the index-outcome line). Same
+        normalisation as every other command check, so `python <path>` and an absolute interpreter path both match."""
+        try:
+            target = self._command_target(command)
+        except (OSError, ValueError, IndexError):
+            return False
+        return target is not None and target.name == _TRIGGER_SCRIPT_NAME
 
     def _command_target(self, command: list[str]) -> Path | None:
         normalized = self._normalize_command(command)
@@ -750,9 +1564,31 @@ class ScriptCoordinator:
                     "status": step["status"],
                     "exit_code": step["exit_code"],
                     "duration_seconds": step.get("duration_seconds"),
+                    **(
+                        {"override_used": True, "override_env": step["override_env"]}
+                        if step.get("override_used")
+                        else {}
+                    ),
+                    # AMD10-123: why a step was not launched (status "skipped").
+                    **(
+                        {"skipped_reason": step["skipped_reason"]}
+                        if step.get("skipped_reason")
+                        else {}
+                    ),
+                    # ISS-COORDSKIPFIELD-9.13.0-001: the step's own skipped/failed index outcome.
+                    **(
+                        {"index_outcome": step["index_outcome"]}
+                        if step.get("index_outcome")
+                        else {}
+                    ),
                 }
                 for step in result["steps"]
             ],
+            # A14-1 (FEAT-CORTEXMANDATORY-9.13.0-001): event-level evidence
+            # trail of every break-glass override that fired this run.
+            "overrides_used": result.get("overrides_used", []),
+            # ISS-COORDSKIPFIELD-9.13.0-001: event-level skipped/failed index outcome (absent when none).
+            **({"index_outcome": result["index_outcome"]} if result.get("index_outcome") else {}),
         }
 
     def _load_project_state(self) -> dict[str, Any]:
@@ -772,13 +1608,32 @@ class ScriptCoordinator:
             json.dump(state, handle, indent=2)
             handle.write("\n")
 
-    def _print_result(self, result: dict[str, Any], *, as_json: bool) -> None:
+    def _print_result(self, result: dict[str, Any], *, as_json: bool, stream: Any = None) -> None:
+        """Print this event's result. `stream` defaults to `sys.stdout` (the
+        real invocation path); tests may pass a fake stream directly to
+        exercise encoding-failure recovery without monkeypatching global
+        state. Every print goes through `_safe_print()`
+        (ISS-COORDPRINTCRASH-9.13.0-001): a destination-codec encoding
+        failure here must never raise, because it runs strictly AFTER
+        `_record_result()` has already persisted this event's outcome --
+        see `run_event()`."""
         if as_json:
-            print(json.dumps(result, indent=2))
+            _safe_print(json.dumps(result, indent=2), file=stream)
             return
-        print(f"event {result['event']}: {result['status']}")
+        _safe_print(f"event {result['event']}: {result['status']}", file=stream)
         for step in result["steps"]:
-            print(f"  {step['name']}: {step['status']} ({step['exit_code']})")
+            _safe_print(f"  {step['name']}: {step['status']} ({step['exit_code']})", file=stream)
+            # AMD10-53 (R6, ISS-COORDOUTPUTDROP-9.13.0-001): print each step's
+            # own captured stdout beneath its status line -- previously this
+            # method printed ONLY the status line, so a session-start recall's
+            # actual output never reached the invoking agent in non-JSON mode
+            # at all (Sukuna's diagnosis finding 2). Indented for readability;
+            # a step with no captured stdout (empty string, e.g. a detached
+            # step) prints nothing extra.
+            stdout = step.get("stdout")
+            if stdout:
+                for line in stdout.splitlines():
+                    _safe_print(f"    {line}", file=stream)
 
     def _display_command(self, command: list[str]) -> list[str]:
         display = []
@@ -803,13 +1658,18 @@ class ScriptCoordinator:
         except ValueError:
             return False
 
-    def _compact(self, value: str | bytes | None) -> str:
+    def _compact(self, value: str | bytes | None, *, passthrough: bool = False) -> str:
+        """AMD10-53 (R6): `passthrough=True` skips the OUTPUT_LIMIT
+        truncation entirely (still strips leading/trailing whitespace) --
+        used ONLY for a step's own `passthrough_stdout: true` yaml flag.
+        Default unchanged for every existing caller (stderr, and stdout on
+        every step that does not opt in)."""
         if value is None:
             return ""
         if isinstance(value, bytes):
             value = value.decode("utf-8", errors="replace")
         value = value.strip()
-        if len(value) <= OUTPUT_LIMIT:
+        if passthrough or len(value) <= OUTPUT_LIMIT:
             return value
         return value[:OUTPUT_LIMIT] + "...[truncated]"
 

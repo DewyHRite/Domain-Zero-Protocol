@@ -53,3 +53,30 @@ __pycache__/
 # .protocol-state/backups/ (protocol/yuuji.agent.md); this entry protects installs that already
 # created the old directory under the previous instructions.
 /backups/
+
+# BUG-SETTINGSGITIGNORE-9.13.0-001: .claude/settings.template.json tells the consumer to copy it to
+# .claude/settings.json "(which is gitignored)". It was not, so personal hook/permission settings
+# could be committed. The shipped template stays trackable.
+.claude/settings.json
+.claude/settings.local.json
+
+# AMD10-129 r1 (Megumi): the install steps create .protocol-state/session-state.json from the template and
+# it accumulates work-session history; a consumer must not commit it. The .template.json stays trackable.
+.protocol-state/session-state.json
+
+# ISS-DISTROIGNOREKEY-9.13.0-001: per-install runtime secrets and private handoff data that shipped code writes.
+# The dev .gitignore already ignores each of these; the template missed them, so a consumer's `git add -A`
+# could have committed the write-attestation HMAC key or a private /session transfer brief. The attestation
+# MODULE (.protocol-state/attestation.py) still ships; only the three generated files are ignored.
+.protocol-state/.attestation.key
+.protocol-state/.attestation.json
+.protocol-state/.attestation.lock
+# /session transfer artifacts (regenerable derived state, deliberately not protected documents).
+.protocol-state/session-handoff.md
+.protocol-state/session-handoff.INCOMPLETE
+.protocol-state/session-handoff-notes.md
+.protocol-state/handoff-notes-archive/
+.protocol-state/archive/handoff/
+# Cortex local config layer: holds an absolute data_dir path containing the user name; shipped docs
+# (docs/guides/CORTEX_DATA_SAFETY.md) tell the consumer it is git-ignored.
+.protocol-state/brain/brain.config.local.yaml

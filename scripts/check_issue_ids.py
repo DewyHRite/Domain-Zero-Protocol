@@ -184,6 +184,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -203,6 +204,11 @@ from idgov import engine, grammar, registry  # noqa: E402
 DEFAULT_REGISTRY_PATH = ".protocol-state/issue-registry.jsonl"
 OVERRIDE_ENV = "DZP_ALLOW_ISSUE_ID_OVERRIDE"
 DEFAULT_CI_BASE_REF = "origin/main"
+
+# Maintainer-only archive of 29 E5 occurrences present at the 9.13.0 baseline.
+# Pin the manifest so adding or replacing an entry requires a gate-code review.
+_LEGACY_E5_MANIFEST = Path("scripts/distro/idgov_legacy_e5.json")
+_LEGACY_E5_MANIFEST_SHA256 = "b23f273eb0553dfca15e14cb80b4155a97beb0f0066070a9fc02dce013fe6119"
 
 # E4/E5/E6 -- hardcoded fallback defaults, config-ready. E7's
 # load_issue_governance_settings() sources these from protocol.config.yaml's
@@ -274,9 +280,16 @@ _MAX_CONFIG_BYTES = 1_000_000
 @dataclass(frozen=True)
 class IssueGovernanceSettings:
     """Effective issue_governance settings, resolved from protocol.config.yaml
-    (or the hardcoded module-constant fallbacks on any config problem)."""
+    (or the hardcoded module-constant fallbacks on any config problem).
+
+    `enabled` here is the EFFECTIVE, already-combined value (raw `enabled`
+    AND NOT `opt_out` -- ISS-IDGOVDEFAULT-9.13.0-001, D154/D155). `opt_out` is
+    also exposed on its own so a caller/test can distinguish "disabled via
+    enabled: false" from "disabled via opt_out: true" (see the two distinct
+    stderr messages in main() below)."""
 
     enabled: bool
+    opt_out: bool
     registry_path: str
     families: tuple[str, ...]
     corpus_paths: tuple[str, ...]
@@ -420,6 +433,7 @@ def load_issue_governance_settings(
             "defaults (enforcement remains ACTIVE, not disabled)."
         )
         enabled = True
+        opt_out = False
         registry_path = DEFAULT_REGISTRY_PATH
         families = engine_families
         corpus_paths = DEFAULT_CORPUS_PATHS
@@ -429,6 +443,15 @@ def load_issue_governance_settings(
         toji_self_reference_exemption = DEFAULT_TOJI_SELF_REFERENCE_EXEMPTION
     else:
         enabled = bool(block.get("enabled", True))
+        # ISS-IDGOVDEFAULT-9.13.0-001 (D154/D155): `opt_out` is the ONLY
+        # supported way to keep the gate off under the new default-on
+        # posture. Resolved with a STRICT identity check
+        # (`is True`), the OPPOSITE fail-safe direction from `enabled`'s own
+        # `bool()` coercion above -- a malformed/non-bool value (a string, a
+        # number, a list) must never be treated as an opt-out, or a config
+        # typo would silently disable enforcement forever. Only the literal
+        # YAML `true` (Python `True`) counts.
+        opt_out = block.get("opt_out", False) is True
         registry_path = str(block.get("registry_path") or DEFAULT_REGISTRY_PATH)
         families = _validated_str_tuple(block.get("families"), engine_families)
         corpus_paths = _validated_str_tuple(block.get("corpus_paths"), DEFAULT_CORPUS_PATHS)
@@ -461,7 +484,8 @@ def load_issue_governance_settings(
     warnings.extend(_corpus_escape_overlap_warnings(corpus_paths, escape_path_excludes))
 
     return IssueGovernanceSettings(
-        enabled=enabled,
+        enabled=(enabled and not opt_out),
+        opt_out=opt_out,
         registry_path=registry_path,
         families=families,
         corpus_paths=corpus_paths,
@@ -1090,10 +1114,25 @@ def _declared_finding_ids(candidate: Optional[bytes]) -> set[str]:
     }
 
 
+def _legacy_e5_occurrences(repo_root: Path) -> dict[tuple[str, int, str], str]:
+    """Load the exact path, line, token, and content pins for historical E5 findings."""
+    try:
+        manifest = (repo_root / _LEGACY_E5_MANIFEST).read_bytes().replace(b"\r\n", b"\n")
+    except FileNotFoundError:
+        return {}  # Consumers have no historical exemptions.
+    if hashlib.sha256(manifest).hexdigest() != _LEGACY_E5_MANIFEST_SHA256:
+        raise ValueError("historical E5 manifest SHA-256 does not match its gate pin")
+    return {
+        (path, line, token): digest
+        for path, line, token, digest in json.loads(manifest)["occurrences"]
+    }
+
+
 def _iter_corpus_citations(
     repo_root: Path, corpus_paths: tuple[str, ...], *, ci: bool, ci_base_ref: str,
     escape_path_excludes: tuple[str, ...] = DEFAULT_ESCAPE_PATH_EXCLUDES,
     compute_toji_declarations: bool = False,
+    legacy_e5_occurrences: Optional[dict[tuple[str, int, str], str]] = None,
 ) -> tuple[list[tuple[str, int, str]], dict[str, set[str]]]:
     """Scan the ADDED, escape-filtered lines of each resolved corpus target
     (SEC-IDGOV-E-002: exact paths + glob-expanded changed files) for
@@ -1123,6 +1162,7 @@ def _iter_corpus_citations(
     targets = _resolve_corpus_targets(
         repo_root, corpus_paths, escape_path_excludes, ci=ci, ci_base_ref=ci_base_ref,
     )
+    remaining_legacy_e5 = dict(legacy_e5_occurrences or {})
     for path in targets:
         baseline, candidate = _baseline_and_candidate(repo_root, path, ci=ci, ci_base_ref=ci_base_ref)
         if candidate is None:
@@ -1147,7 +1187,13 @@ def _iter_corpus_citations(
         for offset, fragment in fragments:
             line_no = start_line_no + offset
             for token in _extract_id_tokens(fragment):
-                citations.append((path, line_no, token))
+                occurrence = (path, line_no, token)
+                digest = remaining_legacy_e5.pop(occurrence, None)
+                if digest is not None and digest == hashlib.sha256(
+                    added[offset].encode("utf-8")
+                ).hexdigest():
+                    continue
+                citations.append(occurrence)
     return citations, declared_by_path
 
 
@@ -1284,6 +1330,7 @@ def check_malformed_id_block(
         repo_root, corpus_paths, ci=ci, ci_base_ref=ci_base_ref,
         escape_path_excludes=escape_path_excludes,
         compute_toji_declarations=toji_self_reference_exemption,
+        legacy_e5_occurrences=_legacy_e5_occurrences(repo_root),
     )
     violations: list[str] = []
     for (p, ln, t) in citations:
@@ -1325,6 +1372,75 @@ def _run_checks(
             toji_self_reference_exemption=toji_self_reference_exemption,
         ))
     return violations
+
+
+# ---------------------------------------------------------------------------
+# SIEM emission (UI-73, SIEM design docs/superpowers/specs/2026-08-10-siem-
+# integration-design-megumi.md §5.1/§5.4) -- LAST STEP ONLY, purely additive,
+# fail-soft. main() below has several distinct return points, each already a
+# real, finalized, already-printed pass/blocked/overridden/fail verdict; one
+# call to this helper is inserted immediately before each of those `return`
+# statements. The `not settings.enabled` early-return (config-disabled
+# no-op skip) is deliberately NOT instrumented -- it is not a gate verdict at
+# all, and issue_governance is disabled by default, so instrumenting it would
+# emit a `gate.result` on essentially every commit in every install that has
+# never opted in to this still-pending-go-live feature. Disclosed scoping
+# decision, mirrors the equivalent "not a git repository -- skipping" skip in
+# the sibling precommit_guard/secret_scan gates, which are likewise not
+# instrumented.
+#
+# The import of scripts/siem_emit.py is wrapped in its OWN try/except here, a
+# second, belt-and-suspenders guard layered on top of siem_emit.emit()'s own
+# internal catch-all (see that module's D3): a missing or broken shim must
+# never affect this gate's exit code or output, and a broken IMPORT happens
+# before emit()'s own fail-soft boundary would ever run.
+# ---------------------------------------------------------------------------
+
+
+def _siem_emit_idgov_gate_event(
+    repo_root: Optional[Path], *, outcome: str, override_name: Optional[str] = None,
+) -> None:
+    """Emit one `gate.result` event for this run's final verdict ("pass" |
+    "blocked" | "overridden" | "fail" -- "fail" is used for this gate's own
+    internal-error paths, e.g. a config/git-plumbing exception, which is a
+    distinct condition from a genuine registry violation). When
+    `override_name` is given (the DZP_ALLOW_* env var name that actually
+    fired this run -- e.g. `DZP_ALLOW_ISSUE_ID_OVERRIDE`, or its
+    config-customized `override_env` equivalent), also emit a
+    `gate.override_used` event. Silent no-op on any failure -- see the
+    fail-soft note above. `repo_root` may be None (e.g. the "could not
+    resolve a git repository toplevel" path below never resolved one) --
+    siem_emit.emit()'s own best-effort discovery handles that gracefully."""
+    try:
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import siem_emit  # local import: this gate stays importable even if
+
+        severity = "info" if outcome == "pass" else "warning"
+        siem_emit.emit(
+            event_class="gate",
+            type="gate.result",
+            severity=severity,
+            source_component="idgov_gate",
+            repo_root=repo_root,
+            outcome=outcome,
+        )
+        if override_name is not None:
+            siem_emit.emit(
+                event_class="gate",
+                type="gate.override_used",
+                severity="warning",
+                source_component="idgov_gate",
+                repo_root=repo_root,
+                outcome="overridden",
+                override_reason=override_name,
+            )
+    except Exception:
+        # Fail-soft (SIEM design §5.4): an emission failure of any kind --
+        # missing/broken siem_emit.py, an unwritable staging path, a
+        # validation error -- must never affect this gate's own verdict.
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -1394,6 +1510,9 @@ def main(
                         "issue-registry gate for this invocation.",
                         file=sys.stderr,
                     )
+                    _siem_emit_idgov_gate_event(
+                        repo_root, outcome="overridden", override_name=OVERRIDE_ENV,
+                    )
                     return 0
                 print(
                     "[idgov-gate] BLOCKED (fail-closed): could not resolve a git repository "
@@ -1402,22 +1521,36 @@ def main(
                     "genuine non-repository invocation.",
                     file=sys.stderr,
                 )
+                _siem_emit_idgov_gate_event(repo_root, outcome="blocked")
                 return 1
 
         settings = load_issue_governance_settings(repo_root, config_path)
     except Exception as e:  # noqa: BLE001 -- fail-CLOSED: never warn-then-pass
         print(f"[idgov-gate] INTERNAL ERROR (fail-closed, blocking): {e}", file=sys.stderr)
+        _siem_emit_idgov_gate_event(repo_root, outcome="fail")
         return 1
 
     for warning in settings.warnings:
         print(warning, file=sys.stderr)
 
     if not settings.enabled:
-        print(
-            "[idgov-gate] DISABLED via config (issue_governance.enabled=false) "
-            "— skipping issue-id registry gate",
-            file=sys.stderr,
-        )
+        # ISS-IDGOVDEFAULT-9.13.0-001: name the ACTUAL key that disabled the
+        # gate -- `opt_out: true` (the new, only-supported off switch) is a
+        # meaningfully different operator story from a literal
+        # `enabled: false`, and a stderr message claiming the wrong one is
+        # actively misleading during troubleshooting.
+        if settings.opt_out:
+            print(
+                "[idgov-gate] DISABLED via config (issue_governance.opt_out=true) "
+                "— skipping issue-id registry gate",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "[idgov-gate] DISABLED via config (issue_governance.enabled=false) "
+                "— skipping issue-id registry gate",
+                file=sys.stderr,
+            )
         return 0
 
     registry_path = args.registry or settings.registry_path
@@ -1472,9 +1605,11 @@ def main(
         )
     except Exception as e:  # noqa: BLE001 -- fail-CLOSED: never warn-then-pass
         print(f"[idgov-gate] INTERNAL ERROR (fail-closed, blocking): {e}", file=sys.stderr)
+        _siem_emit_idgov_gate_event(repo_root, outcome="fail")
         return 1
 
     if not violations:
+        _siem_emit_idgov_gate_event(repo_root, outcome="pass")
         return 0
 
     bullet = "\n".join(f"    - {v}" for v in violations)
@@ -1491,6 +1626,7 @@ def main(
             f"(e.g. `{override_env}=1 git commit ...`) — do not export it globally in CI.",
             file=sys.stderr,
         )
+        _siem_emit_idgov_gate_event(repo_root, outcome="overridden", override_name=override_env)
         return 0
 
     print(
@@ -1500,6 +1636,7 @@ def main(
         f"   Authorized exception? Re-run with {override_env}=1.",
         file=sys.stderr,
     )
+    _siem_emit_idgov_gate_event(repo_root, outcome="blocked")
     return 1
 
 
