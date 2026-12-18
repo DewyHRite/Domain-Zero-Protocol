@@ -64,6 +64,29 @@ SCHEMA_FILE = PROJECT_ROOT / "protocol" / "validation-rules.yaml"
 STATE_DIR = PROJECT_ROOT / ".protocol-state"
 VALIDATION_STATE_FILE = STATE_DIR / "validation" / "validation-state.json"
 
+# BUG-VALIDATEFRESHCRITICAL-9.13.0-001: files the validator or the session
+# lifecycle create at RUNTIME. No install step creates them (only .template
+# copies ship), so on a fresh clone their absence is the normal state and must
+# not be reported as a CRITICAL missing file. project-state.json ships and is
+# NOT in this set: its absence stays loud.
+RUNTIME_CREATED_STATE_FILES = frozenset({
+    "session-state.json",
+    "validation/validation-state.json",
+    "snapshots/snapshot-manifest.json",
+})
+
+
+def _utc_now_rfc3339() -> str:
+    """Current UTC time as RFC 3339 (`...Z`).
+
+    BUG-VALIDATETIMESTAMP-9.13.0-001: `datetime.now(timezone.utc).isoformat()`
+    already ends in `+00:00`; appending `'Z'` produced `...+00:00Z`, a double
+    offset that is not valid RFC 3339 / ISO 8601 and that strict parsers
+    reject. Normalise the offset to `Z` instead of stacking one on the other.
+    """
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 # FEAT-IDGOV-001 Phase G3: issue-id registry JSONL (module constant, mirrors
 # VALIDATION_STATE_FILE's shape so tests can monkeypatch it the same way --
 # see tests/test_validate_protocol_issue_registry.py).
@@ -105,6 +128,31 @@ except (ImportError, OSError, SyntaxError):
     sys.modules.pop(_ATTESTATION_MODULE_NAME, None)
     _attestation = None
     _ATTESTATION_AVAILABLE = False
+
+# UI-74 (v9.13.0): lazy, guarded SIEM emission shim (SIEM design
+# docs/superpowers/specs/2026-08-10-siem-integration-design-megumi.md §5.1
+# "protocol_validation" row + §5.4 fail-soft contract). Loaded the SAME way
+# as the `_attestation` shim immediately above (importlib.util
+# spec-from-path, since `scripts/siem_emit.py` is a stdlib-only sibling
+# module this script does not otherwise depend on). Absence, a broken shim,
+# or ANY failure inside it must never break `--check`/`--fix` -- see the
+# emit call near the end of `main()`, which is independently wrapped in its
+# own try/except on top of `siem_emit.emit()`'s own internal fail-soft
+# boundary (belt-and-braces, SIEM design §5.4 item 5).
+_SIEM_EMIT_MODULE_NAME = "dzp_siem_emit_module"
+try:
+    _siem_spec = importlib.util.spec_from_file_location(
+        _SIEM_EMIT_MODULE_NAME, Path(__file__).resolve().parent / "siem_emit.py"
+    )
+    if _siem_spec is not None and _siem_spec.loader is not None:
+        _siem_emit = importlib.util.module_from_spec(_siem_spec)
+        sys.modules[_SIEM_EMIT_MODULE_NAME] = _siem_emit
+        _siem_spec.loader.exec_module(_siem_emit)
+    else:
+        _siem_emit = None
+except (ImportError, OSError, SyntaxError):
+    sys.modules.pop(_SIEM_EMIT_MODULE_NAME, None)
+    _siem_emit = None
 
 
 class ExitCode(Enum):
@@ -213,6 +261,67 @@ class ValidationReport:
 # File Discovery
 # =============================================================================
 
+def _runtime_file_once_existed(state_dir: Path, rel: str):
+    """Evidence that a runtime-created state file existed before and has been
+    deleted (so its absence is a finding, not a fresh-clone normality).
+
+    Returns True (existed), False (no evidence), or a string naming what could
+    not be consulted ("ledger" or "directory") when no evidence was positive.
+
+    Evidence that does NOT depend on the ledger is consulted first, so a
+    corrupt ledger cannot hide a deletion those facts prove:
+    - validation-state.json itself: its own ledger dies with it, so a surviving
+      validation/ directory that still CONTAINS something is the evidence. An
+      EMPTY directory is not (SEC-VALIDATESKIPLIMITS-9.13.0-P3-001: an installer
+      or a manual mkdir can leave one, and that must not raise a false CRITICAL);
+    - snapshot-manifest.json: snapshot-*.json.gz files exist next to it.
+    Then the integrity ledger (validation-state.json::state_file_integrity): an
+    entry for the file name proves it existed. A sibling runtime file merely
+    existing is NOT used: the lifecycle creates them in independent orders, so
+    that would flag legitimate installs.
+
+    LIMITS THAT CANNOT BE CLOSED IN CODE (accident-detection, not tamper-proofing;
+    the INFO line printed for every skip is what keeps them honest):
+    - deleting the whole validation/ directory removes the ledger and the
+      directory evidence together;
+    - a file deleted before any validation run ever recorded it leaves no
+      ledger entry and no other trace, so its absence is indistinguishable from
+      a fresh clone;
+    - on a consumer install validation/ holds only the ledger, so deleting just
+      the ledger leaves an EMPTY validation/ directory, which is treated as a
+      fresh clone and skipped with an INFO line (a dev tree with other files in
+      validation/ is caught). The empty-directory rule trades that gap for not
+      raising a false CRITICAL on installers that create the directory.
+    """
+    name = Path(rel).name
+    vdir = state_dir / "validation"
+    cannot_tell = None
+    if rel == "validation/validation-state.json":
+        try:
+            if vdir.is_dir() and any(vdir.iterdir()):
+                return True
+        except OSError:
+            cannot_tell = "directory"
+    if rel == "snapshots/snapshot-manifest.json":
+        snaps = state_dir / "snapshots"
+        try:
+            if snaps.is_dir() and any(snaps.glob("snapshot-*.json.gz")):
+                return True
+        except OSError:
+            cannot_tell = "directory"
+    ledger = vdir / "validation-state.json"
+    try:
+        if ledger.exists():
+            with open(ledger, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            integrity = data.get("state_file_integrity") if isinstance(data, dict) else None
+            if isinstance(integrity, dict) and name in integrity:
+                return True
+    except (OSError, ValueError):
+        return "ledger"
+    return cannot_tell if cannot_tell else False
+
+
 def discover_state_files(root_dir: Path) -> List[StateFile]:
     """
     Find all DZP state files in .protocol-state/ directory
@@ -231,9 +340,39 @@ def discover_state_files(root_dir: Path) -> List[StateFile]:
         "snapshots/snapshot-manifest.json": "snapshot-manifest",
     }
 
+    cannot_tell_warned = set()
     for file_path, schema_name in file_mappings.items():
         full_path = state_dir / file_path
         exists = full_path.exists()
+
+        # BUG-VALIDATEFRESHCRITICAL-9.13.0-001: a fresh clone has none of the
+        # runtime-created files; skip them until they exist (they are validated
+        # normally from then on) instead of reporting CRITICAL.
+        #
+        # Megumi AMD10-129 P2: the skip must never hide a DELETION. It applies
+        # only when nothing shows the file once existed, and it is announced on
+        # every run (stderr) so silent success and verified success never look
+        # identical.
+        if not exists and file_path in RUNTIME_CREATED_STATE_FILES:
+            evidence = _runtime_file_once_existed(state_dir, file_path)
+            if evidence is True:
+                pass  # fall through: reported as a missing (CRITICAL) file
+            else:
+                if isinstance(evidence, str) and evidence not in cannot_tell_warned:
+                    cannot_tell_warned.add(evidence)
+                    if evidence == "ledger":
+                        print("WARNING: validation/validation-state.json is unreadable, so the evidence "
+                              "that a runtime-created state file once existed cannot be consulted; absent "
+                              "runtime files are skipped this run. Repair or restore the ledger (it is "
+                              "reported as invalid separately).", file=sys.stderr)
+                    else:
+                        print("WARNING: a .protocol-state directory (validation/ or snapshots/) is unreadable, "
+                              "so the evidence that a runtime-created state file once existed cannot be "
+                              "consulted; absent runtime files are skipped this run. Check its permissions.",
+                              file=sys.stderr)
+                print(f"INFO: {file_path} not present (runtime-created, skipped)",
+                      file=sys.stderr)
+                continue
 
         content = None
         if exists:
@@ -476,7 +615,7 @@ def detect_drift(
 
             drift_alerts.append(DriftAlert(
                 file=result.file,
-                detected_at=datetime.now(timezone.utc).isoformat() + 'Z',
+                detected_at=_utc_now_rfc3339(),
                 changes=["checksum_mismatch"],
                 severity="medium"
             ))
@@ -532,7 +671,7 @@ def generate_auto_fixes(validation_results: List[ValidationResult]) -> List[Auto
                     description=f"Fix timestamp type mismatch at '{error.path}'",
                     confidence=FixConfidence.HIGH,
                     current_value="<invalid>",
-                    proposed_value=datetime.now(timezone.utc).isoformat() + 'Z'
+                    proposed_value=_utc_now_rfc3339()
                 )
 
             # MEDIUM confidence fixes - Require user approval
@@ -691,7 +830,7 @@ def update_validation_state(results: List[ValidationResult], auto_fixes: List[Au
     }
 
     # Update validation metadata
-    state["last_full_validation"] = datetime.now(timezone.utc).isoformat() + 'Z'
+    state["last_full_validation"] = _utc_now_rfc3339()
     state["last_validation_result"] = "passed" if all(r.status == ValidationStatus.VALID for r in results) else "failed"
 
     # Update file integrity checksums
@@ -700,7 +839,7 @@ def update_validation_state(results: List[ValidationResult], auto_fixes: List[Au
             file_key = Path(result.file).name
             entry = {
                 "checksum": result.checksum,
-                "last_validated": datetime.now(timezone.utc).isoformat() + 'Z',
+                "last_validated": _utc_now_rfc3339(),
                 "status": result.status.value,
                 "errors": [e.message for e in result.errors[:5]]  # Store first 5 errors
             }
@@ -724,7 +863,7 @@ def update_validation_state(results: List[ValidationResult], auto_fixes: List[Au
         if fix.applied:
             state["auto_fix_history"].append({
                 "fix_id": fix.fix_id,
-                "timestamp": datetime.now(timezone.utc).isoformat() + 'Z',
+                "timestamp": _utc_now_rfc3339(),
                 "file": fix.file,
                 "fix_type": fix.fix_type,
                 "confidence": fix.confidence.value,
@@ -778,7 +917,7 @@ def generate_report(results: List[ValidationResult], drift_alerts: List[DriftAle
         exit_code = ExitCode.SUCCESS
 
     report = ValidationReport(
-        timestamp=datetime.now(timezone.utc).isoformat() + 'Z',
+        timestamp=_utc_now_rfc3339(),
         total_files=len(results),
         files_validated=len(results) - files_missing,
         files_passed=files_passed,
@@ -869,50 +1008,174 @@ def print_report_summary(report: ValidationReport) -> None:
 
 
 # =============================================================================
-# Domain Record Validation (v8.8.0+)
+# Protected-record rotation chains (FEAT-RECORDROTATION-9.13.0-001, spec s8)
 # =============================================================================
 
-def validate_domain_record() -> bool:
-    """Validate domain record integrity and size"""
-    domain_record = PROJECT_ROOT / ".dzp-domain" / "domain.record.md"
-    config_file = PROJECT_ROOT / "protocol.config.yaml"
+def validate_rotation_chains(repo_root: Optional[Path] = None) -> bool:
+    """Fail-closed on-disk chain integrity for ALL THREE protected records
+    (dev-notes, security-review, domain-record). Replaces the retired,
+    line-count-only validate_domain_record() (P-3): every link's archive must
+    exist with the recorded sha256; seq must be contiguous (REQ-20); the
+    prev_link_sha256 hash chain must hold; no orphan archives; no symlinked
+    archive dir/live-file parent (REQ-4); the live marker must match the
+    chain tail; and (added A9.18, see the dated correction immediately
+    below) the chain's history must match a git-committed tracked anchor.
 
-    # Load threshold from config
-    default_threshold = 5000
-    threshold = default_threshold
+    CORRECTION, 2026-09-01 (SEC-RECORDROTATION-9.13.0-019, A9.18, Toji
+    2026-08-29 audit DESIGN-001; USER D38). This docstring, and this
+    feature's own governing design doc
+    (docs/superpowers/specs/2026-08-26-protected-record-rotation-chain-
+    design.md, s18 row D-2), both PREVIOUSLY claimed the prev_link_sha256
+    hash chain was "the ONLY tamper evidence available" for the untracked
+    domain-record chain, and that "any rewritten historical line breaks it
+    regardless of git." That claim is corrected here rather than silently
+    reworded, because leaving it standing while the underlying gap was
+    understood would be exactly the false assurance CLAUDE.md's Zero Failed
+    Tests rule exists to prevent: an operator reading either place was told
+    they had tamper evidence they did not fully have.
 
+    What was true: the prev_link_sha256 chain genuinely catches a PARTIAL or
+    incoherent edit -- a line changed without every downstream link's own
+    prev_link_sha256 field also being recomputed to match. What was FALSE:
+    it does NOT catch a COHERENT rewrite -- one that recomputes the edited
+    archive's hash, every descendant prev_link_sha256, and the live marker
+    together, so the chain is internally self-consistent end to end. Because
+    domain.record.md's chain.jsonl/archives/marker are ALL untracked
+    (gitignored) with no git backing whatsoever, a coherent rewrite of that
+    entire local state passes `verify_on_disk()` cleanly, despite this
+    function (and the design doc) describing the chain as sufficient tamper
+    evidence on its own. Independently reproduced by
+    tests/test_rotation_engine.py::TestTrackedAnchor::
+    test_coherent_rewrite_of_untracked_domain_record_chain_is_caught_solely_by_the_tracked_anchor,
+    which performs exactly that class of rewrite and confirms every
+    PRE-EXISTING check (chain_parse, archive_missing, archive_hash,
+    orphan_archive, marker_mismatch, symlink) stays clean throughout.
+
+    The fix, scoped per USER D38 ("track digest but defer to 9.14.0 for
+    strong fix"): `verify_on_disk()` (`.protocol-state/rotation.py`) now
+    ALSO checks the on-disk chain's history against
+    `.protocol-state/rotation-anchors.json` -- a small, git-TRACKED sidecar
+    (never gitignored, regardless of any individual record's own tracked
+    status) naming, per record, the seq and sha256 of the last chain link
+    the engine produced. Verification reads that anchor from **git HEAD**
+    (`git show HEAD:...`), never from the working tree -- see
+    `rotation.py::verify_tracked_anchor()`'s docstring for the full
+    reasoning on why that specific distinction is what makes this an actual
+    security boundary rather than a second value the same rewrite could
+    just as easily update alongside the first. This closes the coherent-
+    rewrite gap for as long as an attacker cannot ALSO push a git commit
+    updating the anchor -- which is explicitly an INTERIM control, not the
+    final one: it is a plain sha256, not a cryptographic signature or a
+    key held outside the repository, so an attacker with commit access
+    (not just working-tree write access) can still update the anchor
+    alongside a rewrite. A cryptographically strong anchor (an HMAC keyed
+    outside the archive tree, or a signed checkpoint, immune even to an
+    attacker with commit access) is DEFERRED to v9.14.0 under a new id to
+    be minted at that time -- not built here, per USER D38's explicit scope
+    boundary for this row.
+
+    `repo_root` defaults to the CURRENT value of the module-level
+    PROJECT_ROOT, read at call time (not bound as a function-default
+    constant) -- this module is loaded once by tests/conftest.py and reused
+    across the whole test session, so a bound-at-def-time default would never
+    see a test's `monkeypatch.setattr(vp, "PROJECT_ROOT", tmp_repo)".
+
+    Prints the domain-record disk-only-vs-git-backed coverage difference on
+    EVERY run (not only on failure) -- Megumi's carried finding class from
+    A9.4/A9.6/A9.7 is "state exactly what was and was not verified", not just
+    "fail loudly".
+
+    Gojo scope clarification (A9.8, binding), remediated at A9.8-R per Megumi's
+    review (SEC-RECORDROTATION-9.13.0-013, P1): a pre-chain-engine LEGACY
+    archive sitting in a record's archive dir is "genesis pending" (A9.16 has
+    not backfilled it yet), NOT a broken chain -- `verify_on_disk()` reports
+    every un-chained archive file as `orphan_archive` regardless of WHY the
+    chain doesn't cover it, and refusing every commit on this train over the
+    three disclosed legacy files until A9.16 runs is not the intent. BUT the
+    downgrade is gated on ARCHIVE FILENAME SHAPE (`rot.ARCHIVE_NAME_RE`, which
+    requires the trailing `Z` that only `rot.rotate()`/`genesis()` ever
+    produce), NOT on the record's current chain link count. Link count is
+    attacker/corruption-mutable (deleting a populated chain.jsonl re-derives
+    an empty chain, which would otherwise downgrade a REAL break to a WARN --
+    exactly the REQ-19/D-2 tamper-evidence defeat this feature exists to
+    prevent for the untracked domain-record chain); a Z-suffixed filename is
+    not -- it is proof a chain link for that archive existed at some point,
+    so an orphaned Z-suffixed file is ALWAYS a hard [ERROR] regardless of the
+    record's current link count. A non-Z-suffixed orphan can only be one of
+    the disclosed pre-engine legacy files and is the only thing safe to
+    downgrade to a LOUD, itemised [WARN] line (does not contribute to the
+    ExitCode.ERRORS verdict). Every other problem kind (chain_parse,
+    archive_missing, archive_hash, marker_mismatch, symlink) stays a hard
+    [ERROR] at any link count regardless of filename shape --
+    `verify_on_disk()`'s own structure guarantees those kinds can only fire
+    against a non-empty chain in the first place, since each of their checks
+    iterates `links` or runs before the chain is read (symlink) -- confirmed
+    by reading verify_on_disk() rather than assumed.
+
+    The `[OK] rotation chains verified (...)` rollup line (remediated at
+    A9.8-R per Megumi's SEC-RECORDROTATION-9.13.0-014, P2) never names a key
+    that printed a [WARN] earlier in the same run -- naming it there would
+    contradict the WARN line's own "UNVERIFIED" claim within the same
+    invocation."""
+    root = Path(repo_root) if repo_root is not None else PROJECT_ROOT
     try:
-        if config_file.exists():
-            with open(config_file, 'r', encoding='utf-8') as f:
-                config = yaml.safe_load(f)
-                domain_config = config.get('domain_record', {})
-                rotation_config = domain_config.get('rotation', {})
-                threshold = rotation_config.get('threshold_lines', default_threshold)
-    except (yaml.YAMLError, IOError) as e:
-        print(f"[WARN] Failed to load config, using default threshold: {e}")
-        threshold = default_threshold
-
-    if not domain_record.exists():
-        print("[WARN] domain.record.md not found - will be created on first rotation")
-        # Domain record will be created by rotation script if needed
-        return True
-
-    # Check line count
-    try:
-        with open(domain_record, 'r', encoding='utf-8') as f:
-            line_count = sum(1 for _ in f)
-
-        if line_count >= threshold:
-            print(f"[WARN] domain.record.md exceeds threshold ({line_count} / {threshold} lines)")
-            print("       Run: python scripts/domain-record-rotate.py --rotate")
-            return False
-        else:
-            print(f"[OK] domain.record.md size OK ({line_count} / {threshold} lines)")
-            return True
-
-    except Exception as e:
-        print(f"[WARN] Error checking domain.record.md: {e}")
+        sys.path.insert(0, str(STATE_DIR))
+        import rotation as rot  # noqa: PLC0415 (matches the _attestation/_siem_emit lazy-import shim above)
+    except Exception as e:  # noqa: BLE001 -- fail CLOSED, never a silent pass (missing engine is a defect, not an ok)
+        print(f"[ERROR] rotation module unavailable -- chains NOT verified: {e}")
         return False
+    print("[INFO] domain-record chain: disk-only proof (untracked, no git backing); "
+          "dev-notes / security-review chains: disk proof here + git byte-prefix guard at commit")
+    try:
+        cfg = rot.load_rotation_config(root)
+        problems = rot.verify_on_disk(root, cfg)
+    except Exception as e:  # noqa: BLE001
+        print(f"[ERROR] rotation chain verification crashed: {e}")
+        return False
+    symlinked_keys = {p.key for p in problems if p.kind == "symlink"}
+    pre_genesis_keys = set()
+    for key in cfg.records:
+        if key in symlinked_keys:
+            continue  # a symlinked archive dir is never safe to read_chain() -- leave as a hard [ERROR]
+        try:
+            _, links = rot.read_chain(root, key)
+        except Exception:  # noqa: BLE001 -- malformed chain already surfaces as its own hard chain_parse problem
+            continue
+        if not links:
+            pre_genesis_keys.add(key)
+    pre_genesis_orphans: Dict[str, List[str]] = {}
+    hard_problems = []
+    for p in problems:
+        # SEC-RECORDROTATION-9.13.0-013 (P1, A9.8-R): the downgrade is scoped
+        # to archive FILENAME SHAPE, not link count. `p.detail` for an
+        # orphan_archive problem is the bare archive filename (rotation.py's
+        # verify_on_disk() appends f.name). Only a NON-Z-suffixed name (a
+        # disclosed pre-engine legacy archive) is eligible for the downgrade;
+        # a Z-suffixed name can only have been produced by rot.rotate()/
+        # genesis() itself and stays a hard [ERROR] at any link count.
+        if (p.key in pre_genesis_keys and p.kind == "orphan_archive"
+                and not rot.ARCHIVE_NAME_RE.match(p.detail)):
+            pre_genesis_orphans.setdefault(p.key, []).append(p.detail)
+        else:
+            hard_problems.append(p)
+    for key, names in pre_genesis_orphans.items():
+        print(f"[WARN] rotation chain {key}: not initialised (genesis pending, A9.16) - "
+              f"{len(names)} archive(s) on disk UNVERIFIED: {', '.join(sorted(names))}")
+    for p in hard_problems:
+        print(f"[ERROR] rotation chain {p.key}: {p.kind}: {p.detail}")
+    if not hard_problems:
+        # SEC-RECORDROTATION-9.13.0-014 (P2, A9.8-R): never claim verification
+        # for a key that just printed [WARN] ... UNVERIFIED above -- name only
+        # the keys with zero problems of any kind in this run.
+        warned_keys = set(pre_genesis_orphans)
+        clean_keys = [k for k in cfg.records if k not in warned_keys]
+        suffix = f"; {len(warned_keys)} pre-genesis advisory warning(s) above" if warned_keys else ""
+        if clean_keys:
+            print(f"[OK] rotation chains verified ({', '.join(clean_keys)}){suffix}")
+        else:
+            print(f"[OK] rotation chains verified (none clean){suffix}")
+        return True
+    return False
 
 
 # =============================================================================
@@ -984,16 +1247,46 @@ def validate_issue_registry(registry_path: Path = ISSUE_REGISTRY_FILE) -> bool:
                 errors.append(f"line {i}: missing required key '{key}'")
 
         event = row.get("event")
-        if event not in ("assign", "transition"):
+        # ISS-IDGOV-9.13.0-002: `amend` (a same-state amendment event --
+        # idgov.engine.amend()/is_terminal_state()) shares `transition`'s
+        # minimal required-key SHAPE (state + prev_state) for this
+        # lightweight structural check. Its actual semantics (must not
+        # change state, rejected on a terminal state, writer-authority) are
+        # NOT re-checked here -- that stays idgov.engine.validate()'s job
+        # via scripts/check_issue_ids.py (see this function's own
+        # docstring: this check is deliberately additive/structural only).
+        if event not in ("assign", "transition", "amend"):
             errors.append(f"line {i}: unknown/missing event type '{event}'")
         elif event == "assign":
             for key in ("family", "subsystem", "seq", "state"):
                 if key not in row:
                     errors.append(f"line {i}: assign event missing '{key}'")
-        elif event == "transition":
+        elif event in ("transition", "amend"):
             for key in ("state", "prev_state"):
                 if key not in row:
-                    errors.append(f"line {i}: transition event missing '{key}'")
+                    errors.append(f"line {i}: {event} event missing '{key}'")
+            # CODE-001 (Toji audit 2026-08-24): amend-only, same-row cheap
+            # invariant. idgov.engine.amend()'s writer contract is
+            # state == prev_state == cur_state (engine.py:348-351), and BOTH
+            # fields already live on this one row -- so this lightweight
+            # structural gate CAN cheaply compare them to each other without
+            # reconstructing the ledger's running state. Deliberately does
+            # NOT do that reconstruction (walking prior events for this id):
+            # that stays idgov.engine.validate()'s job, invoked via
+            # scripts/check_issue_ids.py's E2 stage, which is the only
+            # validator that can catch a `prev_state` that is internally
+            # self-consistent (state == prev_state on the row) but still
+            # FALSE relative to the id's true prior ledger state -- this gate
+            # cannot detect that class of forgery and does not attempt to.
+            # `transition` rows are deliberately excluded: a real transition
+            # legitimately (almost always) has state != prev_state.
+            if event == "amend" and "state" in row and "prev_state" in row:
+                if row.get("prev_state") != row.get("state"):
+                    errors.append(
+                        f"line {i}: amend event prev_state {row.get('prev_state')!r} "
+                        f"!= state {row.get('state')!r} (writer contract requires "
+                        f"they match on an amend row)"
+                    )
 
     if errors:
         print(f"[ERROR] {registry_path.name} schema check found {len(errors)} issue(s):")
@@ -1014,8 +1307,38 @@ def validate_issue_registry(registry_path: Path = ISSUE_REGISTRY_FILE) -> bool:
 # CLI Interface
 # =============================================================================
 
-def main():
-    """Main CLI entry point"""
+def _siem_severity_and_outcome_for_exit_code(exit_code: int):
+    """UI-74: map this script's own `ExitCode` value to a SIEM
+    severity/outcome pair (SIEM design §3.2). Pure and side-effect-free so it
+    is directly unit-testable without invoking `main()` or `siem_emit` at
+    all.
+
+    0 (SUCCESS)  -> info/pass
+    1 (WARNINGS) -> warning/pass  (usable but needs improvement -- §3.2's
+                    `outcome` enum has no distinct "warning" value, only
+                    pass/fail/blocked/overridden/allowed/denied)
+    2 (ERRORS)   -> error/fail
+    3 (CRITICAL) -> critical/fail
+    Any other value (defensive only; should not occur) -> error/fail.
+    """
+    if exit_code == ExitCode.SUCCESS.value:
+        return "info", "pass"
+    if exit_code == ExitCode.WARNINGS.value:
+        return "warning", "pass"
+    if exit_code == ExitCode.CRITICAL.value:
+        return "critical", "fail"
+    return "error", "fail"
+
+
+def main(argv: Optional[List[str]] = None):
+    """Main CLI entry point.
+
+    `argv`: FEAT-RECORDROTATION-9.13.0-001 testability addition
+    (tests/test_validate_protocol_rotation_chains.py::test_check_run_escalates_to_errors)
+    -- defaults to None, which argparse itself resolves to sys.argv[1:], so
+    `python scripts/validate-protocol.py --check` behaves identically to
+    before. Passing an explicit list lets a test drive `main(["--check"])`
+    without depending on (or mutating) the real process argv."""
     parser = argparse.ArgumentParser(
         description="Domain Zero Protocol - State File Validation Engine",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1057,7 +1380,7 @@ Exit Codes:
     parser.add_argument('--ci-mode', action='store_true',
                         help='CI/CD mode: skip interactive prompts, auto-skip MEDIUM confidence fixes')
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # Validate arguments
     if args.preview and not args.fix:
@@ -1166,13 +1489,14 @@ Exit Codes:
         # Generate report
         report = generate_report(results, drift_alerts, auto_fixes)
 
-        # Domain record validation (v8.8.0+) - run before printing report
+        # Protected-record rotation chains (FEAT-RECORDROTATION-9.13.0-001) -
+        # run before printing report. Replaces the retired, line-count-only
+        # domain-record validation (v8.8.0-v9.12.x); fail-CLOSED (P-2: ERRORS,
+        # never WARNINGS -- a broken chain is a defect, not an advisory).
         if args.check or args.verbose:
-            print("\nValidating domain record...")
-            domain_record_ok = validate_domain_record()
-            if not domain_record_ok and report.exit_code == ExitCode.SUCCESS:
-                # Downgrade to warnings if domain record needs rotation
-                report.exit_code = ExitCode.WARNINGS
+            print("\nValidating protected-record rotation chains (FEAT-RECORDROTATION-9.13.0-001)...")
+            if not validate_rotation_chains():
+                report.exit_code = ExitCode.ERRORS
 
             # FEAT-IDGOV-001 Phase G3: additive, non-fatal-unless-malformed
             # per-line JSONL schema check for the issue-id registry.
@@ -1200,6 +1524,29 @@ Exit Codes:
         if args.scan_dependencies:
             print("Dependency scanning feature not yet implemented")
             print("Will scan for circular dependencies in future release")
+
+        # UI-74: last-step-only, fail-soft SIEM emission (SIEM design §5.1
+        # "protocol_validation" row: "After validation completes"). Fires
+        # exactly once, only on this normal-completion path -- the early
+        # argument/setup-error exits above (bad --preview usage, missing
+        # schema file, unmatched --file, etc.) are validation NOT completing,
+        # not a validation outcome, and are out of this task's disclosed
+        # scope (task-UI-74-report.md §2).
+        if _siem_emit is not None:
+            try:
+                _severity, _outcome = _siem_severity_and_outcome_for_exit_code(
+                    report.exit_code.value
+                )
+                _siem_emit.emit(
+                    event_class="gate",
+                    type="gate.result",
+                    severity=_severity,
+                    source_component="protocol_validation",
+                    outcome=_outcome,
+                    repo_root=PROJECT_ROOT,
+                )
+            except Exception:
+                pass
 
         sys.exit(report.exit_code.value)
 

@@ -2,7 +2,14 @@
   "version": "1.0.0",
   "rotation_threshold": 5000,
   "rotation_enabled": true,
-  "last_rotation": null,
-  "total_rotations": 0,
-  "archives": []
+  "last_rotation": "2026-08-26T22:14:38.816553",
+  "total_rotations": 1,
+  "archives": [
+    {
+      "date": "2026-08-26T22:14:38.816553",
+      "lines": 5005,
+      "archive_file": "domain.record_20260826_221438.md",
+      "reason": "manual"
+    }
+  ]
 }

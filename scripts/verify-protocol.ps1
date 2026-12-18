@@ -476,6 +476,9 @@ function Test-ConfigCompleteness {
         $inDouble = $false
         for ($i = 0; $i -lt $Line.Length; $i++) {
             $ch = $Line[$i]
+            # BUG-PLACEHOLDERESCAPEDQUOTE-9.13.0-001: YAML lets a backslash escape the next
+            # character inside a double-quoted scalar, so \" must not close the quote.
+            if ($inDouble -and $ch -eq '\') { $i++; continue }
             if ($ch -eq "'" -and -not $inDouble) { $inSingle = -not $inSingle; continue }
             if ($ch -eq '"' -and -not $inSingle) { $inDouble = -not $inDouble; continue }
             if ($ch -eq '#' -and -not $inSingle -and -not $inDouble) {
@@ -570,14 +573,24 @@ function Test-IsolationVocabulary {
 
     $isolationErrors = 0
 
+    # ISS-ISOLATIONVOCABWARN-9.13.0-001: the term list used to include GOJO,
+    # Mission Control and trigger-19. The shipped agent files now name Gojo and
+    # Mission Control as the handoff / escalation target and name the reserved
+    # trigger-19.md path as a file they must not touch, so every pristine install
+    # produced warnings for text that is correct by design. The list is reduced to
+    # what an agent file must still never contain: the supervisor's real identity
+    # and the private intelligence-report name. Matching is case-insensitive
+    # and whitespace/separator tolerant; the reserved file name trigger-19.md is not flagged. Same list and
+    # behaviour as verify-protocol.sh.
+
     # Yuuji should not mention Gojo directly
     if (Test-Path "protocol/yuuji.agent.md") {
-        $forbiddenTerms = @("GOJO", "Satoru Gojo", "Mission Control", "Trigger 19", "trigger-19")
+        $forbiddenTerms = @(@{Label="Satoru Gojo"; Regex="satoru\s+gojo"}, @{Label="Trigger 19"; Regex="trigger[\s_-]*19(?!\.md)"})
         $yuujiFound = $false
 
         foreach ($term in $forbiddenTerms) {
-            if ((Get-Content "protocol/yuuji.agent.md" -Raw) -match [regex]::Escape($term)) {
-                Write-Warn "Yuuji protocol mentions forbidden term: $term"
+            if ((Get-Content "protocol/yuuji.agent.md" -Raw) -match $term.Regex) {
+                Write-Warn "Yuuji protocol mentions forbidden term: $($term.Label)"
                 $isolationErrors++
                 $yuujiFound = $true
             }
@@ -592,12 +605,12 @@ function Test-IsolationVocabulary {
 
     # Megumi should not mention Gojo directly
     if (Test-Path "protocol/megumi.agent.md") {
-        $forbiddenTerms = @("GOJO", "Satoru Gojo", "Mission Control", "Trigger 19", "trigger-19")
+        $forbiddenTerms = @(@{Label="Satoru Gojo"; Regex="satoru\s+gojo"}, @{Label="Trigger 19"; Regex="trigger[\s_-]*19(?!\.md)"})
         $megumiFound = $false
 
         foreach ($term in $forbiddenTerms) {
-            if ((Get-Content "protocol/megumi.agent.md" -Raw) -match [regex]::Escape($term)) {
-                Write-Warn "Megumi protocol mentions forbidden term: $term"
+            if ((Get-Content "protocol/megumi.agent.md" -Raw) -match $term.Regex) {
+                Write-Warn "Megumi protocol mentions forbidden term: $($term.Label)"
                 $isolationErrors++
                 $megumiFound = $true
             }
@@ -612,7 +625,7 @@ function Test-IsolationVocabulary {
 
     if ($isolationErrors -gt 0) {
         Write-Warn "Found $isolationErrors isolation vocabulary violations"
-        Write-InfoMsg "The 'weight' mechanism requires Yuuji and Megumi to remain unaware of Gojo's existence"
+        Write-InfoMsg "The 'weight' mechanism requires Yuuji and Megumi to not name the supervisor's real identity or its private intelligence report"
     }
 }
 

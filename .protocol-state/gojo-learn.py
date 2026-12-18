@@ -56,7 +56,12 @@ import hashlib
 # F16: Insert scripts/ on sys.path before the import so this script can be
 # invoked from the project root (python .protocol-state/gojo-learn.py).
 _scripts_dir = str(Path(__file__).resolve().parent.parent / "scripts")
-if _scripts_dir not in sys.path:
+# BUG-TESTORDER-9.13.0-002 (P3, unproven -- same anti-pattern class as the P2
+# _BRAIN_DIR sites in this file's sibling `.protocol-state/brain/*.py`
+# modules): position check, not bare membership -- see
+# .protocol-state/script_coordinator.py's identical fix for the full
+# mechanism this closes.
+if not sys.path or sys.path[0] != _scripts_dir:
     sys.path.insert(0, _scripts_dir)
 
 # Import working directory verification
@@ -71,7 +76,10 @@ except ImportError:
 try:
     # Add .protocol-state to path for importing ProjectStateManager
     protocol_state_dir = Path(__file__).parent.parent / ".protocol-state"
-    if str(protocol_state_dir) not in sys.path:
+    # BUG-TESTORDER-9.13.0-001 (P2): position check, not bare membership --
+    # see .protocol-state/script_coordinator.py's identical fix for the
+    # full mechanism this closes.
+    if not sys.path or sys.path[0] != str(protocol_state_dir):
         sys.path.insert(0, str(protocol_state_dir))
 
     from project_state_manager import ProjectStateManager

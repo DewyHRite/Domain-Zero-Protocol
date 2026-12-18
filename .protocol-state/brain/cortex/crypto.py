@@ -6,9 +6,11 @@ from __future__ import annotations
 import base64
 import binascii
 import os
+import re
 import stat
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -17,6 +19,19 @@ from .errors import CortexKeyUnavailableError, DependencyError  # re-exported + 
 ARGON2_PARAMS = {"memory_cost": 65536, "time_cost": 3, "parallelism": 1, "hash_len": 32}
 SALT_FILENAME = "brain.db.salt"
 KEYRING_SERVICE = "dzp-cortex"
+
+# AMD10-140 Part B2 (ISS-KEYRINGSHAREDSLOT-9.13.0-001, USER ruling "own slot per pepper"): each NEW owner-verifier
+# pepper is stored under its OWN keyring service, `OWNER_PEPPER_SERVICE_PREFIX + <ref>` with username `<ref>`, never
+# in the shared `KEYRING_SERVICE`. The Windows keyring backend keeps ONE credential under the bare service name and
+# shuffles the previous one to `<user>@<service>` on every set_password as three separate, unlocked credential calls;
+# two processes setting different accounts under one service at the same moment silently lose an entry (measured: 33
+# of 35 overlapping trials). A credential that is alone in its service never takes part in that shuffle. Reads try the
+# new service first and fall back to the old `(KEYRING_SERVICE, ref)` location, so a pepper stored the old way is
+# still found; nothing is migrated, rewritten or deleted. The refs are the opaque tokens `owner_identity` mints
+# (`owner-pepper-<32 lower-case hex>`); every other account (encryption keys, capability probes) keeps the shared
+# service. The other writers into the shared service are a known follow-up, deliberately not widened here.
+OWNER_PEPPER_SERVICE_PREFIX = "dzp-cortex-owner-pepper-"
+_OWNER_PEPPER_ACCOUNT_RE = re.compile(r"owner-pepper-[0-9a-f]{32}")  # used with fullmatch: `$` would accept a trailing newline
 
 
 def load_or_create_salt(data_dir: str | Path) -> bytes:
@@ -201,19 +216,120 @@ def derive_key(passphrase: str, salt: bytes) -> bytes:
 # Hybrid key-resolution layer (Task 4)
 # ---------------------------------------------------------------------------
 
-def _keyring_get(account: str) -> str | None:
-    """Return the cached base64 key from the OS keystore, or None on any failure."""
+_keyring_outcome = threading.local()
+
+
+def keyring_get_last_status() -> str:
+    """AMD10-134: WHY the last `_keyring_get()` on THIS thread returned what it did -- "ok" (a value), "absent" (the
+    keyring answered but holds no such entry), "no_backend" (the `keyring` package is not installed: a documented
+    degraded mode), "error" (the read raised: possibly transient, possibly a locked keyring), or "unknown" (no call
+    yet on this thread). Lets the HTTP layer tell an entry that is gone for good (retrying cannot help) from a read
+    that may recover."""
+    return getattr(_keyring_outcome, "status", "unknown")
+
+
+def reset_keyring_get_status() -> None:
+    """Forget the last outcome on this thread, so a caller reading `keyring_get_last_status()` right after its OWN
+    lookup can never see a stale value left by an earlier call (or by a test double that bypasses the real
+    `_keyring_get`)."""
+    _keyring_outcome.status = "unknown"
+
+
+def owner_pepper_service(account: str) -> "str | None":
+    """The own-slot keyring service for an owner-pepper account, or None when `account` is not one (then the shared
+    `KEYRING_SERVICE` applies)."""
+    if isinstance(account, str) and _OWNER_PEPPER_ACCOUNT_RE.fullmatch(account):
+        return OWNER_PEPPER_SERVICE_PREFIX + account
+    return None
+
+
+def _keyring_read(service: str, account: str) -> str | None:
+    """One lookup in one keyring service; records WHY in the per-thread status. Fail-soft: None on any failure."""
     try:
         import keyring
-        return keyring.get_password(KEYRING_SERVICE, account)
-    except Exception:
+        value = keyring.get_password(service, account)
+        _keyring_outcome.status = "ok" if value is not None else "absent"
+        return value
+    except ImportError:
+        # The `keyring` package is simply not installed: a documented degraded mode, not a fault. Silent.
+        _keyring_outcome.status = "no_backend"
+        return None
+    except Exception as exc:
+        _keyring_outcome.status = "error"
+        # AMD10-134: still fail-soft (None), but no longer silent -- a transient OS-keyring fault was
+        # indistinguishable from a missing entry and left no trace. Only the exception TYPE is written
+        # (never its message, the account, or any value); cortex_ui.fail_soft_log is not imported here
+        # because the brain package must not depend on cortex_ui.
+        try:
+            sys.stderr.write(f"cortex.crypto: OS keyring read failed ({type(exc).__name__})\n")
+        except Exception:
+            pass
         return None
 
 
-def _keyring_set(account: str, value_b64: str) -> None:
-    """Store a base64 key in the OS keystore. Raises if keyring is absent."""
+def _keyring_get_real(account: str) -> str | None:
+    """Return the cached base64 key from the OS keystore, or None on any failure. An owner-pepper account is looked
+    up in its own service first and then in the shared service (peppers stored before B2); a read never writes."""
+    own = owner_pepper_service(account)
+    if own is None:
+        return _keyring_read(KEYRING_SERVICE, account)
+    value = _keyring_read(own, account)
+    first = getattr(_keyring_outcome, "status", "unknown")
+    if value is not None:
+        return value
+    value = _keyring_read(KEYRING_SERVICE, account)
+    if value is not None:
+        return value
+    second = getattr(_keyring_outcome, "status", "unknown")
+    # Neither location answered: report the more informative cause (a read that raised may recover).
+    for status in ("error", "no_backend"):
+        if status in (first, second):
+            _keyring_outcome.status = status
+            break
+    return None
+
+
+#: SEC-KEYRINGGUARDCWD-9.13.0-P2-001: the environment variable `tests/conftest.py` sets (at import) to mark that the
+#: suite's isolation guards are loaded. Every real OS-keyring write or delete in the Cortex package calls
+#: `refuse_real_keyring_without_test_guards()` first, so a pytest session that did not load the root conftest (started
+#: from another directory, with bare file names, `--noconftest`, `-c`, `--rootdir`, a different confcutdir) fails closed
+#: at the dangerous call instead of writing a credential into the developer's real vault.
+TEST_GUARD_SENTINEL_ENV = "DZP_TEST_ROOT_CONFTEST_LOADED"
+
+
+def refuse_real_keyring_without_test_guards() -> None:
+    """Raise (AssertionError) while pytest is running and the root conftest's sentinel is absent; otherwise a no-op.
+    Inert outside a pytest run, so production behavior is unchanged. Incident 2026-10-30: pytest started from
+    `tests/brain` with bare file names did not load `tests/conftest.py`, so its conftest-only write guard never ran and
+    an unmocked test call wrote a bare `dzp-cortex` credential into the real Credential Manager."""
+    if "pytest" not in sys.modules:
+        return
+    if os.environ.get(TEST_GUARD_SENTINEL_ENV) == "1":
+        return
+    raise AssertionError(
+        "a real OS-keyring write or delete was attempted in a pytest session that did not load tests/conftest.py "
+        f"({TEST_GUARD_SENTINEL_ENV} is not set), so none of the suite's isolation guards are active "
+        "(SEC-KEYRINGGUARDCWD-9.13.0-P2-001; same class as ISS-KEYRINGFLOOD-9.13.0-001). Run pytest from the "
+        "repository root (`python -m pytest tests/...`) so the root conftest loads."
+    )
+
+
+def _keyring_set_real(account: str, value_b64: str) -> None:
+    """Store a base64 value in the OS keystore. An owner-pepper account goes to its OWN service; everything else to
+    the shared one. Raises if keyring is absent."""
+    refuse_real_keyring_without_test_guards()  # SEC-KEYRINGGUARDCWD-9.13.0-P2-001: fail closed in an unguarded pytest session
     import keyring  # raises ImportError if absent (intentional — caller must handle)
-    keyring.set_password(KEYRING_SERVICE, account, value_b64)
+    keyring.set_password(owner_pepper_service(account) or KEYRING_SERVICE, account, value_b64)
+
+
+# The names every caller and test patches. The `_real` implementations exist so a test can put the genuine routing
+# back after the suite-wide unmocked-write guard (tests/conftest.py) replaced `_keyring_set`.
+_keyring_get = _keyring_get_real
+_keyring_set = _keyring_set_real
+
+
+_WINDOWS_DRIVE_LETTER_NETLOC_RE = re.compile(r"^[A-Za-z]:$")
+_WINDOWS_DRIVE_LETTER_PATH_RE = re.compile(r"^/([A-Za-z]:.*)$")
 
 
 def _decode_key_value(value: str) -> bytes:
@@ -224,18 +340,53 @@ def _decode_key_value(value: str) -> bytes:
     instead of silently becoming a relative path or leaking a UNC access.
     Accepted forms: ``file:/abs``, ``file:///abs``, ``file://localhost/abs``.
 
+    BUG-ENC-9.13.0-001 (task AMD10-30 item e): a Windows absolute path's
+    drive letter (``C:``) is not a real network authority, but ``urlparse``
+    has no way to know that, so both existing-file Windows forms broke:
+
+      - ``file://C:/...`` -- ``urlparse`` reads ``C:`` as the ``netloc``
+        (the two-slash form's authority component), which then failed the
+        ``netloc`` host check above as though ``C:`` were a real remote
+        host name.
+      - ``file:///C:/...`` -- ``urlparse`` reads ``/C:/...`` as the whole
+        ``path`` (empty ``netloc``), and a *leading slash before a drive
+        letter* is not a valid Windows path (``Path("/C:/...")`` mangles
+        into ``\\C:\\...``, which does not exist).
+
+    Both are reassembled into the correct native path below BEFORE the
+    ``netloc`` host check and the ``Path(...).read_text()`` call --
+    reusing the SAME check/read the pre-existing POSIX/localhost forms
+    already went through, never a parallel code path. A genuine
+    non-localhost host (anything that is not exactly one letter followed
+    by a colon) is still rejected exactly as before -- this fix narrows
+    what counts as "not a real host," it never widens what counts as
+    "localhost."
+
     Raises CortexKeyUnavailableError if the decoded length is not exactly 32.
     """
     if value.startswith("file:"):
         parsed = urlparse(value)
         netloc = parsed.netloc
-        if netloc and netloc.lower() not in ("", "localhost"):
+        path = parsed.path
+        if netloc and _WINDOWS_DRIVE_LETTER_NETLOC_RE.match(netloc):
+            # file://C:/... -- the "netloc" IS the drive letter; there is
+            # no real host here at all. Reassemble the full path and treat
+            # this exactly like the empty-netloc (file:///.../file:/...) forms.
+            path = f"{netloc}{path}"
+            netloc = ""
+        elif netloc and netloc.lower() not in ("", "localhost"):
             raise CortexKeyUnavailableError(
                 f"file: URI with a host is not supported; use file:///absolute/path "
                 f"(got host={netloc!r})"
             )
+        drive_letter_path_match = _WINDOWS_DRIVE_LETTER_PATH_RE.match(path)
+        if drive_letter_path_match:
+            # file:///C:/... (or file://localhost/C:/...) -- strip the
+            # spurious leading '/' urlparse always prepends to `path`,
+            # which is only ever spurious when what follows is itself a
+            # drive-letter-rooted path.
+            path = drive_letter_path_match.group(1)
         # Use the path component from urlparse; handles file:///abs and file:/abs forms.
-        path = parsed.path
         value = Path(path).read_text(encoding="ascii", errors="strict").strip()
     try:
         raw = base64.b64decode(value, validate=True)
@@ -304,6 +455,27 @@ def sqlcipher_available() -> bool:
         return False
 
 
+_CLOSING_SQLCIPHER_CLASS = None
+
+
+def _closing_sqlcipher_connection_class(sqlcipher3_module):
+    """The sqlcipher3 counterpart of `store._ClosingConnection` (ISS-STORECONNCLOSE-9.13.0-001): a subclass of the
+    sqlcipher3 `Connection` whose context manager also closes the connection after the commit-or-rollback.
+    Built lazily because sqlcipher3 is an optional dependency, and cached so every connection shares one class."""
+    global _CLOSING_SQLCIPHER_CLASS
+    if _CLOSING_SQLCIPHER_CLASS is None:
+
+        class _ClosingSqlcipherConnection(sqlcipher3_module.Connection):
+            def __exit__(self, exc_type, exc_value, traceback):
+                try:
+                    return super().__exit__(exc_type, exc_value, traceback)
+                finally:
+                    self.close()
+
+        _CLOSING_SQLCIPHER_CLASS = _ClosingSqlcipherConnection
+    return _CLOSING_SQLCIPHER_CLASS
+
+
 def open_encrypted_connection(db_path, key: bytes):
     """Open a SQLCipher connection, apply the key, load sqlite_vec, and mirror the
     plaintext Store.connect() setup. ``key`` is 32 raw bytes — SQLCipher raw-key hex.
@@ -323,7 +495,11 @@ def open_encrypted_connection(db_path, key: bytes):
         import sqlcipher3
     except Exception as exc:  # pragma: no cover - optional dep
         raise DependencyError("sqlcipher3 not installed; install requirements-enc.txt") from exc
-    conn = sqlcipher3.connect(str(db_path), timeout=10.0)
+    # ISS-STORECONNCLOSE-9.13.0-001: the closing subclass, so `with store.connect() as conn:` closes the encrypted
+    # connection at the end of the block exactly as the plaintext path does.
+    conn = sqlcipher3.connect(
+        str(db_path), timeout=10.0, factory=_closing_sqlcipher_connection_class(sqlcipher3)
+    )
     conn.row_factory = sqlcipher3.Row
     # Raw key (no KDF inside SQLCipher): PRAGMA key = "x'<hex>'". Parameterized form
     # is not supported for PRAGMA key in SQLCipher, so we build the hex literal from
@@ -462,6 +638,427 @@ def unwrap_payload(blob: bytes, passphrase: str) -> tuple[bytes, dict]:
     except InvalidTag:
         raise CortexKeyUnavailableError("payload unwrap failed — wrong passphrase or tampered artifact")
     return data, meta
+
+
+# ---------------------------------------------------------------------------
+# UI-01e (v9.13.0): `brain key set/status/export/recover` + `brain encrypt`
+# compute relocation from brain.py's CLI layer, per the UI-01 domain
+# extraction audit (.superpowers/sdd/2026-08-09-cortex-ui-engineering-plan/
+# task-UI-01-report.md Sec3/Sec7 item 5: "Portability/Encryption"). crypto.py
+# already IS the Encryption-domain module (see module docstring), so no new
+# module was needed for these two handlers -- unlike UI-01d's `_gnogo`
+# (Release domain), which needed a brand-new cortex/release.py.
+#
+# SECURITY-SENSITIVE TRANCHE: every function below is a STRICT relocate-
+# don't-fix. Zero behavior change to key handling, passphrase prompting, key
+# derivation, or encryption/decryption flow -- not "equivalent", identical.
+# Interactive passphrase prompts (getpass) are a render/CLI concern and stay
+# in brain.py's wrappers; none of the functions below call getpass/input/
+# print in their own source (mechanically asserted by
+# tests/brain/test_ui01e_extraction.py's `_assert_zero_cli_coupling`).
+#
+# Where a subcommand's ORIGINAL brain.py code interleaved a pure decision
+# (path containment, confirmation-phrase match, install_id/schema
+# validation) with prompting/printing, each is split into a small preflight/
+# validate/write function pair so the CALLER (brain.py) can preserve the
+# EXACT original order of operations -- most importantly, "reject an unsafe
+# --to path / a foreign install_id / an unopenable DB BEFORE ever prompting
+# the user for a passphrase" (`brain key export`'s containment check runs
+# before `crypto.resolve_key`; the raw-confirm/escrow-passphrase getpass
+# calls in the ORIGINAL code happen only after that check AND after
+# resolve_key succeeds). Reordering this would be a genuine UX/behavior
+# change (prompting for a secret the command is about to refuse anyway) and
+# is exactly the class of subtle regression this tranche's discipline
+# guards against. `_candidate_is_encrypted` (used by `brain key recover`'s
+# schema-validation gate) is UI-01-classified as pure CLI glue, NOT an
+# extraction target (audit report Sec3 "pure CLI glue" table) -- and cortex
+# modules must never import brain.py (Rule 2, brain.py -> cortex/* only) --
+# so `key_recover` below takes the already-computed `validate_schema: bool`
+# from the caller instead, mirroring UI-01b's `build_query_store`, which
+# takes brain.py's `_embedder`/`_store` as callables for the identical reason.
+# ---------------------------------------------------------------------------
+
+
+def key_set(data_dir, passphrase: str, *, account: str = "default") -> None:
+    """`brain key set` compute (relocated UI-01e).
+
+    Thin relocation of the existing store_passphrase() call -- store_passphrase
+    was already CLI-free in its own source, so this is a near-mechanical
+    wrapper, not new computation. brain.py's `_key_cmd()` wrapper still owns
+    the `args.passphrase or <interactive prompt>` fallback and the "Cortex
+    key cached in OS keystore." confirmation output.
+    """
+    store_passphrase(data_dir, passphrase, account=account)
+
+
+def key_status(data_dir, cfg: dict) -> dict:
+    """`brain key status` compute (relocated UI-01e).
+
+    Deterministic + keyring-safe (preserved from the original docstring):
+    when encryption.enabled is False, returns immediately WITHOUT touching
+    the OS keyring (safe on headless CI) -- matches the pre-relocation
+    behavior exactly, including the ordering (disabled check first).
+    Returns {"encryption_status": "disabled" | "unlocked" | "locked"}.
+    Zero print in its own source; brain.py's wrapper renders the single
+    `encryption_status: <value>` line.
+    """
+    enc_cfg = (cfg or {}).get("encryption", {})
+    if not enc_cfg.get("enabled", False):
+        return {"encryption_status": "disabled"}
+    try:
+        resolve_key(data_dir, allow_prompt=False)
+        return {"encryption_status": "unlocked"}
+    except CortexKeyUnavailableError:
+        return {"encryption_status": "locked"}
+
+
+def key_export_preflight(repo, data_dir, out_path) -> dict:
+    """`brain key export` pre-flight compute (relocated UI-01e): path-safety
+    containment check + key resolution + install/generation lookup, in that
+    EXACT order -- matching the pre-relocation inline sequence so the
+    containment-check-before-any-prompt ordering is preserved by the caller.
+
+    Returns {"safe": False} if the resolved `out_path` is inside the repo
+    root or the Cortex data dir -- the wrapper renders the exact original
+    refusal message and returns 2 WITHOUT calling resolve_key or prompting
+    for a passphrase (this early-return is the whole point of splitting
+    pre-flight out from the write step below).
+
+    Returns {"safe": True, "key": bytes, "install_id": str,
+    "key_generation": str} on success. Raises CortexKeyUnavailableError
+    (propagated, unchanged) if no key is available -- the original inline
+    call was also unguarded by a try/except here.
+
+    Zero CLI output or interactive-prompt calls in its own source.
+    """
+    repo_root, dd = Path(repo).resolve(), Path(data_dir).resolve()
+    out = Path(out_path).resolve()
+    if out.is_relative_to(repo_root) or out.is_relative_to(dd):
+        return {"safe": False}
+    from cortex import recovery
+    key = resolve_key(data_dir, allow_prompt=False)
+    iid = recovery.current_install_id(data_dir)
+    gen = recovery.current_key_generation(data_dir) or recovery.allocate_key_generation(data_dir, iid)
+    return {"safe": True, "key": key, "install_id": iid, "key_generation": gen}
+
+
+def key_export_write_raw(out_path, key: bytes, *, confirm_text: str) -> bool:
+    """`brain key export --raw` write compute (relocated UI-01e): the
+    break-glass unwrapped-key export.
+
+    Returns False if `confirm_text` (already captured by the wrapper's
+    interactive prompt, then passed in here) does not exactly match the
+    required confirmation phrase -- the wrapper renders the exact original
+    refusal message and returns 2. Returns True and writes the owner-only
+    raw-key artifact on a match. Zero CLI output or interactive-prompt calls
+    in its own source.
+    """
+    expected = "I understand this exports my raw database key"
+    if (confirm_text or "").strip() != expected:
+        return False
+    from cortex import recovery
+    recovery.write_owner_only(Path(out_path).resolve(), base64.b64encode(key))
+    return True
+
+
+def key_export_write_wrapped(
+    out_path, key: bytes, *, passphrase: str, install_id: str, key_generation: str,
+) -> None:
+    """`brain key export` (default, wrapped-escrow) write compute (relocated
+    UI-01e). `passphrase` is already captured by the wrapper's interactive
+    prompt. Writes the wrapped-escrow artifact + sidecar recovery manifest,
+    reusing the SAME `install_id`/`key_generation` resolved by
+    `key_export_preflight` (DESIGN-001: a second export must NOT allocate a
+    new generation). Zero CLI output or interactive-prompt calls in its own
+    source.
+    """
+    from cortex import recovery
+    from cortex.store import SUPPORTED_SCHEMA as _SUPPORTED_SCHEMA
+    import time as _time
+    out = Path(out_path).resolve()
+    _sv = int(_SUPPORTED_SCHEMA)
+    binding = {
+        "install_id": install_id, "key_generation": key_generation,
+        "schema_version": _sv, "db_identity": install_id,
+    }
+    recovery.write_owner_only(out, export_wrapped(key, passphrase, binding=binding))
+    created = _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime())
+    recovery.write_manifest(out, recovery.RecoveryManifest(
+        1, created, key_generation, _sv, "wrapped-escrow", install_id, install_id,
+        recovery.sha256_digest(out), "brain key export"))
+
+
+def key_recover(
+    data_dir, *, blob: bytes, passphrase: str, force_foreign: bool, validate_schema: bool,
+) -> dict:
+    """`brain key recover` compute (relocated UI-01e).
+
+    `blob` (the artifact bytes) and `passphrase` (the wrapper's interactive
+    prompt, which the ORIGINAL code always issued unconditionally right
+    after reading the artifact, before any validation) are already resolved
+    by the caller. `validate_schema` is `db.exists() and
+    brain._candidate_is_encrypted(db)`, computed by the wrapper -- see the
+    module-level note above for why (Rule 2 dependency direction).
+
+    Propagates `crypto.import_wrapped`'s exceptions UNCHANGED (the original
+    inline call had no try/except around it either -- e.g. a wrong
+    passphrase raises CortexKeyUnavailableError, which the wrapper does not
+    catch, matching pre-relocation behavior exactly).
+
+    Return shapes:
+      Foreign install_id rejected (no `--force-foreign`):
+        {"ok": False, "error": "foreign_id",
+         "artifact_install_id": str | None, "install_id": str}
+      Schema-validation failure (trial-open/integrity/marker mismatch):
+        {"ok": False, "error": "schema_invalid", "message": str}
+      Success (keystore mutated):
+        {"ok": True, "key_generation": str | None}
+
+    Zero CLI output or interactive-prompt calls in its own source. The
+    keystore (`_keyring_set`) is mutated ONLY on the success path, matching
+    SEC-002's "validate before ANY keystore mutation" invariant exactly as
+    before.
+    """
+    from cortex import recovery
+    key, binding = import_wrapped(blob, passphrase)
+    iid = recovery.current_install_id(data_dir)
+    if binding.get("install_id") != iid and not force_foreign:
+        return {
+            "ok": False, "error": "foreign_id",
+            "artifact_install_id": binding.get("install_id"), "install_id": iid,
+        }
+
+    if validate_schema:
+        db = Path(data_dir) / "brain.db"
+        try:
+            conn = open_encrypted_connection(db, key)
+            try:
+                if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise ValueError("integrity_check != ok")
+                uv = conn.execute("PRAGMA user_version").fetchone()[0]
+                row = conn.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone()
+            finally:
+                conn.close()
+            mirror = int(row[0]) if row and str(row[0]).isdigit() else None
+            from cortex.store import SUPPORTED_SCHEMA  # canonical source, not a literal (RISK-RECOVERY-R1-011)
+            if mirror is None or not (1 <= mirror <= SUPPORTED_SCHEMA) or int(uv) != mirror:
+                raise ValueError(
+                    f"schema markers invalid/disagree (user_version={uv}, "
+                    f"metadata.schema_version={row[0] if row else None}, "
+                    f"supported<={SUPPORTED_SCHEMA})"
+                )
+        except Exception as exc:
+            return {"ok": False, "error": "schema_invalid", "message": str(exc)}
+
+    _keyring_set("default", base64.b64encode(key).decode())
+    return {"ok": True, "key_generation": binding.get("key_generation")}
+
+
+def escrow_status(data_dir, cfg: dict) -> dict:
+    """`brain key escrow-status` compute (G8 reporting half, AMD10-55b4,
+    SEC-KEYESCROW-9.13.0-P2-001).
+
+    Deterministic + keyring-safe, matching `key_status()`'s own discipline:
+    never touches the OS keyring, never prompts, never requires a passphrase
+    or a resolved key -- reads only two non-secret, plaintext, on-disk
+    records (`recovery.read_escrow_verification`, `recovery.
+    current_key_generation`), both already present for any install that has
+    ever exported or recovered an escrow. Safe to call on a LOCKED install.
+
+    "Verified" means: the LAST `brain key export` (wrapped, non-`--raw`)
+    round-trip-decrypted its own just-written artifact with the same
+    passphrase and confirmed the recovered key matched exactly, AND that
+    export's `key_generation` still matches the install's current
+    `key_generation` record, AND the record's `install_id` still matches
+    this install's current one.
+
+    **Disclosed limitation** (matches `cortex.recover.
+    verify_escrow_self_containment`'s own documented limit exactly -- this
+    is the same class of check, not a stronger one): `key_generation` is
+    allocated only by `brain key export`/`brain key recover`, never by
+    `brain key set` alone. A `brain key set` passphrase ROTATION that is
+    never followed by a fresh `brain key export` does NOT change
+    `key_generation`, so a previously-verified escrow for an OLDER
+    passphrase can still report "verified" after such a rotation even
+    though it would recover the wrong (superseded) key. Re-export after
+    every `brain key set` to keep the escrow's freshness meaningful.
+
+    **`install_id` cross-check** (SEC-KEYESCROW-9.13.0-P3-001, AMD10-55b4
+    Megumi Tier-3 remediation): `escrow-verification.json` is a plain,
+    unauthenticated JSON file with no cryptographic binding to the install
+    it describes -- ANY process with filesystem write access to the data
+    directory can hand-write one. That write access already implies far
+    greater capability over this install (it could corrupt `brain.db`
+    directly), so this is not a privilege-escalation defense; it is a
+    narrow, cheap correctness check that closes the one concrete forgery
+    this function COULD otherwise be fooled by for free: a record copied
+    verbatim from a DIFFERENT install's data directory, whose
+    `key_generation` string happens to coincide with this install's. Before
+    reporting "verified", the record's `install_id` is compared against
+    `recovery.current_install_id(data_dir)` UNCONDITIONALLY (no `is not
+    None` carve-out); a mismatch -- including a record that OMITS the
+    `install_id` field entirely, or sets it to `null` -- is reported
+    "unverified" with a clear reason, exactly like a stale `key_generation`.
+    (`recovery.current_install_id()` itself never returns `None`/falsy, so
+    there is no legitimate record shape this comparison could wrongly
+    reject.) This check does NOT make the record tamper-proof -- a forger with
+    write access to this install's OWN data directory can simply write the
+    correct `install_id` too. See `docs/guides/CORTEX_DATA_SAFETY.md` §12
+    for the full, honest disclosure of what this record does and does not
+    prove.
+
+    Returns one of:
+      {"escrow_status": "not_applicable"} -- encryption disabled; no warning.
+      {"escrow_status": "unverified", "reason": <str>} -- no record, the
+        record's install_id doesn't match this install, or the record's
+        key_generation no longer matches the current one.
+      {"escrow_status": "verified", "verified_utc": str, "artifact_sha256": str,
+       "key_generation": str} -- see the disclosed limitations above.
+    """
+    from . import recovery
+
+    enc_cfg = (cfg or {}).get("encryption", {})
+    if not enc_cfg.get("enabled", False):
+        return {"escrow_status": "not_applicable"}
+    record = recovery.read_escrow_verification(data_dir)
+    if record is None:
+        return {
+            "escrow_status": "unverified",
+            "reason": "no escrow has ever been verified for this install -- run `brain key export --to <path>`",
+        }
+    current_iid = recovery.current_install_id(data_dir)
+    record_iid = record.get("install_id")
+    # SEC-KEYESCROW-9.13.0-P3-001 completeness fix (Megumi Tier-3 re-review,
+    # AMD10-55b4R2): NO "is not None" guard here. recovery.current_install_id()
+    # NEVER returns None/falsy (it always falls back to the data directory's
+    # own name, which is always a non-empty string for a resolved Path), so
+    # there is no legitimate reason record_iid could be None/absent other
+    # than a forged or hand-written record omitting the field entirely --
+    # the round-1 fix's "is not None" guard let exactly that forged shape
+    # skip this check completely and fall through to the key_generation
+    # comparison alone. Comparing unconditionally treats a missing/null
+    # install_id exactly like any other mismatch: never verified.
+    if record_iid != current_iid:
+        return {
+            "escrow_status": "unverified",
+            "reason": (
+                f"the verified record's install_id ({record_iid!r}) does not match this "
+                f"install ({current_iid!r}) -- a record from a different install cannot be "
+                "trusted; run `brain key export --to <path>` again on this install"
+            ),
+        }
+    current_gen = recovery.current_key_generation(data_dir)
+    record_gen = record.get("key_generation")
+    if current_gen is not None and record_gen != current_gen:
+        return {
+            "escrow_status": "unverified",
+            "reason": (
+                f"the last verified escrow is stale (verified key_generation={record_gen!r}, "
+                f"current key_generation={current_gen!r}) -- run `brain key export --to <path>` again"
+            ),
+        }
+    return {
+        "escrow_status": "verified",
+        "verified_utc": record.get("verified_utc"),
+        "artifact_sha256": record.get("artifact_sha256"),
+        "key_generation": record_gen,
+    }
+
+
+def key_export_verify_and_record(
+    out_path, key: bytes, *, passphrase: str, data_dir, install_id: str, key_generation: "str | None",
+) -> dict:
+    """G8 (a) durable verification (AMD10-55b4, SEC-KEYESCROW-9.13.0-P2-001):
+    round-trip-decrypt the wrapped escrow artifact `key_export_write_wrapped`
+    just wrote, using the SAME passphrase used to create it, and — ONLY on a
+    byte-for-byte matching round trip — persist a non-secret durable record
+    (`recovery.write_escrow_verification`) so a later `brain key
+    escrow-status` can report "verified" without ever needing the passphrase
+    or the artifact again.
+
+    This is an ADDITIONAL proof step layered on top of the artifact/manifest
+    `key_export_write_wrapped` already wrote successfully — never a
+    replacement for them, and a round-trip failure here does NOT undo or
+    invalidate that write (the artifact itself may still be perfectly
+    recoverable by a correctly-typed passphrase later; this call only failed
+    to PROVE that automatically right now).
+
+    Never stores the key, the passphrase, or the artifact's own bytes —
+    only the artifact's sha256 digest (`recovery.sha256_digest`, the same
+    field already disclosed in every export's sidecar manifest), the
+    install/key-generation identifiers, and a measured UTC timestamp.
+
+    Returns {"verified": True, "artifact_sha256": str, "verified_utc": str}
+    or {"verified": False, "reason": <str>} — never raises.
+    """
+    from . import recovery
+    import time as _time
+
+    out = Path(out_path).resolve()
+    try:
+        blob = out.read_bytes()
+        recovered_key, _binding = import_wrapped(blob, passphrase)
+    except Exception as exc:
+        return {"verified": False, "reason": f"round-trip decrypt failed: {exc}"}
+    if not isinstance(recovered_key, (bytes, bytearray)) or bytes(recovered_key) != bytes(key):
+        return {"verified": False, "reason": "round-trip key mismatch"}
+    digest = recovery.sha256_digest(out)
+    verified_utc = _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime())
+    recovery.write_escrow_verification(
+        data_dir,
+        install_id=install_id,
+        key_generation=key_generation,
+        artifact_sha256=digest,
+        verified_utc=verified_utc,
+    )
+    return {"verified": True, "artifact_sha256": digest, "verified_utc": verified_utc}
+
+
+def build_encrypt_migration_argv(
+    data_dir, *, check: bool, rollback: bool, execute: bool,
+    key_bytes: "bytes | None", purge_backup: bool,
+) -> list[str]:
+    """`brain encrypt` argv-construction compute for the standalone
+    migrate_cortex_encrypt_9_8 delegate (relocated UI-01e).
+
+    `key_bytes` must already be resolved by the caller when `execute=True`
+    -- the ORIGINAL inline call was bare `crypto.resolve_key(data_dir)`
+    (default `allow_prompt=True`), which CAN itself issue an interactive
+    secret-entry prompt inside crypto.resolve_key's own source (pre-existing
+    infra, not touched by this relocation -- same precedent as UI-01b's
+    build_query_store calling `crypto.resolve_key(data_dir,
+    allow_prompt=False)` directly). Keeping that call, and its
+    CortexKeyUnavailableError handling + error output, in brain.py's wrapper
+    keeps the interactive-prompt-capable call on the render/CLI side, per
+    the controller's explicit ruling for this tranche.
+
+    C2-3 (v9.9.1, preserved verbatim): `--key-b64` requires
+    `--insecure-key-argv-ok` because a real CLI invocation exposes the key
+    via OS-visible process argv. This call is safe without that caveat
+    applying: `mig.main(mig_argv)` (brain.py's wrapper) is an in-process
+    Python function call (importlib module_from_spec, not subprocess.run)
+    -- mig_argv is a plain list passed as a function argument, so the key
+    never appears in this process's actual argv or any other process's view
+    of it. The ack flag is passed purely to satisfy the migration's own
+    CLI-level gate.
+
+    Zero CLI output, interactive-prompt, or process-exit calls in its own
+    source.
+    """
+    mig_argv = ["--data-dir", str(data_dir)]
+    if check:
+        mig_argv.append("--check")
+    elif rollback:
+        mig_argv.append("--rollback")
+    elif execute:
+        key_b64 = base64.b64encode(key_bytes).decode()
+        mig_argv += ["--execute", "--key-b64", key_b64, "--insecure-key-argv-ok"]
+        # IMPL-001 (v9.9.2, preserved verbatim): forward --purge-backup so the
+        # recommended in-process `brain encrypt --execute` workflow can reach
+        # the v9.9.1 purge mitigation (RISK-ENC-003). Default remains OFF.
+        if purge_backup:
+            mig_argv.append("--purge-backup")
+    return mig_argv
 
 
 def import_wrapped(blob: bytes, passphrase: str) -> tuple[bytes, dict]:

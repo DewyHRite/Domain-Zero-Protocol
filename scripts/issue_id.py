@@ -133,6 +133,20 @@ def _cmd_state(args) -> int:
     return 0
 
 
+def _cmd_amend(args) -> int:
+    creds = _require_signature()
+    if creds is None:
+        return 2
+    signature, nonce = creds
+    engine.amend(
+        args.registry, args.id,
+        signature=signature, nonce=nonce,
+        location=args.location, note=args.note, title=args.title,
+    )
+    print(f"{args.id}: amended (rev incremented, state unchanged)")
+    return 0
+
+
 def _cmd_validate(args) -> int:
     violations = engine.validate(args.registry)
     for v in violations:
@@ -198,6 +212,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p_state.add_argument("new_state")
     p_state.add_argument("--note")
     p_state.set_defaults(func=_cmd_state)
+
+    p_amend = sub.add_parser(
+        "amend",
+        help="record a SAME-STATE amendment (location/note/title) on an already-minted, "
+             "non-terminal id (writer derived from IDGOV_SIG/IDGOV_NONCE); ISS-IDGOV-9.13.0-002",
+    )
+    _add_registry_arg(p_amend)
+    p_amend.add_argument("id")
+    p_amend.add_argument("--location", help="corrected/added location detail")
+    p_amend.add_argument("--note", help="corrected/added note detail")
+    p_amend.add_argument("--title", help="corrected/added title detail")
+    p_amend.set_defaults(func=_cmd_amend)
 
     p_validate = sub.add_parser(
         "validate", help="full registry integrity check (grammar/uniqueness/seq/rev/legality)"

@@ -263,12 +263,41 @@ def _registry_corpus_collisions(registry_path, corpus_paths) -> list:
     return offenders
 
 
+class LegacySelectionError(ValueError):
+    """An exact selector did not match any scanned occurrence."""
+
+
+def _select_occurrences(occurrences, legacy_ids):
+    requested = set(legacy_ids)
+    if not requested:
+        return occurrences
+
+    selected = []
+    matched = set()
+    for occ in occurrences:
+        literal = occ["literal"]
+        qualified = f"{literal}@{occ['file']}:{occ['line']}"
+        found = requested.intersection((literal, qualified))
+        if found:
+            matched.update(found)
+            selected.append(occ)
+
+    missing = requested - matched
+    if missing:
+        raise LegacySelectionError("no occurrence matched: " + ", ".join(sorted(missing)))
+    return selected
+
+
 def run_backfill(registry_path, corpus_paths, *, protocol_version=None,
                   origin=None, date=None, allow_partial: bool = False,
-                  dry_run: bool = False) -> dict:
+                  dry_run: bool = False, legacy_ids=()) -> dict:
     """Scan corpus_paths, append one legacy row per NEW occurrence (skipping
     occurrences whose occurrence_key already has a legacy row in the
     registry), and return a summary dict. Never touches the corpus files.
+
+    Optional legacy_ids selectors match an exact ID or ID@FILE:LINE, where
+    FILE is the original scan label. Every selector must match before any
+    registry write. Unqualified IDs select all their corpus occurrences.
 
     SEC-IDGOV-F-004: self-guards the DZP_ALLOW_ISSUE_ID_OVERRIDE break-glass
     gate INSIDE this function (mirrors how idgov.engine.mint() enforces writer
@@ -320,7 +349,7 @@ def run_backfill(registry_path, corpus_paths, *, protocol_version=None,
             f"registry path collides with corpus target(s): {collisions}"
         )
 
-    occurrences = scan(corpus_paths, allow_partial=allow_partial)
+    occurrences = _select_occurrences(scan(corpus_paths, allow_partial=allow_partial), legacy_ids)
 
     if dry_run:
         # Write-free: read for a preview only, take no lock, touch nothing.
@@ -373,6 +402,9 @@ def _build_parser() -> argparse.ArgumentParser:
                          help=f"registry JSONL path (default: {DEFAULT_REGISTRY_PATH})")
     parser.add_argument("--corpus", action="append", required=True,
                          help="corpus file or directory to scan (repeatable)")
+    parser.add_argument("--legacy-id", action="append", default=[], metavar="ID[@FILE:LINE]",
+                         help="select an exact ID, optionally at its original corpus location "
+                              "(repeatable; all selectors must match)")
     parser.add_argument("--protocol-version", default=None)
     parser.add_argument("--origin", default="backfill")
     # Finding 9 (CodeRabbit PR#112, P2): a write-free preview, documented in
@@ -402,7 +434,11 @@ def main(argv=None) -> int:
         try:
             summary = run_backfill(args.registry, args.corpus,
                                     protocol_version=args.protocol_version, origin=args.origin,
-                                    allow_partial=args.allow_partial, dry_run=True)
+                                    allow_partial=args.allow_partial, dry_run=True,
+                                    legacy_ids=args.legacy_id)
+        except LegacySelectionError as e:
+            print(f"[backfill] REFUSED: {e}. No rows written.", file=sys.stderr)
+            return 2
         except CorpusScanError as e:
             print(f"[backfill] REFUSED: {e}. Pass --allow-partial to scan anyway.",
                   file=sys.stderr)
@@ -424,7 +460,10 @@ def main(argv=None) -> int:
     try:
         summary = run_backfill(args.registry, args.corpus,
                                 protocol_version=args.protocol_version, origin=args.origin,
-                                allow_partial=args.allow_partial)
+                                allow_partial=args.allow_partial, legacy_ids=args.legacy_id)
+    except LegacySelectionError as e:
+        print(f"[backfill] REFUSED: {e}. No rows written.", file=sys.stderr)
+        return 2
     except CorpusScanError as e:
         print(f"[backfill] REFUSED: {e}. Pass --allow-partial to include a partial scan "
               f"anyway. No rows written.", file=sys.stderr)

@@ -4,7 +4,7 @@
 
 > **Version:** 1.0.0
 > **Status:** Production-Ready
-> **Classification:** INTERNAL FILE
+> **Classification:** CORE FILE (the framework state files named below exist in the dev repo only)
 > **Authority:** Universal Framework - Parent authority for all Domain Zero operations
 > **Last Updated:** 2025-11-25
 

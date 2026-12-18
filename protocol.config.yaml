@@ -1,5 +1,5 @@
 # Domain Zero Protocol Configuration
-# Version: 9.12.1
+# Version: 9.13.0
 # This file serves as the canonical source of truth for all protocol parameters
 # Modify this file to customize Domain Zero for your project
 
@@ -8,8 +8,8 @@
 # ============================================================================
 canonical_repository:
   url: "https://github.com/DewyHRite/Domain-Zero-Protocol"
-  version: "v9.12.1"
-  release_branch: "DZP-v9.12.1"
+  version: "v9.13.0"
+  release_branch: "DZP-v9.13.0"
   commit: "<PINNED_SHA>"  # OPTIONAL: Replace with specific commit SHA for strict version pinning
                            # Leave as placeholder if tracking version tag instead
   auto_update:
@@ -211,6 +211,130 @@ safety:
     stop_on_physical_risk: true     # Immediately stop if physical harm detected
     defer_to_user: true             # User has final say on all risk decisions
     respect_user_override: true     # User can override safety warnings
+
+  # --------------------------------------------------------------------------
+  # RESOURCE GATE (v9.13.0, AMD10-74 — ISS-RESOURCEGATE-9.13.0-001 follow-on)
+  # --------------------------------------------------------------------------
+  # Preflight check enforced by `scripts/resource_gate.py` before ANY heavy run
+  # (whole-tree test union, full test root, Playwright project run, WSL/POSIX
+  # run, release-gate reproducibility run, candidate-tree commit measurement,
+  # session-lifecycle Cortex index). See protocol/skills/gojo/roe-and-tiers.md
+  # "SYSTEM-RESOURCE AWARENESS" for the full rationale and evidence.
+  #
+  # THIS GATE CANNOT BE DISABLED. The three thresholds below are CONFIGURABLE
+  # (this machine's own empirically measured values are the shipped defaults,
+  # not a universal constant) but `resource_gate.py` REJECTS, loudly, on
+  # stderr, and falls back to the safe defaults for: `enabled: false` (or any
+  # other attempt to disable the gate), a non-numeric or out-of-range
+  # threshold, and any `cpu_metric` other than `processor_time`. A rejected
+  # value NEVER silently weakens the gate — see validate_resource_gate_config()
+  # in scripts/resource_gate.py for the exact validation rules.
+  resource_gate:
+    # PASS requires >= this many GB of free RAM (must be a positive number).
+    min_free_ram_gb: 6
+    # PASS requires < this percent CPU, measured as `cpu_metric` below (must
+    # be > 0 and < 100 — a value >= 100 would make the gate a no-op and is
+    # rejected).
+    max_cpu_percent: 60
+    # ONLY "processor_time" is a permitted value. This deliberately excludes
+    # `Win32_Processor.LoadPercentage` and `% Processor Utility`: both are
+    # frequency/turbo-scaled on modern CPUs and read materially higher than
+    # actual load (measured on this machine in the same window: Processor
+    # Time 50-55%, LoadPercentage 73%, Processor Utility 107-112%) — a gate
+    # wired to either can hold a machine that is genuinely inside threshold,
+    # or wave through one that is not.
+    cpu_metric: processor_time
+
+    # AMD10-74 Part B (ISS-CORTEXINDEXNOTHROTTLE-9.13.0-001, USER prompted
+    # rulings 2026-09-22): Cortex index-only thread cap. Unset (the default
+    # below is commented out) -> max(1, cores // 4). A configured value is
+    # validated (must be a positive integer, bool rejected); any invalid
+    # value falls back to the default loudly (see
+    # scripts/cortex_resource_throttle.py::validate_cortex_thread_cap).
+    # Applies to every index RUN (session update/end/transfer, both SessionEnd
+    # hooks, cortex_trigger and a manual `brain index`: each is admitted by
+    # cortex/index_admission.py, which also measures the resource gate first
+    # and REFUSES -- exit 75 -- rather than ever proceeding unthrottled) and,
+    # since AMD10-122 (USER ruling 2026-10-06), to the Cortex UI's ONE shared
+    # embedding session, which is built with this same static cap (onnxruntime
+    # fixes it at session creation) and so also caps UI query/remember embeds.
+    # CLI `query`/`remember` stay uncapped, at normal process priority.
+    # cortex_thread_cap: 2
+
+    # Bounded retry before a lifecycle Cortex index: on a resource-gate WAIT,
+    # retry about every 30 seconds for up to about 10 minutes, then fail the
+    # event loudly (the Cortex step stays required: true -- D83 unchanged).
+    # See scripts/resource_gate_wait.py. Both must be positive numbers; an
+    # invalid value falls back to the default below, loudly.
+    lifecycle_retry_interval_s: 30
+    lifecycle_retry_deadline_s: 600
+
+  # --------------------------------------------------------------------------
+  # MULTI-INSTALL COORDINATION -- per-project opt-in SCHEMA (documentation
+  # only) (v9.13.0, AMD10-78, FEAT-MULTIINSTALL-9.13.0-003,
+  # ISS-MULTIINSTALLCOORD-9.13.0-001)
+  # --------------------------------------------------------------------------
+  # NOTHING BELOW IS LIVE YAML. No script in this repository reads a key
+  # named `cross_project_coordination` from this file, and none is expected
+  # to -- this block documents the SHAPE of a setting that is deliberately
+  # never stored here. Full design:
+  # docs/superpowers/specs/2026-09-22-multi-install-coordination-design.md
+  # section 3 ("Per-project opt-in"); operational behavior:
+  # protocol/skills/gojo/roe-and-tiers.md, "MULTI-INSTALL COORDINATION" (Part
+  # D); schema-only reference: docs/guides/MULTI_INSTALL_COORDINATION_SCHEMA.md.
+  #
+  # WHAT THIS IS: when several Domain Zero installs run on ONE physical
+  # machine at once (one project per install), they may OPT IN to a shared,
+  # machine-wide heavy-run queue via a head-coordinator install, so heavy
+  # test/build/index runs across installs take turns instead of colliding --
+  # sitting ON TOP OF, never replacing, the single-install `resource_gate`
+  # preflight above. Opt-in is per project and default OFF, no exceptions
+  # assumed, exactly like every other cross-project trust decision this
+  # protocol makes.
+  #
+  # WHY THE SETTING IS NEVER STORED IN THIS FILE: this file
+  # (protocol.config.yaml) is committed to git and, for a released install,
+  # SHIPPED to every consumer verbatim. A per-project opt-in choice ("this
+  # project may message peer installs about heavy runs, and/or this install
+  # is the machine's head coordinator") is local machine state, not a
+  # protocol default -- storing it here would either (a) ship coordination
+  # ON by default to every consumer the moment a maintainer's own local
+  # choice got committed by habit, which is never intended, or (b) leak this
+  # project's own opt-in choice and human-chosen label into git history the
+  # instant the USER turns it on. Both are exactly the failure mode the
+  # design's "local, gitignored, never-committed, never-shipped" storage
+  # rule (section 3) exists to prevent.
+  #
+  # WHERE THE REAL SETTING LIVES INSTEAD: a local, gitignored file this row
+  # ALSO protects via .gitignore (see that file's own MULTI-INSTALL
+  # COORDINATION entry) but does NOT create -- `.dzp-coordination/
+  # coordination.local.yaml`. That file does not exist until a USER creates
+  # it by hand; no script in this repository creates, reads, requires, or
+  # validates it as of this row (that is separate, not-yet-built future work
+  # -- design spec section 10, row G; row C shipped in AMD10-77 as Gojo-facing
+  # prose and row E shipped in AMD10-79 as a heavy-run MESSAGE validator, and
+  # neither reads this file -- not this schema-only row).
+  # Storage model matches the already-working `.dzp-domain/domain.record.md`
+  # / `.dzp-domain/archive/` gitignore treatment (verified with
+  # `git check-ignore -v` at authoring time) rather than the differently-
+  # named `protocol.config.local.yaml` referenced in `.gitignore` under
+  # "CONFIGURATION OVERRIDES", which nothing in this repository reads.
+  #
+  # PROPOSED SHAPE of `.dzp-coordination/coordination.local.yaml`, exactly as
+  # given in the design spec section 3 (commented illustration only -- this
+  # is prose, not parsed):
+  #
+  #   cross_project_coordination:
+  #     enabled: false     # default; USER sets true, once, per project
+  #     role: peer         # "peer" | "coordinator" -- design spec s1, s4
+  #     label: "<short, non-path, non-identifying label>"
+  #
+  # `enabled`, `role`, and `label` are documented here exactly as proposed in
+  # the design spec; none are validated, defaulted, or read by any script in
+  # this repository as of this row (FEAT-MULTIINSTALL-9.13.0-003 is schema
+  # documentation only -- Megumi's Tier-3 design review of the governing
+  # spec confirmed this narrower scope, `.protocol-state/security-review.md`
+  # FINDING 4, before this row was ever dispatched).
 
 # ============================================================================
 # KILL SWITCH PROTOCOL (v8.5.0+)
@@ -651,12 +775,9 @@ domain_record:
     - gojo
     - sukuna
 
-  # Auto-Rotation
-  rotation:
-    enabled: true
-    threshold_lines: 5000
-    archive_location: ".dzp-domain/archive/"
-    keep_archives: 10  # Keep last 10 rotations
+  # Auto-Rotation -- RETIRED (FEAT-RECORDROTATION-9.13.0-001): rotation for ALL
+  # three protected records is configured under `record_rotation:` below.
+  # Any `rotation:` key left here is reported by rotation.load_rotation_config().
 
   # Git Tracking
   git_tracked: false  # true = commit to repository, false = gitignored (DEFAULT)
@@ -1384,6 +1505,27 @@ custom_agent_security:
       # command (or the engine that spawns it) without tripping FEAT-REQ-001.
       - ".protocol-state/script_coordinator.py"
       - ".protocol-state/script_dependencies.yaml"
+      # SEC-PROTOCOLGUARD-9.13.0-P1-001 (Sukuna plan-first review, 2026-09-08,
+      # USER rulings D115-D118, closing Megumi's ISS-CORTEXINDEXSTAMP Finding
+      # 1): the Cortex engine scripts were absent from this list -- the same
+      # BUG-HOOK-SELF-DISARM-001 bypass class as the engines above. An
+      # unprivileged commit could silently neuter cortex/ingest.py's
+      # per-chunk secret-redaction gate (files_dropped_secret/
+      # chunks_dropped_secret), or make cortex_trigger.py's --strict
+      # exit-code plumbing (FEAT-CORTEXMANDATORY-9.13.0-001) always report
+      # success regardless of brain.py's real outcome, with zero stage-4
+      # trip and no evidence left for later review. Scoped to exactly the
+      # three files the finding named (a broader .protocol-state/scripts
+      # command-target sweep -- session_monitor.py, create-snapshot.py, the
+      # scripts/distro/check_*/build_* release-gate scripts, etc. -- is a
+      # separate, lower-priority id per the plan's own decision 2, not
+      # folded into this fix; directory-level protection of the whole
+      # cortex/ tree was considered and REJECTED -- see the plan's §3.2
+      # churn analysis, 125 commits/90 days for the whole directory vs.
+      # 10-24 for every file currently in this list).
+      - ".protocol-state/brain/cortex_trigger.py"
+      - ".protocol-state/brain/brain.py"
+      - ".protocol-state/brain/cortex/ingest.py"
       # WP5b (Gojo-authorized, USER full-remediation directive, 2026-07-30):
       # the root-level CLAUDE.md -- THE canonical protocol file since v8.13.0,
       # and ABSOLUTE since the v9.11.0 stub swap (protocol/CLAUDE.md is now
@@ -1427,6 +1569,17 @@ custom_agent_security:
       #   standing rule the BUG-HOOK-SELF-DISARM-001 fix established: the
       #   fallback must never be weaker than the config-driven path.
       - "CLAUDE.md"
+      # AMD10-65 round 1 (SEC-AGENTSMD-9.13.0-P2-007, USER-authorized in chat
+      # 2026-09-29): the root-level AGENTS.md -- the harness-neutral entry point that
+      # carries CLAUDE.md's safety core (eight AGENTS-SYNC blocks) plus the authority
+      # clause to harnesses that never read CLAUDE.md, and ships in every distro. Same
+      # gap CLASS as the WP5b CLAUDE.md entry above: CODEOWNERS only bites under PR
+      # branch protection, so a local commit editing AGENTS.md's free-form prose, or
+      # planting a rogue instruction outside the sentinel blocks, went unguarded (spec
+      # 8.3.2 names this guard as the mechanical layer). Same matcher semantics as
+      # "CLAUDE.md": plain prefix match on the staged path, no trailing slash for a
+      # file, root file only. Both hooks' DEFAULT_PATHS fallbacks list it too.
+      - "AGENTS.md"
 
     # Scoped pre-commit override for the FEAT-REQ-001 guard (Cross-Agent Edit
     # Restrictions, scripts/git-hooks/pre-commit[.ps1] stage 4). Mirrors
@@ -1622,7 +1775,43 @@ protected_documents:
     # byte-prefix guard below also refuses a mid-file rewrite of the
     # registry, independent of that gate.
     - .protocol-state/issue-registry.jsonl
+    # FEAT-RECORDROTATION-9.13.0-001: tracked chain manifests are append-only too.
+    - .protocol-state/archive/dev-notes/chain.jsonl
+    - .protocol-state/archive/security-review/chain.jsonl
   override_env: DZP_ALLOW_PROTECTED_REWRITE
+
+# ============================================================================
+# PROTECTED-RECORD ROTATION CHAIN (FEAT-RECORDROTATION-9.13.0-001, v9.13.0)
+# ============================================================================
+# Configures .protocol-state/rotation.py (verifier + advisory + engine), the
+# shared implementation imported by scripts/dzp-rotate.py,
+# check_protected_append_only.py, validate-protocol.py, session_monitor.py,
+# and cortex_trigger.py. See docs/superpowers/specs/
+# 2026-08-26-protected-record-rotation-chain-design.md (Sec 12 config; Sec 3
+# chain invariant).
+#
+# threshold_bytes = floor(threshold_ratio_of_cortex_cap * cortex max_file_bytes)
+# critical_ratio_of_cortex_cap raises the same formula to a harder ratio for
+# the "critical" advisory tier. Both are fail-safe defaults (REQ-21): if this
+# block is absent or malformed, rotation.load_rotation_config() falls back to
+# these same numeric defaults rather than failing open.
+record_rotation:
+  enabled: true
+  threshold_ratio_of_cortex_cap: 0.5
+  critical_ratio_of_cortex_cap: 0.8
+  records:
+    dev-notes:
+      path: .protocol-state/dev-notes.md
+      archive_dir: .protocol-state/archive/dev-notes
+      tracked: true
+    security-review:
+      path: .protocol-state/security-review.md
+      archive_dir: .protocol-state/archive/security-review
+      tracked: true
+    domain-record:
+      path: .dzp-domain/domain.record.md
+      archive_dir: .dzp-domain/archive
+      tracked: false
 
 # ============================================================================
 # ISSUE-ID GOVERNANCE (FEAT-IDGOV-001, v9.10.0)
@@ -1676,39 +1865,59 @@ protected_documents:
 # an explicit, readable `enabled: false` does).
 
 issue_governance:
-  # CURRENT LIFECYCLE STATEMENT (Toji CODE-001 remediation, 2026-07-18 --
-  # supersedes the two contradictory "inert pending go-live" / "activated"
-  # comments this replaced; that superseded text is preserved below purely as
-  # historical release-note context, NOT as an instruction).
+  # CURRENT LIFECYCLE STATEMENT (ISS-IDGOVDEFAULT-9.13.0-001, 2026-09-16 --
+  # supersedes the Toji CODE-001 remediation comment below, preserved purely
+  # as historical release-note context, NOT as an instruction).
   #
   # DEV POSTURE (this file, as committed to the dev tree): enabled: true.
   # Activated 2026-07-18 -- real corpus backfilled (1229 legacy rows),
   # FEAT-IDGOV-001 minted as the first live record, gate wired into the
   # reinstalled pre-commit hook. Enforcement is live on every dev-repo commit.
-  # When false, scripts/check_issue_ids.py no-ops with a loud stderr notice and
-  # exits 0 on every invocation (hook stage 6 and the CI job both call it
-  # unconditionally; this flag is what actually gates behavior, not the
-  # callers).
+  # When false (or when opt_out: true, below), scripts/check_issue_ids.py
+  # no-ops with a loud stderr notice and exits 0 on every invocation (hook
+  # stage 6 and the CI job both call it unconditionally; these two flags are
+  # what actually gate behavior, not the callers).
   #
-  # DISTRIBUTION POSTURE (the copy shipped to consumers): FORCED to false by
-  # the fail-closed issue_governance_scrub_file neutralizer
-  # (scrub_issue_governance() in scripts/distro/dzp_publish_core.py, wired via
-  # scripts/distro/publish-manifest.yaml), regardless of this file's dev-tree
-  # value. This closes Toji UX-001 (2026-07-18): a fresh consumer install ships
-  # no backfilled registry and no .idgov-tokens/ signing secrets, so shipping
-  # enabled: true here would trip the fail-closed gate on the very first
-  # protected-record/audit commit a consumer makes. Consumers explicitly opt in
-  # via the documented activation flow -- see AI_INSTRUCTIONS.md /
-  # PROTOCOL_QUICKSTART.md "Issue-ID Governance" sections.
+  # DISTRIBUTION POSTURE (the copy shipped to consumers, USER directive
+  # 2026-09-15 + rulings D153/D154/D155): ENABLED BY DEFAULT for both new
+  # installs and upgrades of existing consumer installs, ASSERTED true at
+  # publish time (assert_issue_governance_enabled() in
+  # scripts/distro/dzp_publish_core.py, wired via
+  # scripts/distro/publish-manifest.yaml) regardless of this file's dev-tree
+  # value. The original Toji UX-001 first-commit failure mode (a fresh install
+  # shipping a live gate with no backfilled registry) is now closed by
+  # scripts/idgov/bootstrap.py, which backfills legacy citations from this
+  # block's own corpus_paths BEFORE the gate is treated as live for that
+  # install -- called from BOTH install-git-hooks.{sh,ps1} (the re-run/upgrade
+  # home) and a fail-soft session-start coordinator step. `opt_out: true`
+  # (below) is the ONLY supported way to keep this off if you already run your
+  # own issue-tracking system -- see AI_INSTRUCTIONS.md /
+  # PROTOCOL_QUICKSTART.md "Issue-ID Governance" sections for the full
+  # opt-out and upgrade-disclosure text (including the D155 edge case: a bare
+  # `enabled: false` with no `opt_out` key, the old shipped-scrub-default
+  # byte-shape, is auto-enabled on upgrade after a non-destructive backfill --
+  # add `opt_out: true` BEFORE upgrading if you want to keep it off).
   #
   # HISTORICAL (superseded -- kept only for release-note continuity, describes
   # the pre-2026-07-18 Phase G "installed but inert" design where this file's
-  # OWN value, not a publish-time scrub, was the only enforcement toggle):
+  # OWN value, not a publish-time assertion, was the only enforcement toggle):
   # "INERT pending a separate, deliberate, USER-gated go-live (Phase G is
   # 'installed but inert' by design: hook stage + CI job + manifest are wired
   # up, but enforcement itself stays off until explicitly flipped). Flip to
-  # true only as its own reviewed, deliberate change."
-  enabled: false
+  # true only as its own reviewed, deliberate change." The 2026-07-18 ->
+  # 2026-09-16 Toji UX-001 scrub-to-false posture this superseded is likewise
+  # kept only for that same continuity, immediately above.
+  enabled: true
+  # ISS-IDGOVDEFAULT-9.13.0-001 (D154/D155): the ONLY supported way to keep
+  # this gate off, if you already run your own issue-tracking system. A bare
+  # `enabled: false` with NO `opt_out` key is treated as the pre-v9.13.0
+  # shipped-scrub default and will be AUTO-ENABLED (after a non-destructive
+  # legacy-id backfill) the next time the bootstrap runs -- set `opt_out:
+  # true` explicitly if you want this to stay off permanently, including
+  # across upgrades. A malformed/non-boolean value here (anything other than
+  # the literal `true`) never counts as opting out -- fail-safe, same posture
+  # as `enabled` itself: a config problem never silently disables enforcement.
+  opt_out: false
   registry_path: .protocol-state/issue-registry.jsonl
   # P7 (USER 2026-07-18): design-domain findings (e.g. Toji UI/UX + System
   # Design audit categories) map to the EXISTING CODE (design-quality) /
@@ -1758,12 +1967,178 @@ issue_governance:
   toji_self_reference_exemption: true
 
 # ============================================================================
+# CORTEX SESSION-LIFECYCLE INDEX CEILING (ISS-CORTEXCEILINGTUNABLE-9.13.0-001,
+# AMD15-2, USER ruling D119, 2026-09-08/11)
+# ============================================================================
+# Read by .protocol-state/script_coordinator.py (_resolve_step_timeout()) as
+# a per-install OVERRIDE for the 'cortex-medium' step's timeout_seconds in
+# .protocol-state/script_dependencies.yaml -- the required, blocking Cortex
+# re-index that runs on session-update, session-end, and session-transfer
+# (FEAT-CORTEXMANDATORY-9.13.0-001, USER ruling D83). Applies ONLY to a step
+# literally named 'cortex-medium' AND marked `required: true` -- the three
+# D83-mandatory session-lifecycle steps (session-update, session-end,
+# session-transfer). The best-effort `ts-complete` cortex-medium step
+# (`required: false`) and every other step (cortex-high/cortex-low/
+# etc.) are unaffected by THIS key. (Scope corrected AMD15-2-R per Sukuna
+# F1 -- the original wording matched by name only, which would have silently
+# raised ts-complete's 90s ceiling to 600s without authorization.)
+#
+# index_timeout_seconds:  integer seconds, must be >= 1 if set. Overrides the
+#                         YAML step's own timeout_seconds when present. Unset
+#                         (or this whole 'cortex:' key absent) means "no
+#                         override" -- the shipped default of 600s
+#                         (script_dependencies.yaml's own timeout_seconds:
+#                         600, except ts-complete's 90s) applies unchanged. A
+#                         non-integer or <1 value fails LOUDLY at registry-
+#                         load time (RegistryError) rather than silently
+#                         falling back -- a typo'd override must never be
+#                         mistaken for "not configured".
+#
+# recall_timeout_seconds: (AMD10-99, ISS-RECALLTIMEOUTLOAD-9.13.0-001) integer
+#                         seconds, must be >= 1 if set. A SEPARATE key that
+#                         overrides ONLY session-start's required
+#                         `cortex-recall` step (the D83-mandatory
+#                         `cortex_trigger.py --recall ... --strict` run) --
+#                         each key moves only its own step. The advisory
+#                         `cortex-recall` in pre-protected-edit
+#                         (`required: false`, 30s) is unaffected. Unset means
+#                         "no override" -- the YAML fallback of 180s applies.
+#                         Same fail-LOUD validation as index_timeout_seconds
+#                         (bool rejected). Shipped at 180s: unloaded recall
+#                         runs ~15-23s (worst recorded 45.3s); a peer
+#                         project's Cortex index on the same machine pushed
+#                         one run past the old fixed 60s ceiling, and the only
+#                         escape was DZP_ALLOW_CORTEX_SKIP, which skips recall
+#                         entirely. There is no upper cap (mirrors
+#                         index_timeout_seconds); the value is visible here.
+#
+# D130 (standing rule): raising this ceiling is NOT a substitute for
+# investigating a genuinely slow index -- Cortex indexing cost scales with
+# repo/brain size (I/O), not just session content delta, so a starved
+# ceiling on a large install is a real signal, not just a number to bump.
+# The same holds for recall_timeout_seconds: a recall that routinely nears
+# its ceiling is a signal (machine contention, brain size), not a number to
+# bump forever.
+#
+# How to tune (protocol/skills/brain.md's "Session-lifecycle ceiling is a
+# per-install tunable" section has the full measuring rule): run
+# `brain index --incremental` timed against your largest expected content
+# delta, then set this to AT LEAST 1.5x that measured duration.
+#
+# `DZP_ALLOW_CORTEX_SKIP=1` remains the SEPARATE break-glass for a genuinely
+# Cortex-unavailable install (fresh install, locked keyring, missing deps) --
+# it does not raise this ceiling and should never be reached for by an
+# install that is simply slow; see CLAUDE.md's override registry.
+cortex:
+  index_timeout_seconds: 600
+  recall_timeout_seconds: 180
+
+# ============================================================================
+# CORTEX BROWSER UI -- LAUNCHER SESSION-START INTEGRATION (v9.13.0, task UI-17)
+# ============================================================================
+# Governing spec: docs/superpowers/specs/2026-08-03-cortex-browser-control-
+# plane-v9-12-design.md Sec5.1 (Launcher component). USER directive
+# 2026-08-11 (.dzp-domain/domain.record.md): `/session start` auto-launches
+# the Cortex UI (`python dzp.py cortex-ui --auto`, cortex_ui/launcher.py)
+# when `enabled: true` below; when `false`/absent, `/session start` asks
+# ONCE per session start (AskUserQuestion) whether to launch for this
+# session -- declining persists NOTHING to this file or any state file (see
+# cortex_ui.launcher.plan_session_start_action()'s own docstring/tests).
+# Launch failure, or the cortex-ui subsystem being entirely absent (e.g. a
+# minimal install missing requirements-cortex-ui.txt), NEVER blocks session
+# start -- fail-soft, matching the existing Cortex-recall/re-index fail-soft
+# precedent elsewhere in this file. Auto-launch inherits every launcher
+# invariant unchanged: loopback-only bind, one-time bootstrap token never
+# logged, non-loopback bind refusal. The terminal step-up code / headless-
+# fallback bootstrap URL are printed directly ONLY when stdout is a real TTY
+# (SEC-CORTEXUI-9.13.0-007 fix); for autolaunch (stdout is a redirected log
+# file, never a TTY) they are instead delivered via an owner-only,
+# single-read file, retrieved with `python dzp.py cortex-ui --show-stepup`.
+cortex_ui:
+  # Master toggle read by `/session start` (Python-read, per the plan row's
+  # own wording -- cortex_ui.launcher.plan_session_start_action() is the
+  # single source of truth for this key's interpretation). Default false:
+  # the FIRST session after this key is introduced always takes the
+  # one-time-ask path, never a silent autolaunch.
+  enabled: false
+
+  # Bind target for the launcher's loopback socket -- MUST remain one of
+  # the two governing Sec4.1/Sec8 literal addresses; a non-loopback value
+  # here is refused structurally (NonLoopbackBindError), never silently
+  # widened to a broader bind.
+  host: "127.0.0.1"
+
+  # Task IMPL-CORTEXUIFIXEDORIGIN-9.13.0-001 (fixed-origin design): a FIXED
+  # default port, not an ephemeral one (governing Sec4.1's `0` default is
+  # still honored as a value -- setting `port: 0` here still requests an
+  # OS-assigned ephemeral port -- but it is no longer THIS key's shipped
+  # default). Root cause this closes: ephemeral port 0 means every relaunch
+  # binds a DIFFERENT origin, so a previously-parked browser tab (same-origin
+  # BroadcastChannel dedupe, launcher self-parking) can never rejoin the new
+  # instance -- tabs accumulate across every relaunch instead of one tab
+  # being reused, defeating the "launch and refresh one tab if already
+  # opened" UX this port pins.
+  #
+  # 65234: deterministically derived (sha256("domain-zero-protocol-cortex-ui
+  # -fixed-port-v9.13.0") mod 16384 + 49152), landing inside IANA's dynamic/
+  # private port range (RFC 6335, 49152-65535 -- never IANA-assigned to any
+  # named service, so no registered-service collision is possible by
+  # construction) at a value with no "nice round number" a casual competing
+  # dev tool would independently pick (unlike 49152/50000/8080-class
+  # literals), which is the actual, if informal, collision-avoidance
+  # property a fixed port in this range can offer -- true uniqueness is not
+  # guaranteed by any single process picking a fixed literal, which is
+  # exactly why the fallback below exists.
+  #
+  # Fallback (never a hard failure): if this port is unavailable at bind
+  # time (EADDRINUSE) from a process this launcher does NOT itself track --
+  # its own idempotence check (`cortex_ui.launcher.is_launcher_running()`,
+  # the transient `.protocol-state/cortex-ui-launcher.state.json`) already
+  # prevents a second DZP-tracked instance from ever reaching this bind
+  # attempt in the first place -- `cortex_ui.launcher.create_launch_socket()`
+  # falls back to an OS-assigned ephemeral port for THIS launch only, with a
+  # loud, visible stderr notice. The launch itself never fails because this
+  # port happened to be taken.
+  port: 65234
+
+  # Seconds to wait for the service to report ready before the launcher
+  # degrades to a visible "did not report ready" notice (fail-soft).
+  readiness_timeout_seconds: 10
+
+  # Best-effort automatic OS browser launch; on failure (headless/no
+  # graphical session), the launcher falls back to a one-time TTY-only
+  # fragment URL per governing Sec18.3 -- this flag only controls whether
+  # the attempt is made at all, never the fallback behavior itself.
+  auto_open_browser: true
+
+  # ISS-BOOTSTRAPTTL-9.13.0-001 (USER decision D10, 2026-08-23): seconds
+  # until the one-time bootstrap token (the URL-fragment-delivered token
+  # that authorizes the just-opened browser tab, governing Sec6.1
+  # "single-use ... short expiration" -- no fixed number is spec-mandated)
+  # expires. Prior to this key existing, the TTL was a hard-coded 120s
+  # duplicated in two files with no config knob at all; the USER hit that
+  # 120s window and had to relaunch the whole service before switching to
+  # the newly-opened tab. Default 1800 (30 minutes) -- read by
+  # `cortex_ui.launcher.run_launcher()` via
+  # `cortex_ui.bootstrap_ttl.resolve_bootstrap_token_ttl_seconds()`, the
+  # single source of truth both the launcher and the auth service derive
+  # from (see that module's own docstring). FAIL-CLOSED: any non-numeric
+  # value, or a value outside [60, 86400] seconds, is REJECTED with a
+  # visible `[cortex-ui] WARNING: ...` on stderr and the default (1800) is
+  # used instead -- a malformed value here NEVER crashes session start and
+  # NEVER silently accepts a 0/negative/huge TTL. This value is metadata
+  # only; the token remains single-use regardless of how long its window is
+  # (`cortex_ui.service.auth.AuthService.exchange_bootstrap_token()`
+  # enforces single-use independently of expiry).
+  bootstrap_token_ttl_seconds: 1800
+
+# ============================================================================
 # VERSIONING
 # ============================================================================
 versioning:
-  protocol_version: "9.12.1"
+  protocol_version: "9.13.0"
   config_version: "2.11"
-  last_updated: "2026-08-08"
+  last_updated: "2026-12-18"
   changelog: "protocol/GOJO-UPDATES-PATCH.md"
 
 # ============================================================================

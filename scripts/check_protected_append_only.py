@@ -20,8 +20,19 @@ content of each protected doc must be a byte-PREFIX of the staged content.
   - mid-file change        -> BLOCK
   - net deletion / shrink  -> BLOCK
 
-Override (legit rotation / authorized restore): set DZP_ALLOW_PROTECTED_REWRITE=1.
-The override is loud and intentional — it warns and allows.
+Override (emergency restore ONLY -- rotation no longer needs this override):
+set DZP_ALLOW_PROTECTED_REWRITE=1. The override is loud and intentional — it
+warns and allows.
+
+FEAT-RECORDROTATION-9.13.0-001 (A9.6, single shared verifier, REQ-1): a shrink
+that is a hash-proven, chain-verified rotation (produced by
+`.protocol-state/rotation.py`'s engine and staged via `scripts/dzp-rotate.py`)
+is NOT a violation of the append-only invariant -- it is accepted via
+`rotation.verify_chain_link()` (imported, never reimplemented) and logged as
+`ROTATION ACCEPTED`, with no override needed. REQ-16: each protected path is
+evaluated independently, so a legal rotation of one record never masks a real
+violation on another. See `_legal_rotation()` / `find_violations_detailed()`
+below.
 
 Config surface (FEAT-GUARD-001 Phase 1):
   Add a `protected_documents` block to protocol.config.yaml to customize:
@@ -146,6 +157,7 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
@@ -305,12 +317,84 @@ def staged_blob(repo_root: Path, path: str) -> Optional[bytes]:
 # ---------------------------------------------------------------------------
 
 
-def find_violations(
+@dataclass(frozen=True)
+class RotationAccepted:
+    """FEAT-RECORDROTATION-9.13.0-001: a shrink that verified as a legal,
+    hash-proven chain-link rotation. Purely informational (drives the
+    `ROTATION ACCEPTED` stderr line and the `gate.rotation_accepted` SIEM
+    event) -- it never affects the exit code."""
+
+    path: str
+    key: str
+    seq: int
+    archive_file: str
+    archive_sha256: str
+
+
+def _rotation_module():
+    """REQ-1 (single shared verifier): import `.protocol-state/rotation.py`
+    rather than reimplementing any of its legality logic here."""
+    state = Path(__file__).resolve().parent.parent / ".protocol-state"
+    if str(state) not in sys.path:
+        sys.path.insert(0, str(state))
+    import rotation  # noqa: WPS433 -- the ONE shared verifier (REQ-1)
+
+    return rotation
+
+
+def _legal_rotation(repo_root: Path, path: str, head: bytes, staged: bytes) -> Optional["RotationAccepted"]:
+    """FEAT-RECORDROTATION-9.13.0-001 (spec s7): a shrink is legal iff it is a
+    verified chain link. Reads ONLY the git index (staged_blob), never the
+    working tree. Fails CLOSED: any error (missing rotation module, bad
+    config, unexpected exception) means "not a legal rotation" -- the caller
+    still treats the path as a violation."""
+    try:
+        rot = _rotation_module()
+        cfg = rot.load_rotation_config(repo_root)
+        key = next((k for k, r in cfg.records.items() if r["path"] == path), None)
+        if key is None:
+            return None
+        rec = cfg.records[key]
+        chain_rel = f"{rot.ARCHIVE_DIRS[key]}/chain.jsonl"
+        staged_chain = staged_blob(repo_root, chain_rel) or b""
+        head_chain = head_blob(repo_root, chain_rel) or b""
+        marker = rot.parse_marker(staged)
+        staged_archive = staged_blob(repo_root, marker["archive"]) if marker else None
+        v = rot.verify_chain_link(
+            head_live=head,
+            staged_live=staged,
+            staged_archive=staged_archive,
+            head_chain=head_chain,
+            staged_chain=staged_chain,
+            record_key=key,
+            record_cfg=rec,
+        )
+        if not v.ok:
+            print(
+                f"[protected-guard] {path}: not a legal rotation ({v.condition}: {v.reason})",
+                file=sys.stderr,
+            )
+            return None
+        tail = rot.parse_chain(staged_chain)[-1]
+        return RotationAccepted(path, key, tail.seq, tail.archive_file, tail.archive_sha256)
+    except Exception as exc:  # noqa: BLE001 -- fail CLOSED: any error means "not a legal rotation"
+        print(
+            f"[protected-guard] {path}: rotation check errored ({type(exc).__name__}: {exc}) -- treating as a violation",
+            file=sys.stderr,
+        )
+        return None
+
+
+def find_violations_detailed(
     repo_root: Path,
     protected: Optional[tuple[str, ...]] = None,
     config_path: Optional[Path] = None,
-) -> list[str]:
-    """Return the protected paths whose staged content breaks the append-only invariant.
+) -> tuple[list[str], list["RotationAccepted"]]:
+    """Return (violations, rotations): the protected paths whose staged
+    content breaks the append-only invariant, and the paths whose shrink was
+    accepted as a hash-proven rotation chain link instead (FEAT-RECORDROTATION-
+    9.13.0-001, REQ-16: each path is evaluated independently -- a legal
+    rotation of one record never masks a real violation on another).
 
     When `protected` is None, paths are resolved from config_path (or hardcoded fallback).
     When `protected` is explicitly provided it is used as-is (for backward-compat / tests).
@@ -325,6 +409,7 @@ def find_violations(
         _, protected, _ = _effective_settings(repo_root, config_path)
 
     violations: list[str] = []
+    rotations: list[RotationAccepted] = []
     for path in protected:
         staged = staged_blob(repo_root, path)
         if staged is None:
@@ -340,8 +425,24 @@ def find_violations(
         if head is None:
             continue  # first creation -> allowed
         if not is_append_only(head, staged):
-            violations.append(path)
-    return violations
+            rotation = _legal_rotation(repo_root, path, head, staged)
+            if rotation is None:
+                violations.append(path)  # REQ-16: evaluated per path, independently
+            else:
+                rotations.append(rotation)
+    return violations, rotations
+
+
+def find_violations(
+    repo_root: Path,
+    protected: Optional[tuple[str, ...]] = None,
+    config_path: Optional[Path] = None,
+) -> list[str]:
+    """Return the protected paths whose staged content breaks the append-only
+    invariant. Thin wrapper over find_violations_detailed() -- see its
+    docstring for the full contract, including the rotation-acceptance branch
+    (FEAT-RECORDROTATION-9.13.0-001)."""
+    return find_violations_detailed(repo_root, protected, config_path)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -538,6 +639,38 @@ def _existing_stub_line_identifiers(head: Optional[bytes]) -> set[str]:
     return ids
 
 
+def _existing_stub_identifiers_including_archives(
+    repo_root: Path, path: str, head: Optional[bytes]
+) -> set[tuple[str, str]]:
+    """FEAT-RECORDROTATION-9.13.0-001 (Station-3 ruling c): after a record has
+    been rotated, older [TOJI AUDIT LOG] stubs live in its ARCHIVES, not just
+    HEAD. Megumi's ruling: scanning only the most recent archive is NOT
+    sufficient -- a stub written before the second-to-last rotation would
+    still be missed. This unions HEAD's (date, scope) identifiers with every
+    `<key>-*.md` file directly under the record's declared archive_dir
+    (bounded, non-recursive glob -- mirrors A9.9's collision-advisory glob
+    pattern). Fail-soft: an unreadable archive, an unknown record, or a
+    missing rotation module contributes nothing beyond HEAD's own set --
+    this is a dedup convenience, never a security boundary, so it never
+    raises past this function."""
+    ids: set[tuple[str, str]] = set(_existing_stub_identifiers(head))
+    try:
+        rot = _rotation_module()
+        cfg = rot.load_rotation_config(repo_root)
+        key = next((k for k, r in cfg.records.items() if r["path"] == path), None)
+        if key is None:
+            return ids
+        adir = repo_root / rot.ARCHIVE_DIRS[key]
+        for f in (sorted(adir.glob(f"{key}-*.md")) if adir.is_dir() else []):
+            try:
+                ids |= set(_existing_stub_identifiers(f.read_bytes()))
+            except OSError:
+                continue
+    except Exception:  # noqa: BLE001 -- fail-soft: dedup convenience, not a security boundary
+        pass
+    return ids
+
+
 _AUDITS_DIRNAME = "audits"
 
 
@@ -651,7 +784,10 @@ def find_toji_stub_violations(
         if staged is None:
             continue  # nothing staged for this file
         head = head_blob(repo_root, path)
-        existing_ids = _existing_stub_identifiers(head)
+        # FEAT-RECORDROTATION-9.13.0-001 (Station-3 ruling c): the duplicate-
+        # identifier dedup check must also see stubs living in this record's
+        # OLDER archives (post-rotation), not only HEAD.
+        existing_ids = _existing_stub_identifiers_including_archives(repo_root, path, head)
         existing_line_ids = _existing_stub_line_identifiers(head)
         seen_this_commit: set[tuple[str, str]] = set()
         # P1 fix: scan the FULL staged content (every line), not the
@@ -751,6 +887,75 @@ def _repo_toplevel() -> Optional[Path]:
 
 
 # ---------------------------------------------------------------------------
+# SIEM emission (UI-73, SIEM design docs/superpowers/specs/2026-08-10-siem-
+# integration-design-megumi.md §5.1/§5.4) -- LAST STEP ONLY, purely additive,
+# fail-soft. Called exactly once, immediately before main()'s own
+# `return exit_code`, after every real pass/blocked/overridden decision below
+# has already been computed and printed -- this function never influences
+# exit_code, stdout, or stderr in any way.
+#
+# The import of scripts/siem_emit.py is wrapped in its OWN try/except here, a
+# second, belt-and-suspenders guard layered on top of siem_emit.emit()'s own
+# internal catch-all (see that module's D3): a missing or broken shim must
+# never affect this guard's exit code or output, and a broken IMPORT happens
+# before emit()'s own fail-soft boundary would ever run.
+# ---------------------------------------------------------------------------
+
+
+def _siem_emit_precommit_guard_events(
+    repo_root: Path, *, outcome: str, overrides_fired: list[str], rotations: list = (),
+) -> None:
+    """Emit one `gate.result` event for this run's final verdict (`outcome`
+    is "pass" | "blocked" | "overridden"), plus one `gate.override_used`
+    event for every `DZP_ALLOW_*` override that actually fired this run
+    (`overrides_fired` — Check 1's DZP_ALLOW_PROTECTED_REWRITE and/or Check
+    2's DZP_ALLOW_TOJI_STUB_UNVERIFIED, either, both, or neither), plus one
+    `gate.rotation_accepted` event per accepted rotation (`rotations` --
+    FEAT-RECORDROTATION-9.13.0-001). Silent no-op on any failure — see the
+    fail-soft note above."""
+    try:
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import siem_emit  # local import: this guard stays importable even if
+
+        severity = "info" if outcome == "pass" else "warning"
+        siem_emit.emit(
+            event_class="gate",
+            type="gate.result",
+            severity=severity,
+            source_component="precommit_guard",
+            repo_root=repo_root,
+            outcome=outcome,
+        )
+        for override_name in overrides_fired:
+            siem_emit.emit(
+                event_class="gate",
+                type="gate.override_used",
+                severity="warning",
+                source_component="precommit_guard",
+                repo_root=repo_root,
+                outcome="overridden",
+                override_reason=override_name,
+            )
+        for r in rotations:
+            siem_emit.emit(
+                event_class="gate",
+                type="gate.rotation_accepted",
+                severity="info",
+                source_component="precommit_guard",
+                repo_root=repo_root,
+                outcome="pass",
+                issue_id="FEAT-RECORDROTATION-9.13.0-001",
+            )
+    except Exception:
+        # Fail-soft (SIEM design §5.4): an emission failure of any kind --
+        # missing/broken siem_emit.py, an unwritable staging path, a
+        # validation error -- must never affect this guard's own verdict.
+        pass
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
@@ -827,6 +1032,7 @@ def main(
         return 0
 
     exit_code = 0
+    overrides_fired: list[str] = []
 
     # --- Check 0 (UPSTREAM-002): explicit COVERAGE reporting ---------------
     # Always printed, on every run, pass or fail. A guard that cannot say how
@@ -852,9 +1058,21 @@ def main(
             f"[protected-guard] COVERAGE: {len(guarded)}/{total} paths guarded",
             file=sys.stderr,
         )
+    print(
+        "[protected-guard] .dzp-domain/domain.record.md rotation chain: verified "
+        "ON DISK by validate-protocol.py (validate_rotation_chains), not from git",
+        file=sys.stderr,
+    )
 
     # --- Check 1: append-only byte-prefix invariant ------------------------
-    violations = find_violations(repo_root, protected=protected)
+    violations, rotations = find_violations_detailed(repo_root, protected=protected)
+    for r in rotations:
+        print(
+            f"[protected-guard] ROTATION ACCEPTED - {r.key} chain link {r.seq} verified "
+            f"(archive {r.archive_file}, sha256 {r.archive_sha256[:16]}...) -- no override needed "
+            "(FEAT-RECORDROTATION-9.13.0-001)",
+            file=sys.stderr,
+        )
     if violations:
         override = os.environ.get(override_env) == "1"
         bullet = "\n".join(f"    - {v}" for v in violations)
@@ -865,12 +1083,13 @@ def main(
                 f"({override_env}=1) - allowing non-append change to protected doc(s):\n"
                 f"{bullet}\n"
                 "    This rewrites permanent project memory. Ensure it is intentional "
-                "(rotation / authorized restore).\n"
+                "(emergency restore ONLY -- rotation no longer needs this override).\n"
                 f"    Scope this variable to the single commit invocation "
                 f"(e.g. `{override_env}=1 git commit ...`) — "
                 "do not export it globally in CI.",
                 file=sys.stderr,
             )
+            overrides_fired.append(override_env)
         else:
             print(
                 "[protected-guard] COMMIT BLOCKED - protected document(s) are APPEND-ONLY but the\n"
@@ -880,7 +1099,8 @@ def main(
                 "   Fix: restore the file from HEAD and re-append only your new content, e.g.:\n"
                 "     git restore --staged <file> && git checkout -- <file>\n"
                 "     # then append your additions to the end and re-stage\n\n"
-                f"   Legit rewrite (rotation / authorized restore)? Re-run with {override_env}=1.",
+                f"   Rotation? Use scripts/dzp-rotate.py (chain-verified, no override). "
+                f"Emergency restore only: re-run with {override_env}=1.",
                 file=sys.stderr,
             )
             exit_code = 1
@@ -902,6 +1122,7 @@ def main(
                 "do not export it globally in CI.",
                 file=sys.stderr,
             )
+            overrides_fired.append(TOJI_STUB_OVERRIDE_ENV)
         else:
             print(
                 "[toji-stub-guard] COMMIT BLOCKED - a newly-added [TOJI AUDIT LOG] stub references\n"
@@ -914,6 +1135,12 @@ def main(
                 file=sys.stderr,
             )
             exit_code = 1
+
+    # --- SIEM emission (UI-73) -- LAST STEP, purely additive, fail-soft ----
+    outcome = "blocked" if exit_code != 0 else ("overridden" if overrides_fired else "pass")
+    _siem_emit_precommit_guard_events(
+        repo_root, outcome=outcome, overrides_fired=overrides_fired, rotations=rotations
+    )
 
     return exit_code
 

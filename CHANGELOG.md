@@ -13,6 +13,754 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Released]
 
+## [9.13.0] - 2026-12-18
+
+### Minor release — Cortex browser UI and indexing resource-pressure fixes
+
+The release candidate includes the local browser control plane, the packaged UI bundle, and the
+Cortex indexing resource-pressure work in AMD10-163. The browser interface includes owner
+authentication, Mission Control, Daily Workspace, Research Studio, Knowledge Graph, and the
+local SIEM dashboard. The release also includes the committed protocol and tooling updates
+documented below.
+Whole-codebase indexing and Collections filters are planned for later releases. This version
+indexes configured sources.
+
+The distribution resets development train state so new installs start with a fresh train history.
+The packaging step refuses unreadable or invalid project state.
+
+The engineering notes under Added, Fixed and Security below were written at the August branch
+checkpoint and extended through the December final-candidate remediation. Counts, suite results and
+review scope in them are labelled with the checkpoint or commit they were measured at. The section
+"Release verification and disclosed carries" states what the final candidate's verification does and
+does not show, and the Known Issues section was regenerated from the issue registry for the final
+candidate.
+
+#### Release verification and disclosed carries
+
+Every figure in this section names the commit it was measured on. A figure measured on an earlier commit is
+not a claim about the final commit, and results are quoted from the recorded run logs, never rounded.
+
+**Verification position.** The whole-suite figures below were measured on `8eb55434` in section G, unless a figure
+names another commit. The candidate `c266656b` differed from `8eb55434` only in `.protocol-state/dev-notes.md`,
+`.protocol-state/issue-registry.jsonl`, `.protocol-state/security-review.md` and the release plan document
+(`git diff --name-only 8eb55434 c266656b`), and `9df382eb` differs from `8eb55434` only in those records plus release
+documents (`AI_INSTRUCTIONS.md`, `CHANGELOG.md`, `CLAUDE.md`, `README.md`, `VERSION.md`, `protocol.config.yaml` and
+`protocol/SUKUNA-REPORT.md`). **The release commit is not documentation only.** The consumer-benefit audit of `9df382eb`
+was BLOCKED (see "Review" below), and the fix changes files that can affect an installation: `requirements-cortex-ui.txt`,
+`scripts/distro/distro.gitignore`, `.gitignore`, one comment in `scripts/distro/publish-manifest.yaml`, two new tests
+(`tests/test_consumer_requirements_coverage.py` and `tests/distro/test_distro_gitignore_runtime_files.py`), and labels in
+`README.md`, `protocol/skills/dzp-train.md`, `protocol/skills/SKILL_REGISTRY.md` and the two `dzp-train` command files. No
+Cortex UI service, frontend or engine source file differs from `8eb55434`. The Python and frontend whole-suite figures below
+are `8eb55434` measurements and do not include the two new tests.
+
+The release-readiness gate binds the browser evidence archive to the exact commit it was measured on, so a commit's own
+browser, merge and gate figures cannot appear in that commit's own text. By the owner's decision of 2026-12-17 (verbatim,
+"Freeze, then re-run (Recommended)") the text is frozen first and the three-browser matrix, merge and gate are then run at
+that commit. The release commit's own figures are therefore published in the GitHub release notes for `DZP-v9.13.0`, each
+with the commit it was measured on, and nothing in this file is a measurement of the release commit. Every figure here
+names its own commit, and a figure from an earlier commit is not a claim about a later one.
+
+**Re-run history at the frozen text (Ubuntu WebKit unless stated).** At `172a1259`, WebKit printed `1 failed`,
+`1 skipped`, `6 did not run` and `193 passed (18.7m)`. The failure is the rebuild-cadence check
+`ISS-REBUILDLATECADENCE-9.13.0-001` (open; see "Known Issues / Carried Forward"), and the Windows phase of that run was
+stopped because its evidence would be stale at the next commit. At `9df382eb` the unchanged test failed again on an
+unloaded machine (`1 failed`, `193 passed`). A direct measurement then showed the WSL wall clock stepping by about 1.7 s in
+both directions. After the Windows clock was resynchronized, a clock log showed 0 steps. The first attempt after that was
+refused at the frame-rate admission check before any test ran (headed mean 16.898 ms against a limit under 16.7 ms); the
+second printed `1 skipped` and `200 passed (24.9m)`, and the unchanged test passed. Windows Chromium and Firefox at
+`9df382eb`: 401 expected, 1 skipped, 0 unexpected, 0 flaky. The merge exited 0 (603 collected cases matched across 3
+browser projects; merged 601 expected, 2 skipped, 0 unexpected, 0 flaky; both skips are the `artifacts.spec.ts` lane skip,
+covered by another project) and the readiness gate printed `RELEASE READINESS OK`. That evidence is bound to `9df382eb`,
+which is not the release commit.
+
+**Conditions before publication (stated, not claimed as met for the release commit).**
+
+1. The serialized three-browser matrix, the merge and the readiness gate pass at the release commit, with their output
+   saved and quoted in the GitHub release notes.
+2. Toji's delta audit of `c266656b` concluded NO-GO, and that verdict stands; he has issued no later one. His conditions
+   1 to 3 (the freeze-and-re-run path, the owner dispositions with the "4 of 4" reword, and the document guards on the final
+   tree) were met at `9df382eb`, and condition 4 (Sukuna's final read-only look at the committed text) was met there as
+   well, with carries. All four must be met again for the release commit. Condition 5 (the publish steps) is open: the
+   staging dry run passed at `9df382eb`, the consumer-benefit audit was BLOCKED there, and no payload has been built.
+3. Megumi's review of the four consumer-install fixes (`ISS-UIARGONDEP-9.13.0-001`,
+   `ISS-DISTROIGNOREKEY-9.13.0-001`, `ISS-DZPTRAINCONSUMER-9.13.0-001`, `ISS-UITZDATADEP-9.13.0-001`), including her second
+   round on the `tzdata` fix, is `approved`.
+
+- **Python, whole tree. Not an all-green result.** Windows 11, `8eb55434`, a fresh process:
+  `=== 15560 passed, 197 skipped, 77 warnings, 1 error in 11938.87s (3:18:58) ====`. There is **1 setup error** and it
+  is disclosed, not hidden: a `WinError 1784` in pytest's shared per-user temporary root, most likely caused by a different pytest
+  session running on the same machine (not proven). An isolated rerun printed `31 passed in 1.52s`. The owner accepted
+  this result with that disclosure, verbatim, "Accept with disclosure". Tracked as `ISS-PYTESTTEMPROOT-9.13.0-P3-001`
+  (`accepted-p3`, a run-unique temporary root for the release runner). It is not summarised as green anywhere in this release
+  note. An earlier whole-tree run at `8eb55434` (`1 failed`) is void: the browser runner's `DZP_CORTEX_KEY` leaked into
+  the same process, and a fresh process showed that test failing with the key and passing without it
+  (`ISS-CORTEXKEYHERMETIC-9.13.0-P3-001`, `accepted-p3`). The 197 skips are accounted for under "Skip position" below.
+- **Frontend.** On `8eb55434`: `Tests  9646 passed (9646)`, `npx tsc -b` exit 0, `build:size` PASS (unloaded host).
+  The packaged bundle's source hash is `7bdd0a8a`.
+- **Browsers, measured on `8eb55434`.** Ubuntu 24.04 under WSL, WebKit, the full release project:
+  `1 skipped` and `200 passed (24.0m)`. Windows Chromium (project `cortex-ui`) and Firefox, with the display held on:
+  `1 skipped` and `401 passed (40.0m)`. The merge reported "Matched all 603 collected cases across 3 browser projects."
+  An earlier Windows run at the same commit printed `2 failed` (both Firefox Seal pacing cases, with both arms of the
+  comparison near 31 ms per frame); the owner confirmed the monitor had gone to sleep, which throttles frame timing, and
+  the run was repeated with the display held on. Disclosed carries: Ubuntu WebKit Seal pacing failed in the full runs at
+  `6817dd38` and `aaccff04` (and once in an isolated rerun at `aaccff04`). At `8eb55434` it passed in **one full run**
+  and in **three isolated reruns of the spec** (each `3 passed`). That is one like-for-like full-run sample, not a
+  4-of-4 result, and the cause of the earlier failures is **not established** (`ISS-SEALPACINGFULLRUN-9.13.0-001`, open,
+  unexplained). Windows Firefox failed the Seal driver frame cost once at `571b4db1` right after a host-gate wait; it
+  passed at `8eb55434` and the cause is **not established** (`ISS-SEALFIREFOXGPUCOST-9.13.0-001`, open, unexplained). The
+  owner accepted `ISS-SEALPACINGFULLRUN-9.13.0-001` as a disclosed carry to v9.13.x on 2026-12-17 (verbatim, "Close 3,
+  accept 7 (Recommended)") and, after Megumi's closure check left them open, `ISS-SEALFIREFOXGPUCOST-9.13.0-001` and
+  `ISS-REBUILDJOBFAILFIREFOX-9.13.0-001` the same way (verbatim, "Accept as carries"); those are dispositions of the
+  carries, not fixes. At `9df382eb` the Seal preflight printed `3 passed (41.6s)`; the release commit's own Seal pacing
+  result is in the GitHub release notes. The copied-state revert test (`ISS-E2ECOPIEDREVERTRACE-9.13.0-001`) was re-reviewed by Megumi and is
+  `approved`. A fourth open carry, `ISS-REBUILDLATECADENCE-9.13.0-001`, was found by the `172a1259` WebKit re-run (see the
+  re-run history above and "Known Issues / Carried Forward"); it has a probable cause, not a proven one.
+- **Release-readiness gate.** `scripts/distro/check_cortex_ui_release_readiness.py` exited 0 on the merged archive of
+  `8eb55434`. The gate defect it had at `771f1d1b` (it read only the first per-browser entry) was fixed in `5a2085fe`.
+- **Clean documented install (2026-12-18, `9df382eb` plus the consumer-install fixes, before this commit).** A new Python 3.12
+  environment holding only `requirements-cortex-ui.txt`, `requirements-brain.txt` and the test harness, without the optional
+  `requirements-enc.txt`, ran the whole Cortex UI service suite: `43 failed, 4074 passed, 133 skipped, 1 warning in 2106.56s (0:35:06)`.
+  **This is not a green result.** All 43 failing tests need the optional packages (`cryptography`, `pywin32`, `sqlcipher3`): with
+  `requirements-enc.txt` added and nothing else changed, the same 43 printed `43 passed, 1 warning in 36.26s`. An interrupted
+  earlier run of the same suite also hit one test-fixture setup error (`ISS-BALLASTCALIBRATION-9.13.0-P3-001`). In the same
+  environment without the optional packages, and with the Cortex configuration that ships, a real browser completed owner
+  enrollment, relaunch, login and reload against the real service: `3 passed (25.2s)` (Chromium, Windows). Another session was
+  active on the machine during these runs.
+- **Review.** The `771f1d1b` candidate was reviewed by Sukuna (ratified with conditions, 2026-12-16) and audited by
+  Toji (not ready to publish, 2026-12-16). Toji's delta audit of `c266656b` (2026-12-17) concluded **NO-GO until five
+  conditions are met**, with one HIGH (the readiness gate binds the evidence archive to the release commit, so the
+  matrix must be re-run at the frozen commit), two MEDIUM (the Seal pacing wording and the unexplained failures; ten
+  ids without an owner disposition) and six LOW. It closed or reduced every 2026-12-16 finding and found no false
+  statement in the draft release text. His NO-GO stands; no later verdict exists. At `9df382eb`, his conditions 1 to 3 were met and
+  Sukuna's final read-only review (condition 4) ratified the committed text with carries. That review found one false
+  sentence (that every measured polling interval in the `172a1259` run "was on design"; one early gap was 0.236 s), one
+  owner quote attached to the wrong id (corrected above), a missing disclosure of the WebKit failure and the refused attempt at `9df382eb`
+  (now in the re-run history), and "evidence is pending" wording that would be stale after release (replaced). Sukuna's
+  consumer-benefit audit of `9df382eb` was **BLOCKED**: following the documented UI install on a clean Python 3.12
+  environment, first-time owner enrollment failed because `argon2-cffi` was not installed
+  (`ISS-UIARGONDEP-9.13.0-001`); the audit's reproduction showed that package only. Megumi's review of that fix then found
+  that the documented install also lacked `tzdata`, so on Windows every time zone was refused and enrollment would still
+  have failed with argon2 present (`ISS-UITZDATADEP-9.13.0-001`). The audit also found that the shipped `.gitignore` template omitted local secret and handoff
+  files (`ISS-DISTROIGNOREKEY-9.13.0-001`) and that `/dzp-train` refuses on consumer installs
+  (`ISS-DZPTRAINCONSUMER-9.13.0-001`). Nothing had been pushed or published. The owner approved fixing before
+  release and using the actual publish date ("Approved, fix it now and use the actual publish date"); the four fixes are in this commit and are `approved` on Megumi's review. Toji's conditions, Sukuna's final review and
+  the consumer-benefit audit must be met again for the release commit; they are release gates and are not claimed here.
+
+**Skip position (rule 8).** 197 tests are skipped in the Windows whole-tree run. The skipped count is not zero, and
+it is reported beside the failed count.
+
+- **126 pending-route parity skips.** The parametrized `test_parity[<operation_id>]` cases in
+  `tests/cortex_ui/parity/` skip on every platform because no runner is wired for that operation. The owner
+  dispositioned them for 9.13.0 only, verbatim: "Disposition only these 126 skips for 9.13.0 if the mapped successor
+  checks pass". The condition was re-verified for the final candidate on `8eb55434` (`legacy_unproved` 0,
+  `unexpected_legacy_skips` 0). This is a disposition, not a proof: those cases do not run anywhere, so the parity
+  suite does not prove every facade function. Tracked by `ISS-LEGACYPARITYSKIP-9.13.0-001` (`accepted-p3`; owner choice,
+  verbatim, "Close to match (Recommended)"). The disposition is conditional, and the condition held on the final tree.
+- **64 skips proven green on Ubuntu.** They skip on Windows (platform-gated) and pass on Ubuntu 24.04 under WSL with
+  Python 3.13.15, on a tree identical to `c309982c` (git tree `a23c507ef63d5aa8c842e3cb3495be915bb828d8`). The
+  targeted run of those test ids printed `======================= 193 passed, 1 warning in 29.28s ========================`.
+  Re-run on `8eb55434` (Python 3.13.15): `193 passed in 29.19s`.
+- **7 special skips.** Four were run once and passed on `771f1d1b`: `3 passed in 2.53s` (runtime security
+  artifacts and the two time-schema migration checks, with their gitignored inputs supplied temporarily) and
+  `1 passed in 151.95s (0:02:31)` (the opt-in real-model memory ceiling). Two are by-design governed exceptions the
+  owner approved (the facade contract for `session_digest`, and the LOCAL-1 network-gate exception for
+  `cortex_ui\launcher.py`, USER ruling D31). One, the BUG-SESSION anchor
+  (`test_blocked_live_subsystem_can_now_mint[BUG-SESSION-yuuji]`), skips on every platform because the defect state
+  it anchors was consumed by a later mint and can never run again; the owner accepted it as an exception for 9.13.0
+  ("Approve all routes"). `ISS-SKIPANCHORCONSUMED-9.13.0-001` is `accepted-p3` (owner choice, verbatim, "Close to match
+  (Recommended)"); retiring or rewriting the test is carried to v9.13.x.
+- **Not shown running on any platform:** 129 tests (126 + 2 + 1), none proven green, every one owner-dispositioned as above.
+  The owner chose, verbatim, "Run them on Ubuntu (Recommended)" for the two by-design special skips. That run was made on
+  `8eb55434` and printed `285 passed, 2 skipped in 4.85s`: the two skip on Linux as well, by design, on every platform, so
+  they remain by-design exceptions and the count stays 129.
+- **Playwright.** One project-scoped skip per run: the artifact-channel-off requirement in `artifacts.spec.ts` applies
+  to the `cortex-ui` project only, where it passes (rule 8a).
+
+**What the evidence does not show.**
+
+- **GPU.** Every WebKit run reports `glRenderer="Apple GPU" gpuBound=masked-unverified gpuAttested=false`, including the
+  final run on `8eb55434`. The Seal pacing gate compares the app against a control animation loop in headed WebKit under
+  Xvfb on WSL, with relative bounds (3 percentage points, 1.0 ms). On `8eb55434` the app mean was 16.64 and 17.22 ms against
+  a control of 17.42 and 17.48 ms (`passed=true`), which supports "no pacing regression against an empty control in this
+  environment". It does not support a claim about GPU-accelerated Seal cost on real hardware, which remains unmeasured.
+  The gate has also failed unexplained in earlier full runs (`ISS-SEALPACINGFULLRUN-9.13.0-001`, open, unexplained, an
+  owner-accepted disclosed carry to v9.13.x), so a green pacing result is not a guarantee it will pass on every run. All WebKit evidence is Ubuntu under WSL.
+- **POSIX.** The POSIX test runner for 9.13.0 is WSL Ubuntu 24.04 with Python 3.13. The owner accepted this in
+  writing, verbatim "Accept WSL Ubuntu". No hosted CI run exists; `ISS-POSIXCIPROOF-9.13.0-001` is `deferred` and a
+  hosted Linux lane is a disclosed carry.
+- **Screen readers.** The copy-feedback changes were fixed structurally (a single announcement, stable button names,
+  no status nested inside an alert) and covered by unit tests. They have not been verified with
+  a real screen reader (NVDA, VoiceOver).
+- **Cortex UI status.** The Cortex UI is a local, loopback-only control plane. Its packaged-bundle freshness, the
+  three-browser matrix and the release gates must all hold on the final commit before publication; the bullets above
+  are the record of what they show.
+- **Open work.** The registry position, every id that is not yet terminal, and the deferrals are in "Known Issues /
+  Carried Forward" and "Deferred to v9.13.x".
+
+#### Added — Cortex UI (new subsystem, Phases 1-4)
+
+- **Phase 1 — domain extraction & parity contract** (`UI-01` through `UI-01h`, `UI-02`, `UI-03`,
+  `UI-04`): `cortex_ui/` created as a dedicated package; `dzp.py`'s Cortex CLI logic
+  progressively relocated into `cortex_ui/*.py` modules across 8 extraction passes (relocate,
+  never rewrite-in-place, per the governing engineering plan) — REPL/cross-cutting, Reset/Backup,
+  Recovery, Portability/Encryption, and 4 earlier clusters. `UI-02` built the `cortex_ui.facade`
+  skeleton: 18 modules, 72 typed functions, each classified `read`/`mutate` and `wired`/`unwired`
+  by a `@capability(...)` decorator — the single seam every later API route calls through.
+  `UI-03` added a CLI/API parity fixture harness (`tests/cortex_ui/parity/`) that defines the contract each
+  facade function must keep against its originating CLI behavior. It does not prove every facade function: 126 of
+  its parametrized cases skip on every platform because no runner is wired for that operation, and the owner
+  dispositioned those skips for 9.13.0 only (see "Release verification and disclosed carries"). `UI-04` established the stable
+  `ErrorCode` taxonomy Phase 3's API shell later maps to HTTP. Phase 1 close: Megumi cumulative
+  Tier-3 `@approved`.
+- **Phase 2 — control-plane data model & identity** (`UI-05`/`UI-71`, `UI-06` through `UI-11`,
+  `UI-12`): new `control.db` schema + migrations (SQLite, separate from the Cortex vector store);
+  owner identity via Argon2id verification (`UI-06`, Tier 3); `EffectiveUserProfile` precedence
+  resolver (`UI-07`); Cortex mirror plus disclosure/audit write paths (`UI-08`/`UI-10`); bootstrap
+  adapter and macOS legacy-install migration (`UI-09`/`UI-11`). Four in-loop remediations closed
+  during this phase: `SEC-CORTEXUI-9.13.0-001` (independent `WALK_MAX_DELTA` ground truth),
+  `SEC-CORTEXUI-9.13.0-003` (`SEC-SIEM-9.13.0-018` closed envelope restored), `SEC-CORTEXUI-9.13.0-
+  004`/`-005` (migration hardening + symlink rejection), `SEC-CORTEXUI-9.13.0-006` (fd-bound
+  TOCTOU-safe hardening, closing a pathname-based verify-then-chmod race the codebase had already
+  fixed elsewhere). Phase 2 close: Megumi cumulative Tier-3 `@approved`, PHASE 2 COMPLETE.
+- **Phase 2.5 — design tokens** (`UI-13`, `UI-14`, `UI-15`): the frontend scaffold, a snapshot-
+  tested static design-token set, the accent-ramp color-derivation algorithm, and an in-memory
+  (non-persistent, `SEC-UIDESIGN-9.13.0-003`-scoped) ramp cache — the visual foundation every
+  Phase 4 screen consumes.
+- **Phase 2.6 — SIEM telemetry backend** (`UI-72` through `UI-88`, 14 tasks): a full append-only
+  security-event pipeline built backend-first, ahead of any UI surface consuming it — Tier-1
+  emission shim + fail-soft contract harness; gate-emitter wiring (`UI-73`/`UI-74`); host-integrity
+  emitters + staging ingester (`UI-77`/`UI-79`); kill-switch emission (`UI-78`); Tier-2 direct-write
+  crypto/index/recovery emitters (`UI-75`, Tier 3); `prev_hash` hash-chain integrity + export
+  serializers (`UI-80`/`UI-82`); negative-corpus testing plus an injection-fix (`UI-85`) and ledger
+  purge/`break_glass` (`UI-88`, Tier 3); SIEM export connectors (`UI-83`, Tier 3); manifest-gate
+  Scope 8 plus an inline-comment false-negative fix (`UI-86`); phase-close verification (`UI-87`).
+  Phase 2.6 close: Megumi cumulative Tier-3 `@conditions` — PHASE 2.6 BACKEND CLOSED.
+- **Phase 3 — service, auth, and real-time surface** (`UI-16` through `UI-24`, `UI-63`
+  through `UI-65`): loopback-only ASGI app scaffold (`UI-16`); the Cortex-UI launcher with
+  session-start autolaunch (`UI-17`, Tier 3 — see Security below for its P1 remediation);
+  authentication (`UI-18`) and authorization with a four-gate destructive-action model (`UI-19`),
+  both Tier 3; HTTP security — Host/Origin gates and headers (`UI-20`, Tier 3); keyring capability
+  + job manager (`UI-21`/`UI-22`); authenticated SSE event stream (`UI-23`); the API shell —
+  correlation-id middleware, canonical `ErrorCode`→HTTP mapping, `StrictModel`/`LenientModel`
+  schema bases, cursor pagination (`UI-24`, Tier 3); notification ledger + taxonomy schema v2
+  (`UI-63`); notification SSE emission with coalescing, rate limits, bounded fan-out, and a
+  session replay buffer (`UI-64`); a read-only protocol-events watcher with a full compensating-
+  control stack (`UI-65`, Tier 3). Phase 3 close (combined with `UI-24`): Megumi Tier-3
+  `@approved`, cumulative Phases 1-3.
+- **Phase 4 — frontend** (`UI-25` through `UI-32`, `UI-66`/`UI-67`): shell & navigation plus
+  Nobara's neural-Seal implementation (`UI-25`, Phase 4 opener); `TrustedContentRenderer` — the
+  single sanitizing render path (`UI-26`, Tier 3, `SEC-UIDESIGN-9.13.0-001`); auth/enrollment
+  screens A1-A5 (`UI-27`, Tier 3); `NotificationBell` + unread badge (`UI-66`); Mission Control
+  C1 — health grid, 4 banner states, Seal color-state logic (`UI-28`; the shipping-disposition gate on its
+  Seal/crimson visual motif, `SEC-UIDESIGN-9.13.0-006`, was closed on 2026-08-18 — see Known Issues below); `NotificationCenter` non-modal popover
+  (`UI-67`); Daily Workspace — `EvidenceCard`/`TrustBadge` + `AppScreens` dispatcher (`UI-29`);
+  Research Studio — query builder, virtualized results, investigations, study views, export
+  bundle (`UI-30`); Knowledge Graph — browse/detail/graph modes, a zero-new-deps SVG canvas plus
+  a keyboard-accessible `GraphTable` alternative (`UI-31`); phase-close — a route-reconciliation
+  harness (real-vs-assumed API manifest, 32/32) plus a hand-rolled DOM-level a11y pass across all
+  five Phase-4 screens at default and extreme accent hues, finding and fixing 5 real WCAG
+  1.3.1/4.1.2 violations (unlabeled placeholder-only inputs) (`UI-32`). Phase 4 close: Megumi T2
+  `@approved` — **PHASE 4 CLOSED**. Frontend suite at close: 77 files / 2,092 tests (from a 70/1,982
+  baseline).
+- **Cortex UI goes live**: single-live-tab dedupe (dead-server self-parking + `BroadcastChannel`
+  newer-wins, `IMPL-CORTEXUITABS-9.13.0-001`), interim dev-mode SPA serving (`StaticFiles` + SPA
+  fallback, API 404s unchanged, `IMPL-CORTEXUISERVE-9.13.0-001`), and real read-slice backend API
+  wiring — `/health`, retrieval/query, graph/query routes (`IMPL-CORTEXUIREAD-9.13.0-001`).
+  Yuuji TDD, Megumi `@approved`, USER-approved.
+- **Dala Re-Cut P1** (`IMPL-CORTEXUIDALA-9.13.0-001`): design-token swap, self-hosted Inter
+  typography, a global CSS reset, an explicit accent default, and a set of drift/WCAG fixes.
+  Yuuji TDD, Megumi Tier-2 `@approved` zero findings, USER-approved.
+- **Fixed-origin design** (`IMPL-CORTEXUIFIXEDORIGIN-9.13.0-001`): a stable, deterministically-
+  derived default port (**65234**, landing in IANA's dynamic/private range) replacing the prior
+  ephemeral-port default that made cross-relaunch tab dedupe impossible; parked-tab self-revival
+  (a dead-server-parked tab probes `/health` with backoff and reloads on any resolved response);
+  and launcher skip-open when a reviving tab is detected within a 2.5s grace window (a new
+  `FirstRequestSignalMiddleware`), so a relaunch reconnects the existing tab instead of opening a
+  new one. Windows-specific `EADDRINUSE`/`EACCES` bind-conflict fallback to an OS-assigned
+  ephemeral port, confirmed against a real reproduced bind conflict. Yuuji TDD, Megumi Tier-2
+  `@approved` (1 new accepted-P3, `SEC-CORTEXUI-9.13.0-028`), USER-approved;
+  `DZP_ALLOW_PROTOCOL_EDIT` scoped for the `protocol.config.yaml` port-default change.
+
+#### Added — Other new capability
+
+- **Cortex local config layer** (git-ignored `.protocol-state/brain/brain.config.local.yaml`, read by
+  `cortex.config.load`): lets a repository whose path changed point at its existing Cortex data
+  directory without an environment variable. It accepts only `data_dir` (a literal absolute path to
+  an existing directory), refuses links, oversized or malformed files and any other key, and ranks
+  between `brain.config.yaml` and `DZP_CORTEX_DATA_DIR`. Never committed and never shipped
+  (`forbid_tokens`). Covered by unit tests only; no live-install proof recorded yet. The three legacy
+  `migrate_cortex_*` utilities refuse to run when the file exists. See
+  `docs/guides/CORTEX_DATA_SAFETY.md`.
+- **`/dzp-train` skill** (`FEAT-DZPTRAIN-9.13.0-001`, Tier 3): a bounded Auto-mode mission
+  ceremony — spec, plan, plan-review, run, and final-audit stations — with durable resume
+  (`go`/`resume`/`status` via arguments), reached USER final approval after a dual-adversarial
+  ceremony: Sukuna's own spec review (3 P0 / 4 P1 / 5 P2, all incorporated) plus a Megumi
+  collaboration round (`@conditions` → all conditions incorporated) plus a full assembly review
+  (Megumi `@approved` x2 + a dedicated Sukuna adversarial pass, `audits/2026-08-12-sukuna-dzp-
+  train-adversarial-pass.md`). Ships with its own state layer (`get_train_tracking()`/
+  `update_train_tracking()` on `ProjectStateManager`) and checkpoint-redirect wiring in both of
+  `gojo.agent.md`'s Option-4 sections (see `SEC-DZPTRAIN-9.13.0-003` under Security).
+- **`IMPL-NOTICE-9.13.0-001` — JJK→DZP branding & legal compliance sweep**: new `NOTICE.md`
+  (repo root) stating Domain Zero Protocol is *inspired by* Jujutsu Kaisen and is NOT affiliated
+  with, endorsed by, sponsored by, or licensed by any JJK rights holder, plus a 3-rule directive
+  binding every installation/redistribution; new fail-closed `scripts/distro/check_notice_
+  presence.py` gate (no override — three checks: `NOTICE.md` content, manifest inclusion,
+  `CLAUDE.md` heading presence), wired into both `pre-release` and `pre-publish`
+  (`fail_soft: false`), proven wired via `TestReleaseGateWiring`; 29 new tests
+  (`tests/distro/test_notice_presence.py`). Root `CLAUDE.md` gained the "⚖️ LEGAL NOTICE &
+  BRANDING DIRECTIVE (NON-NEGOTIABLE)" section this sweep enforces. Megumi Tier-2 `@approved`
+  (4 P3 backlog findings, all carried — see Known Issues).
+- **`IMPL-SESSIONTIME-9.13.0-001`**: every session-lifecycle CLI command (`session-start`,
+  `session-status`, `session-break`, `session-continue`, `session-end`, `check-and-record`) now
+  prints a measured "Current Time" line (UTC + resolved local zone), closing a class of
+  hand-estimated-timestamp error the project's own standing lesson (measured-timestamps rule)
+  exists to prevent.
+
+#### Fixed
+
+- **`ISS-ISOLATION-9.13.0-001` — mechanical public-push guard** (Sukuna, USER-approved): closes
+  the prose-only dev/release isolation gap that let the 2026-08-13 mispush incident happen (no
+  pre-push hook existed, and `origin` was bound to the PUBLIC repo — a single plain `git push`
+  bypassed the entire isolation directive). Three-layer fix: (1) clone remotes re-bound
+  (`origin` = private `Domain-Zero.git`, `public-release` = public repo, redundant remote
+  removed, prior config backed up); (2) new fail-closed POSIX pre-push hook
+  (`scripts/git-hooks/pre-push`) refusing any non-`DZP-v*` ref pushed to the public repo
+  (case-insensitive URL match, trailing-slash-tolerant, `DZP-v*` deletions refused / non-release
+  deletions allowed with a loud notice), `DZP_ALLOW_PUBLIC_PUSH` loud override registered in
+  `CLAUDE.md`'s override table; installers updated with an announced consumer skip; (3) a
+  server-side branch-creation ruleset prepared for USER application. Megumi's light check found
+  and closed a P1 manifest over-inclusion before ship: `scripts/git-hooks/` is a whole-directory
+  manifest include, so the new hook would otherwise have shipped to consumers — the exact
+  over-inclusion class `distro-manifest-completeness` already documents — fixed via a targeted
+  `exclude_subpaths` entry (maintainer-only tooling correctly excluded).
+- **`BUG-CORTEXALLOWUNSAFE-9.13.0-001`**: `build_compact_result()` called `db_path()` without
+  `allow_unsafe` while `data_dir()` two lines later DID receive it — both resolve through the same
+  underlying path validator, so an explicit `allow_unsafe=True` override still raised
+  `UnsafePathError` from the unguarded leg. One-line fix; TDD RED-first regression test plus a
+  211-test regression sweep across the compact/store-adjacent surface, 0 failures.
+- **`BUG-GOJOPROMPT-9.13.0-001`** (Toji `AI-001`/`AI-002`): Save & Break checkpoint scope
+  isolation — the checkpoint recipe could leak state across an unrelated concurrent scope.
+- **`BUG-GOJOPROMPT-9.13.0-002`** (Toji `AI-001`, **CRITICAL**, 2026-08-13 audit): the checkpoint
+  failure path could deterministically erase a user's pre-existing staged Git selection — a
+  failed commit reset staged blobs and hunk selection to `HEAD` instead of preserving them, a
+  direct data-loss risk in an AI-directed Git operation. Fixed same-day the finding was reported.
+- **SIEM telemetry hardening** (Toji 2026-08-12 audit, 2 HIGH): `insert_seq`-based durable export
+  cursor replacing the prior timestamp-only cursor, which permanently skipped valid events
+  inserted later with an older caller-supplied `occurred_at` (backfill/late-arrival ordering
+  defect — `DESIGN-001` in that audit); concurrency-safe staging-file rotation replacing an
+  unlocked read-modify-write reachable from concurrent gate processes. Both closed same-day;
+  Megumi Tier-2 `@approved`.
+- **Toji 2026-08-13 remediation wave** (11 findings: 1 CRITICAL — see `BUG-GOJOPROMPT-9.13.0-002`
+  above — 3 HIGH, 7 MEDIUM): `SEC-AUTH-9.13.0-001` (HIGH — the authenticated status-poll endpoint
+  was renewing the server-side inactivity clock on every poll, defeating idle-session expiry
+  without genuine user activity); `SEC-TRAIN-9.13.0-001` (HIGH — the DZP-Train state validator
+  accepted a `RUN` station with no plan-approval or activation timestamp, even though that state
+  authorizes autonomous dispatches and commits); `SEC-SIEM-9.13.0-019` (HIGH — the SIEM stale-lock
+  recovery path could unlink a replacement owner's lock through a TOCTOU/ABA race);
+  `SEC-UINOTIF-9.13.0-019` (proxy-minted alongside); plus an `AI-003` label-accuracy rider. All
+  6 registry ids from this wave closed `@approved` in Megumi's follow-up review.
+- **Final-candidate remediation (2026-12-16; Sukuna review, Megumi review, Toji audit).**
+  - **`ISS-PUBLISHSTATEPATHLEAK-9.13.0-001`** (`2ac5879d`, `febc6847`; Toji `SEC-TOJI-504`; Tier 3): the shipped
+    `project-state.json` kept the `script_orchestration` namespace, whose recorded stderr holds the maintainer's absolute
+    path in JSON-escaped form. The publish scrub never reset it, and both the scrub pattern and the content audit
+    expected a single path separator, so the path would have published undetected. `scrub_state` now works from a
+    keep-list (a top-level key not kept ships empty, so a new namespace is scrubbed by default). Kept namespaces ship as
+    the state manager's own fresh-install defaults, read from the staged tree in an isolated subprocess, and a probe
+    failure aborts the publish. The content audit also checks a separator-normalised view and the decoded strings of
+    every JSON file, including list values and duplicate-key losers. The defaults probe runs without bytecode, which had
+    carried the staging path, and every kept preference is reset to its shipped default. A consumer first session on the
+    scrubbed state is covered by a test. Megumi Tier 3 `@approved` after a first round that was
+    `@remediation-required` on a measured consumer first-session failure.
+  - **`ISS-PURGEUNLOCKED-9.13.0-001`** (`2ac5879d`; Toji `SYS-TOJI-509`; Tier 3): a `brain purge-data-dir` that cannot
+    take the install-guard lock now fails closed. It returns `install-lock-unavailable`, deletes nothing and exits 2,
+    instead of proceeding unlocked. Owner decision: "Fail closed". Recovery is in `docs/guides/CORTEX_DATA_SAFETY.md`.
+  - **`ISS-READINESSMERGEDSPEC-9.13.0-001`** (`5a2085fe`; Toji `IMPL-TOJI-501`; maintainer-only gate): the release-readiness
+    gate now reads every per-browser entry of a merged Playwright archive, and requires every `cortex-ui` entry to be a
+    clean pass, so a passing duplicate cannot hide a failing one.
+  - **Copy feedback** (`72ce9c62`, `67db8959`; Toji `UX-TOJI-507`; Tier 2): the notification and error banners show
+    "Copied" only after the clipboard write resolved and show a visible, plain-language failure otherwise
+    (`ISS-COPIEDFEEDBACK-9.13.0-001`). Feedback is announced once, resets when its id changes, reverts after 4.5 s and
+    no longer nests a status inside an alert (`ISS-COPYSTATESTALE`, `ISS-COPYSTATUSINALERT`, `ISS-COPYSUCCESSANNOUNCE`,
+    `ISS-COPYREFUSALCOPY`, `ISS-COPYUXPOLISH`, all `-9.13.0-001`). The `document.execCommand` fallback and its
+    user-agent sniffing were removed (owner decision "Remove it"); only `navigator.clipboard` remains.
+  - **`ISS-E2ECOPIEDREVERTRACE-9.13.0-001`** (`050c779b`; test-only): the jump-to-origin end-to-end spec confirms the
+    copy before the 4.5 s revert can land. Passed in the three-browser run on `8eb55434`; Megumi Tier 2 re-review
+    `approved` on 2026-12-17.
+  - **Rebuild failure log line** (`6817dd38`, `ISS-REBUILDJOBFAILFIREFOX-9.13.0-001`; Tier 2; shipped service code
+    `cortex_ui/service/index_job.py`): a rebuild job that ends failed now writes one warning line to the service log
+    naming the stop reason, the error code and the exception class name, from closed sets only. It never carries an
+    exception message, a path, a job id or a request value, never raises, and does not change the job's outcome or the
+    text the browser shows. It is a diagnostic only: the failure that prompted it is **not** explained or fixed, and the id stays `open`
+    as an owner-accepted disclosed carry (see Known Issues). The two follow-on end-to-end changes (`aaccff04`: the failure capture no longer attaches a
+    secret, `SEC-REBUILDCAPSECRET-9.13.0-P2-001`; the keyboard Cancel check holds the Stopping state,
+    `ISS-REBUILDCANCELRACE-9.13.0-001`) change maintainer test code only.
+
+  - **Consumer-install fixes** (found by the consumer-benefit audit of `9df382eb` before v9.13.0 was published; the
+    `.gitignore` gap below already exists in the v9.12.1 template; each id is `approved` on Megumi's review; the `tzdata` gap was found by that review, not by the audit):
+    - **`ISS-UIARGONDEP-9.13.0-001`**: the documented Cortex UI install (`requirements-cortex-ui.txt` with
+      `--require-hashes`, plus `requirements-brain.txt`) did not install `argon2-cffi`, which first-time owner
+      enrollment imports (`argon2.low_level`). A new consumer install therefore could not create an owner login; the
+      service reported a bare operation-conflict error. Gojo reproduced it in a clean Python 3.12 environment; the full
+      HTTP enrollment flow was not run by the audit. Argon2 was not the whole gap: see `ISS-UITZDATADEP-9.13.0-001` below.
+      `requirements-cortex-ui.txt` now pins `argon2-cffi`,
+      `argon2-cffi-bindings`, `cffi` and `pycparser` with hashes copied from `requirements-enc.txt`; `pycparser` carries a
+      Python-version marker (3.0 on 3.10 and later, 2.23 on 3.9) so the file stays installable on the 3.9 floor. A new
+      test, `tests/test_consumer_requirements_coverage.py`, checks that every third-party module the shipped Cortex and
+      Cortex UI code imports is provided by the documented requirements files or sits on a reasoned optional-import
+      list, that shared pins match `requirements-enc.txt`, and that the check is not vacuous.
+    - **`ISS-UITZDATADEP-9.13.0-001`**: the documented UI install also lacked `tzdata`. The enrollment screen always sends a
+      time zone and the service checks it against `zoneinfo.available_timezones()`; Windows (and minimal Linux images) ship
+      no system zone database, so without `tzdata` that set is empty and every zone, UTC included, is refused. First-time
+      owner enrollment therefore failed on Windows even with `argon2-cffi` present. Found in Megumi's review of the argon2
+      fix, before release; never published. In a clean Python 3.12 environment holding only the two documented requirements
+      files plus the test harness, `tests/cortex_ui/test_auth.py` printed "1 failed, 200 passed" without `tzdata` and
+      "201 passed" with it. `requirements-cortex-ui.txt` now pins `tzdata` 2026.3 with the hashes from
+      `requirements-clock.txt`, with no platform marker so minimal Linux images are covered, and the coverage test gains a
+      check that any shipped code importing `zoneinfo` has a `tzdata` pin in the documented install. `approved` on
+      Megumi's second-round review.
+    - **`ISS-DISTROIGNOREKEY-9.13.0-001`**: the `.gitignore` template that ships to consumers
+      (`scripts/distro/distro.gitignore`) did not ignore `.protocol-state/.attestation.key`, `.attestation.json`,
+      `.attestation.lock`, the `/session transfer` handoff files, or `.protocol-state/brain/brain.config.local.yaml`, so a
+      consumer's `git add -A` could have committed the write-attestation key or a private handoff brief. The v9.12.1
+      template has the same gap; this release adds the lines for new installs, and an existing install adds them to its own
+      `.gitignore`. A new test, `tests/distro/test_distro_gitignore_runtime_files.py`, proves the paths are ignored with
+      `git check-ignore` and that no shippable file becomes ignored.
+    - **`ISS-DZPTRAINCONSUMER-9.13.0-001`**: `/dzp-train` is now **labelled** maintainer-only in `README.md`, its skill
+      file, its two command files and the skill registry. The command is **not** made to work on consumer installs: it
+      still refuses there, because its approval record is absent from the empty shipped issue registry. The gate's
+      behaviour is unchanged.
+
+#### Security
+
+Full review chain this release: at the August checkpoint **67 registry ids had reached `approved`** across
+Tier-2/Tier-3 cycles for every Cortex UI phase, `/dzp-train`, NOTICE.md, and both Toji remediation waves; as of
+2026-12-18 the registry shows 1,235 approved v9.13.0-scoped ids (see Known Issues; the complete per-id record is
+`.protocol-state/security-review.md`). Headline items beyond those already covered under Fixed:
+
+- **`SEC-CORTEXUI-9.13.0-007`** (P1) — the Cortex-UI launcher's session-start autolaunch path was
+  found to risk the bootstrap secret (URL + step-up code) reaching logs; fixed so the secret never
+  reaches any log sink, re-verified end-to-end against a real file object (not a mock) on every
+  later branch that touches the launcher (including the Fixed-Origin revival path above). Closing
+  this P1 unblocked the DZP-Train assembly review chain.
+- **`SEC-DZPTRAIN-9.13.0-003`/`-004`** (P1 x2, Sukuna adversarial pass): `gojo.agent.md`'s two
+  Option-4 sections both now check `checkpoint.json`'s `active_agent` field and redirect to
+  `/dzp-train resume` before any generic checkpoint restore; and the skill's pre-approval
+  discoverability gap (live-invocable in the working tree with the prior "fails loudly"
+  accidental safety net removed by the CODE-layer landing) closed with layered gating.
+- **`SEC-UIDESIGN-9.13.0-001`/`-007`/`-008`/`-009`** — `TrustedContentRenderer` acceptance gate,
+  the auth/enrollment surface, and the neural-Seal `SEC-UIDESIGN-9.13.0-002` reopen-arc all
+  closed `@approved` after in-loop remediation.
+- **`SEC-UINOTIF-9.13.0-018`** — notification ledger review closed after in-loop remediation
+  (1 accepted-P3 remainder, see Known Issues).
+- **`ISS-LIVEDATADIRDELETE-9.13.0-001`** (Cortex data-directory destruction guards, AMD10-55) — a
+  2026-09-18 incident in which an ad hoc `rm -rf` destroyed the repo's LIVE Cortex data directory,
+  including its only backup and the encryption salt, mistaking it for a throwaway install; recovery
+  succeeded only by luck. Answered with eight independent, defense-in-depth guards (G1-G8), **all now
+  shipped** (see below for detail on each and the commit(s) that shipped it): an install marker
+  distinguishing live from throwaway data directories (G1, `af9c263a`); a sanctioned delete path,
+  `brain purge-data-dir`, that refuses live/markerless/own-default/escaping targets (G2, `af9c263a`);
+  an off-directory backup mirror with salt escrow, containment-checked against living inside the data
+  it protects (G3, `ee8938f8`); a vanished-install tripwire (`CortexDataDirVanishedError`) checked
+  against BOTH the primary and mirror install ledgers before any re-creation (G4, `ee8938f8`; it
+  fires ONLY when the data directory is missing or has no plausible `brain.db`, and then on a
+  ledger record showing the install held data OR, since the 2026-09-30 USER ruling
+  `SEC-ENROLLLEDGER-9.13.0-P3-007`, on an UNREADABLE primary or mirror ledger, which it can neither
+  trust nor treat as "no record" — `DZP_ALLOW_CORTEX_REINIT=1` bypasses both causes, loudly; a
+  `brain.db` that is zero bytes or not a plausible database no longer counts as present
+  (`SEC-ENROLLLEDGER-9.13.0-P3-016`), while one that exists but cannot be read still does
+  (`SEC-ENROLLLEDGER-9.13.0-P3-020`); and the `brain purge-data-dir` sustained-use gate and the
+  LIVE/THROWAWAY label fail closed on an unreadable ledger as well, reading BOTH the primary AND the
+  mirror ledger and treating a record with missing or unparseable timestamps as unknown rather than
+  as short use, `SEC-ENROLLLEDGER-9.13.0-P1-001`, `SEC-ENROLLLEDGER-9.13.0-P3-018`,
+  `SEC-ENROLLLEDGER-9.13.0-P3-019`); a
+  harness `PreToolUse` delete-guard hook for Claude Code installs that blocks a delete verb naming a
+  protected root, including one hidden behind a variable set earlier in the same command or a
+  PowerShell `-EncodedCommand` (G5, `2ff0d0ba`); refusal of an unpaired `DZP_CORTEX_UI_REPO_ROOT`
+  override plus a LIVE/THROWAWAY/UNMARKED install label on both `--print-launcher-dir` and the
+  interactive launcher's own startup banner, computed from one shared resolver so the two surfaces
+  can never independently drift (G6, four commits: the `--print-launcher-dir` LIVE/THROWAWAY label
+  itself, shipped inside G1/G2's own commit `af9c263a`, whose `launcher.py` diff is comment-tagged
+  "AMD10-55 batch 1 (G6 remainder...)"; the override-pairing refusal `d828014b`, pulled forward of
+  this spec's approval per Megumi's 2026-09-18 ruling, which touches only `dzp.py` and — on its own —
+  did not close this issue; the launcher-banner remainder `d3f41996`, AMD10-84 (that commit's own
+  message says "only the flag had shipped (`d828014b`)" — inaccurate, since `d828014b` never touched
+  `launcher.py`; the flag shipped in `af9c263a`, stated correctly here rather than repeated); the
+  label hardened to fail toward LIVE by checking the same four live signals `brain purge-data-dir`
+  itself enforces before trusting the marker `35cb2802`, AMD10-86 — G6 is complete only as of this
+  fourth commit); a written delete
+  boundary landed verbatim in `CLAUDE.md`/`AGENTS.md` and every agent file with real shell access —
+  Yuuji, Gojo, Sukuna — plus Gojo's dispatch-brief template (G7, `4fc71ad4`); and, for an encrypted
+  install, key-escrow protection against total key loss (G8, spec Revision 2): the keyring-delete
+  block (`cmdkey /delete`, `keyring del`, and equivalent calls naming the Cortex service, refused by
+  G5's hook) shipped inside G5's commit `2ff0d0ba`, and the reporting half — `brain key
+  escrow-status`, a `brain status`/session-start warning when an encrypted install has no verified
+  escrow, and an explicit-acknowledgement gate on `brain key set` and `brain encrypt --execute` —
+  shipped in `0de3441d`. New `DZP_ALLOW_CORTEX_REINIT` break-glass override registered in
+  `CLAUDE.md`'s override table (single-invocation, always printed to stderr). Full manifest:
+  `protocol/SUKUNA-REPORT.md` `PATCH-DATADIRGUARD-9.13.0-001` (corrected by train row AMD10-83; its
+  original entry shipped while G5 and G8 were still in flight, and its G6 attribution to `af9c263a`
+  alone was incomplete rather than wrong — `af9c263a` did ship part of G6 (the `--print-launcher-dir`
+  label), it just wasn't the whole of G6 — see the entry's three appended correction notes, the third
+  of which corrects the second's own overcorrection (`CODE-DATADIRGUARDDOC-9.13.0-P2-003`).
+  **Disclosed limits, not silent gaps, carried alongside this closure by explicit USER ruling
+  (2026-09-24T14:20:31Z), both deferred to v9.14.0**: the spec's `--live` deletion ceremony (part of
+  G3's scope) is not implemented — `purge-data-dir --live` stays refused unconditionally regardless
+  of mirror state; and G3's off-directory mirror is wired only into `brain reset`/`brain restore`,
+  not into every remaining internal `backup_db()` call site. As measured on this project's own live
+  install (2026-09-25T00:35Z UTC, `brain status --json`, read-only): its G3 mirror is currently
+  **EMPTY** — `mirror_health: missing`, 3 primary backups (most recent `2026-09-18T13:37:48`), 0
+  mirrored. Full detail: `docs/guides/CORTEX_DATA_SAFETY.md` §1/§4/§7 (v1.5.6). **All eight guards are
+  shipped; this closes `ISS-LIVEDATADIRDELETE-9.13.0-001`** in the sense stated above — all eight
+  guards ship, and the two items above are USER-approved disclosed deferrals, not unaddressed
+  defects. The registry transition to `approved` was recorded after
+  Megumi's re-verification of this corrected text.
+
+- **Final-candidate security items (2026-12-16).**
+  - **Publish scrub** (`SEC-TOJI-504`): see `ISS-PUBLISHSTATEPATHLEAK-9.13.0-001` under Fixed. A maintainer's absolute path
+    in shipped state would have been published undetected; it is now scrubbed by a keep-list and caught by a decoded
+    JSON audit.
+  - **Hidden characters in copied paths** (`SEC-COPYPATHCONTROLCHARS-9.13.0-P3-001`, `SEC-COPYPATHSEPCHARS-9.13.0-P3-001`):
+    the Daily Workspace evidence card refuses to copy a path containing Unicode control, format (bidi, zero-width) or
+    line and paragraph separator characters, and says why.
+  - **Legacy citation backfill and exemption** (`c6bef9e2`; Toji `IMPL-TOJI-505`, Sukuna `P2-1`): 32 legacy registry rows and a
+    29-occurrence exemption pinned by path, line, token and line hash, failing closed if the manifest hash changes (a
+    distribution without the manifest gets no exemptions). Owner authorization, verbatim: "Yes, I authorized it". Megumi
+    Tier 3 `@approved`.
+  - **Folder name in the tab title** (`SEC-PROJECTNAMETITLE-9.13.0-P3-001`): the authenticated status payload carries the
+    project folder's leaf name, shown after sign-in. Owner decision "Keep folder name"; accepted P3. Megumi Tier 2
+    `@approved` the new authentication and frontend code.
+  - **Registry attribution** (`SEC-REGISTRYATTRIB-9.13.0-P2-001`): an approval was recorded under Megumi's name for a
+    change she had not reviewed. A provenance correction is appended to the security record, Megumi confirmed it, and
+    `SEC-IDGOVWRITERBINDING-9.13.0-P3-001` tracks the root cause.
+
+#### Known Issues / Carried Forward (registry-derived, `.protocol-state/issue-registry.jsonl`)
+
+Regenerated on 2026-12-17 for the release candidate (registry after the 2026-12-17 owner dispositions) and re-derived on 2026-12-18 after the
+four consumer-install ids and the ids from Megumi's review of that fix were filed. It replaces the August checkpoint list, which named
+ids that have since closed and described a fixed defect as live.
+
+**Registry position, as of 2026-12-18.** Counts come from `scripts/registry_report.py --version 9.13.0` run on the
+`.protocol-state/issue-registry.jsonl` (no union of registries is involved). 1,631 ids
+are scoped to v9.13.0: 1,235 `approved`, 151 `accepted-p3`, 35 `superseded`, and
+**210 not yet terminal** (196 `open`, 11 `re-review`, 3 `deferred`). Ids without a
+v9.13.0 scope, including historical citations backfilled as legacy occurrences, are outside these counts. Each
+`accepted-p3` id carries its written acceptance reason in the registry; the not-yet-terminal ids are listed here in
+full, none omitted. The three ids that tracked the 2026-12-16 release-note corrections
+(`ISS-CHANGELOGSTALE-9.13.0-001`, `ISS-PARITYCLAIM-9.13.0-001`, `ISS-RELEASEDOCSDISCLOSURE-9.13.0-001`) and
+`ISS-E2ECOPIEDREVERTRACE-9.13.0-001` are `approved` and no longer on the list, as are the four consumer-install ids
+(`ISS-UIARGONDEP-9.13.0-001`, `ISS-DISTROIGNOREKEY-9.13.0-001`, `ISS-DZPTRAINCONSUMER-9.13.0-001`, `ISS-UITZDATADEP-9.13.0-001`). So is
+`ISS-REBUILDCANCELRACE-9.13.0-001` (fixed in `aaccff04`, Megumi `approved` 2026-12-17).
+
+**Resolved since the August checkpoint.**
+
+- `BUG-TESTORDER-9.13.0-001` is **fixed** (commit `c23d2272`, Megumi Tier-3 `@approved`, 2026-08-24). The August
+  notes called it a live, unexplained cross-suite failure. The cause was a membership-versus-position `sys.path`
+  guard duplicated across seven `.protocol-state` tooling modules, which let a distribution copy of the state
+  manager win the import and bind `sys.modules` to a class without `get_train_tracking()`. The whole-tree union now
+  collects and runs together.
+- `SEC-UIDESIGN-9.13.0-006` is **closed** (2026-08-18). The owner ruled to neutralise character names and keep the
+  visuals; the rename landed and Megumi Tier 2 approved it with grep-verified evidence (zero franchise character
+  names in shipped frontend identifiers or user-visible strings, hex values byte-identical).
+- Every other id named in the August list is now terminal. `approved`: `BUG-ENC-9.13.0-001`, `IMPL-CORTEXUIREAD-9.13.0-001`, `IMPL-CORTEXUISERVE-9.13.0-001`, `IMPL-CORTEXUITABS-9.13.0-001`, `IMPL-NOTICE-9.13.0-001`, `IMPL-SESSIONTIME-9.13.0-001`, `ISS-CORTEXDATA-9.13.0-001`, `ISS-IDGOV-9.13.0-001`, `ISS-LIVEDATADIRDELETE-9.13.0-001`, `SEC-CORTEXUI-9.13.0-001`, `SEC-CORTEXUI-9.13.0-002`, `SEC-CORTEXUI-9.13.0-008`, `SEC-CORTEXUI-9.13.0-012`, `SEC-CORTEXUI-9.13.0-013`, `SEC-CORTEXUI-9.13.0-014`, `SEC-CORTEXUI-9.13.0-015`, `SEC-CORTEXUI-9.13.0-023`, `SEC-CORTEXUI-9.13.0-025`, `SEC-CORTEXUI-9.13.0-028`, `SEC-UIDESIGN-9.13.0-003`, `SEC-UIDESIGN-9.13.0-004`, `SEC-UIDESIGN-9.13.0-005`, `SEC-UIDESIGN-9.13.0-010`, `SEC-UIDESIGN-9.13.0-011`, `SEC-UINOTIF-9.13.0-001`, `SEC-UINOTIF-9.13.0-006`, `SEC-UINOTIF-9.13.0-008`, `SEC-UINOTIF-9.13.0-009`, `SEC-UINOTIF-9.13.0-010`, `SEC-UINOTIF-9.13.0-011`, `SEC-UINOTIF-9.13.0-014`, `SEC-UINOTIF-9.13.0-016`.
+  `accepted-p3`: `SEC-CORTEXUI-9.13.0-027`, `SEC-NOTICE-9.13.0-002`, `SEC-NOTICE-9.13.0-003`, `SEC-NOTICE-9.13.0-004`, `SEC-NOTICE-9.13.0-005`, `SEC-SIEM-9.13.0-013`, `SEC-SIEM-9.13.0-016`, `SEC-UIDESIGN-9.13.0-012`, `SEC-UINOTIF-9.13.0-018`. `superseded`: `ISS-SGI-9.13.0-001`, carried to v9.14.0 as `ISS-SGI-9.14.0-001`.
+
+**Not yet terminal (210).** The owner's scope directive of 2026-11-18 (verbatim: "I do order that 9.13.0 ship with
+browser and current performance bug fix and everything else will be pushed as 9.13.x") moves unfinished development
+outside the browser interface and the indexing resource-pressure fix to v9.13.x. On 2026-12-16 the owner was asked
+whether the not-yet-terminal ids ship as disclosed carries to v9.13.x and chose, verbatim: "Accept as carries
+(Recommended)". That acceptance covers the 203 ids in the lists below, which are the ids that were not yet terminal on
+2026-12-16 and still are. On 2026-12-17 the owner accepted the three ids that remain open from the final verification (listed first below) the same way, and on the same day accepted `ISS-REBUILDLATECADENCE-9.13.0-001` (below) under the ruling quoted there. On 2026-12-18 the owner accepted six ids found by Megumi's review of the consumer-install fix (verbatim, "Approve and keep working"), listed first below; `ISS-FASTEMBEDPY313-9.13.0-P3-001` and `ISS-BALLASTCALIBRATION-9.13.0-P3-001`, opened the same day, were accepted as carries by the owner on 2026-12-18 (verbatim, "yes", to whether each is accepted as a known issue). It is a disposition of the carry, not a claim that any item is fixed, and the eleven deferrals
+recorded under "Deferred to v9.13.x" and the named skip dispositions keep their own recorded owner words.
+
+- **Opened after 2026-12-16, now dispositioned (10 ids, plus one found at `172a1259`).** Ten ids were opened during the final verification. On
+  2026-12-17 the owner dispositioned them (verbatim, "Close 3, accept 7 (Recommended)", then "Accept as carries" for the two
+  ids Megumi's closure check left open), and one was closed on evidence.
+  - **`ISS-SEALPACINGFULLRUN-9.13.0-001` (`open`, UNEXPLAINED, owner-accepted disclosed carry to v9.13.x under "Close 3, accept 7 (Recommended)").** The Seal
+    pacing-versus-control gate failed in full Ubuntu WebKit runs at `6817dd38` and `aaccff04` (and once in an isolated
+    rerun at `aaccff04`) with the app arm bimodal and the control arm stable; the cause is not root-caused (Maki's
+    diagnosis names three readings it cannot separate: an app render cost, a software-GL scheduling mode, or warm-up
+    drift from sampling the app arm first). It passed in one full run and three isolated reruns at `8eb55434`; that is
+    not a fix and is not stated as one.
+  - **`ISS-REBUILDJOBFAILFIREFOX-9.13.0-001` (`open`, UNEXPLAINED, owner-accepted disclosed carry to v9.13.x under "Accept as carries").** A
+    background rebuild job ended `failed` during the 30 s hidden period of the Firefox end-to-end test on a quiet
+    machine; the server-side reason was never captured and the failure has not recurred, so it is not root-caused. The
+    shipped log line (`6817dd38`) only makes a recurrence diagnosable; it does not fix or explain the failure.
+  - **`ISS-SEALFIREFOXGPUCOST-9.13.0-001` (`open`, UNEXPLAINED, owner-accepted disclosed carry to v9.13.x under "Accept as carries").** The Seal
+    WebGL driver frame cost failed once on Windows Firefox at `571b4db1` (p95 23.000 ms against the 16.7 ms budget)
+    right after a host-gate wait with load not recorded; it passed at `8eb55434`, and no root cause, fix or
+    deliberate-load re-proof exists.
+  - **`ISS-REBUILDLATECADENCE-9.13.0-001` (`open`, probable cause identified but not proven, owner-accepted disclosed carry to v9.13.x).** In the Ubuntu
+    WebKit full run at `172a1259` (`1 failed`, `1 skipped`, `6 did not run`, `193 passed (18.7m)`), V17 item 4 (`rebuild-job-evidence.spec.ts:1289`, "enough
+    late polls to judge the 5 s cadence") recorded 2 late polling gaps in the 63-85 s window where at least 3 are required. The recorded
+    attachment holds 35 polls, 28 early gaps with a median of 2.0335 s, late gaps of 5.052 s and 5.047 s and the rebuild still
+    running at 85 s, **and one early gap of 0.236 s, far below the 2 s design interval**. An earlier version of this note said
+    every measured interval was on design; that was false. The unchanged test failed again at `9df382eb` on an unloaded
+    machine (`1 failed`, `193 passed`), with polling gaps of -0.023 s and -0.009 s; a negative gap means the test's own wall
+    clock (`Date.now()`) went backwards. A direct measurement then found the Ubuntu WSL wall clock stepping by about 1.7 s in
+    both directions while the Windows clock was about 1.5 to 1.6 s off a public NTP server and the Windows time service was
+    stopped; that the Windows clock and the Linux NTP client disagreed, and so pulled the same clock to two different times, is
+    an inference. After the Windows clock was resynchronized, a clock log kept through the whole run showed 0 steps and the
+    unchanged test passed at `9df382eb` (`1 skipped`, `200 passed (24.9m)`), after one attempt had been refused at the
+    frame-rate admission check before any test ran. **The probable cause is a stepping wall clock on the test machine. It is not
+    proven**: one passing run does not establish it, and a model of two backward steps reproduces the `9df382eb` failure
+    exactly but the `172a1259` one only approximately. The id stays open because the test and the app's polling code
+    (`rebuildJobController.ts`) still read a wall clock (`Date.now()`) and nothing in the runner checks the clock. The owner
+    ruled, verbatim: "My decision: prioritize release and accept carry to next release if not critical". Gojo assessed it as
+    not critical (no security, data or availability effect). It is not fixed.
+  - **`ISS-REBUILDCANCELRACE-9.13.0-001` is fixed** (`aaccff04`, a test-assumption defect, Megumi `approved` 2026-12-17).
+  - **Six `accepted-p3` follow-ups** (owner-accepted as disclosed carries to v9.13.x on 2026-12-17; not listed below):
+    `ISS-CORTEXKEYHERMETIC-9.13.0-P3-001` (a health test depends on an ambient `DZP_CORTEX_KEY`),
+    `ISS-PYTESTTEMPROOT-9.13.0-P3-001` (the Windows release runner should use a run-unique pytest temporary root),
+    `ISS-FRESHCLONEPROOFCFG-9.13.0-P3-001` (a fresh Ubuntu matrix clone keeps no generated Playwright proof config),
+    `ISS-WEBKITLOADINWSL-9.13.0-P3-001` (the WebKit deliberate-load evidence was generated host-side only),
+    `ISS-COPYTRACETIMING-9.13.0-P3-001` (the copy-click-to-screenshot time was not extracted from the trace) and
+    `ISS-FULLPAGEFIXEDCHROME-9.13.0-P3-001` (full-page evidence screenshots paint the fixed header and status bar mid-page).
+- **Found by Megumi's review of the consumer-install fix (2026-12-18).** The owner accepted these six as carries to v9.13.x
+  (verbatim, "Approve and keep working"); none is fixed.
+  - **`ISS-RESETNOPYWIN32-9.13.0-P2-001` (`open`, P2, owner-accepted disclosed carry).** On Windows, without
+    `requirements-enc.txt` installed, the terminal owner-password reset is refused with a misleading message. Install
+    `requirements-enc.txt` first.
+  - Five `accepted-p3` follow-ups (not listed below): `ISS-UIENCROUTEHINT-9.13.0-P3-001`, `ISS-ENCPYCPARSER39-9.13.0-P3-001`
+    (`requirements-enc.txt` pins `pycparser` 3.0, which needs Python 3.10 or later, so that file cannot be installed on
+    Python 3.9), `ISS-DISTROIGNORESTATE-9.13.0-P3-001`, `ISS-BRAINREQHASH-9.13.0-P3-001` and `ISS-REQCOVERAGEBLIND-9.13.0-P3-001`.
+  - **`ISS-FASTEMBEDPY313-9.13.0-P3-001` (`open`, P3, owner-accepted disclosed carry to v9.13.x).** `requirements-brain.txt` pins
+    `fastembed` 0.3.6, whose PyPI metadata says `requires_python` is "<3.13,>=3.8.0", so the documented Cortex install
+    (`requirements-brain.txt`, which the Cortex UI install also uses) does not install on Python 3.13 or later. The same pin
+    shipped in v9.12.1. This release corrects the documented range for Cortex and the Cortex UI to Python 3.9 to 3.12 and does
+    not change the pin; the range for the protocol tooling that does not need `fastembed` is not narrowed. The Ubuntu proof
+    runs in this changelog used Python 3.13.15 for the test suite; they do not show that the documented Cortex install works
+    there.
+  - **`ISS-BALLASTCALIBRATION-9.13.0-P3-001` (`open`, P3, owner-accepted disclosed carry to v9.13.x).** A maintainer test fixture refuses to run
+    when the machine is faster than its calibration (0.476 s measured where at least 0.5 s is required), which shows as a test
+    setup error. It is not a product defect and the test does not ship.
+- **Open P2 (3), owner-moved to v9.13.x** (see "Deferred to v9.13.x"): `ISS-M7STARTTIME-9.13.0-P2-001`, `ISS-MSIXAPPDATAVIRT-9.13.0-P2-001`, `SEC-CORTEXRELOCGUARDGAP-9.13.0-P2-001`.
+- **Owner-dispositioned skip carries** (see "Release verification and disclosed carries"):
+  `ISS-LEGACYPARITYSKIP-9.13.0-001` and `ISS-SKIPANCHORCONSUMED-9.13.0-001` are `accepted-p3` (not listed below;
+  the owner chose, verbatim, "Close to match (Recommended)") and `ISS-POSIXCIPROOF-9.13.0-001` is `deferred`.
+- **Maintainer-only frontend dependency advisories** (`ISS-FRONTENDDEVDEPAUDIT-9.13.0-001`, `accepted-p3`, owner choice,
+  verbatim, "Accept, fix in v9.13.1 (Recommended)"; release-note sentence as written by Megumi): "Known issue (accepted, P3): `npm audit` on the maintainer-only frontend build tree (frontend/cortex-ui) reports 5 advisories (3 high, 2 moderate) in development-only packages (vite, vitest, jsdom/undici, source-map-js); none are present in the shipped Cortex UI bundle or run on consumer installs (`npm audit --omit=dev` reports 0), and the dependency bump is scheduled for v9.13.1."
+- **`deferred` (3)**: `ISS-CORTEXCOSTESTIMATE-9.13.0-P3-001`, `ISS-CORTEXUINAVICONS-9.13.0-001`, `ISS-POSIXCIPROOF-9.13.0-001`.
+- **`re-review` (11, fix delivered, review closure pending)**: `ISS-AUTHBOOTSTRAPLOOP-9.13.0-001`, `ISS-CORTEXINDEXBLOCKSUI-9.13.0-001`, `ISS-E2EDYNIMPORTEXT-9.13.0-001`, `ISS-E2EMODALSPEC-9.13.0-002`, `ISS-INSTALLLOCKRACE-9.13.0-001`, `ISS-LEGACYRESTORECONSENT-9.13.0-001`, `ISS-LONGLINESECRETSCAN-9.13.0-001`, `ISS-POSTREADYACLLOOP-9.13.0-P3-001`, `ISS-STRAYLIVEINSTALL-9.13.0-001`, `ISS-TESTCOLLECTIONGAP-9.13.0-001`, `SEC-CORTEXTHROTTLE-9.13.0-P3-001`.
+- **`open` P3 (84)**: `CODE-CONFIGGROUPLAYER-9.13.0-P3-002`, `CODE-HARNESSLEASECONSUME-9.13.0-P3-001`, `CODE-LANEINSTALLGUARD-9.13.0-P3-001`, `CODE-LANEINSTALLGUARD-9.13.0-P3-003`, `CODE-LANEINSTALLGUARD-9.13.0-P3-005`, `CODE-LOOPGUARDPINSLACK-9.13.0-P3-001`, `CODE-PRESSUREBASELINEZERO-9.13.0-P3-001`, `CODE-PRESSURECOUNTEDWORKLOAD-9.13.0-P3-001`, `CODE-T76STALESPECS-9.13.0-P3-001`, `CODE-T76STALESPECS-9.13.0-P3-002`, `CODE-T76STALESPECS-9.13.0-P3-003`, `CODE-T76STALESPECS-9.13.0-P3-004`, `CODE-T76STALESPECS-9.13.0-P3-005`, `CODE-TERMINALRESETLENGTH-9.13.0-P3-001`, `CODE-VAULTRESTOREFOCUS-9.13.0-P3-001`, `ISS-BALLASTCALIBRATION-9.13.0-P3-001`, `ISS-CANCELNOTDELIVERED-9.13.0-P3-001`, `ISS-CEILINGREASONDROP-9.13.0-P3-001`, `ISS-CONNCLOSECOVER-9.13.0-P3-001`, `ISS-CRASHLEDGERFOLLOWUPS-9.13.0-P3-001`, `ISS-DRAGGINGREFSTUCK-9.13.0-P3-001`, `ISS-ENDWAITFOLLOWUPS-9.13.0-P3-001`, `ISS-FASTEMBEDPY313-9.13.0-P3-001`, `ISS-FLIGHTRECFOLLOWUPS-9.13.0-P3-001`, `ISS-KEEPWARMRESTART-9.13.0-P3-001`, `ISS-LAZYBOUNDARYCOPY-9.13.0-P3-001`, `ISS-LOGINGAPMARGIN-9.13.0-P3-001`, `ISS-M7STARTUPTAIL-9.13.0-P3-001`, `ISS-MACOSCUTOVERUNLOCK-9.13.0-P3-001`, `ISS-MEDIUMSTATUSWALLM2-9.13.0-P3-001`, `ISS-PAUSEDLIMITCOPY-9.13.0-P3-001`, `ISS-PRESSHARNESSFOLLOWUPS-9.13.0-P3-001`, `ISS-PRESSURECRITLASTLEVEL-9.13.0-P3-001`, `ISS-PRESSUREMARGINOBS-9.13.0-P3-001`, `ISS-PRESSUREMEASFOLLOWUPS-9.13.0-P3-001`, `ISS-PRESSUREVIEWPHASEGATE-9.13.0-P3-001`, `ISS-PREWARMLOCKEDVAULT-9.13.0-P3-001`, `ISS-REAUTHSESSIONORDER-9.13.0-P3-001`, `ISS-SINGLEFLIGHTEXITDOC-9.13.0-P3-001`, `ISS-STATUSLANEHYGIENE-9.13.0-P3-001`, `ISS-STOPCAUSECOUPLING-9.13.0-P3-001`, `ISS-STOREONLYDIMRESID-9.13.0-P3-001`, `ISS-VALSTATETRACKED-9.13.0-P3-001`, `ISS-WRITEINTENTREADS-9.13.0-P3-001`, `SEC-ADMISSIONREFUSALAGE-9.13.0-P3-001`, `SEC-AGENTSMD-9.13.0-P3-003`, `SEC-AGENTSMD-9.13.0-P3-007`, `SEC-ARGONNODEADLINE-9.13.0-P3-001`, `SEC-COPYCLIPBOARDGETTHROW-9.13.0-P3-001`, `SEC-COPYCORRIDREFUSE-9.13.0-P3-001`, `SEC-COPYPATHINVISIBLEOTHER-9.13.0-P3-001`, `SEC-CORTEXLAYERMIGRATE-9.13.0-P3-001`, `SEC-CORTEXLAYERPATHHARD-9.13.0-P3-001`, `SEC-CORTEXLAYERTOCTOU-9.13.0-P3-001`, `SEC-CORTEXRELOCIDENTITY-9.13.0-P3-001`, `SEC-CORTEXUI-9.13.0-P3-022`, `SEC-E2ECOPYEVIDENCE-9.13.0-P3-001`, `SEC-FRESHNESSWALKCOST-9.13.0-P3-001`, `SEC-IDGOVWRITERBINDING-9.13.0-P3-001`, `SEC-INDEXADMISSION-9.13.0-P3-003`, `SEC-INDEXADMISSION-9.13.0-P3-006`, `SEC-INDEXADMISSION-9.13.0-P3-007`, `SEC-INDEXLOCKPIDSHAPE-9.13.0-P3-001`, `SEC-INFLIGHTMARKERPIDCOERCE-9.13.0-P3-001`, `SEC-INPUTBOUNDRESID-9.13.0-P3-001`, `SEC-INSTALLLOCKRELEASE-9.13.0-P3-001`, `SEC-INSTALLLOCKRELEASE-9.13.0-P3-002`, `SEC-KEYRINGGUARDCOVER-9.13.0-P3-001`, `SEC-KEYRINGSHAREDSLOT-9.13.0-P3-002`, `SEC-KEYRINGSHAREDSLOT-9.13.0-P3-003`, `SEC-KILLEDSERVICEINDEXLOCK-9.13.0-P3-001`, `SEC-KILLEDSERVICEINDEXLOCK-9.13.0-P3-004`, `SEC-LEASEGUARDFALLBACK-9.13.0-P3-001`, `SEC-LEASEROOTCHECKS-9.13.0-P3-001`, `SEC-LEASEROOTTAGPOLICY-9.13.0-P3-001`, `SEC-LEASEWATCHDOGRACE-9.13.0-P3-001`, `SEC-MACOSROLLBACKLOCK-9.13.0-P3-001`, `SEC-REALSTORETESTPLATFORM-9.13.0-P3-001`, `SEC-REAPRACEREAL-9.13.0-P3-001`, `SEC-REAPSPYPATH-9.13.0-P3-001`, `SEC-REBUILDJOBUI-9.13.0-P3-001`, `SEC-RECORDROTATION-9.13.0-P3-002`, `SEC-RECORDROTATION-9.13.0-P3-003`, `SEC-SEALPACINGGATE-9.13.0-P3-003`.
+- **`open`, no severity tag (104)**: `FEAT-AGENTSMD-9.13.0-001`, `IMPL-CORTEXUICLAIMS-9.13.0-001`, `IMPL-CORTEXUIPUBLISH-9.13.0-001`, `ISS-ADDTOINVESTIGATIONCUE-9.13.0-001`, `ISS-AMBIENTGEN2PAUSE-9.13.0-001`, `ISS-BACKUPBUSYTIMEOUT-9.13.0-001`, `ISS-BELOWNORMALCHILDSTART-9.13.0-001`, `ISS-BRAINLOADONLY-9.13.0-001`, `ISS-CAPACITYLEASE-9.13.0-001`, `ISS-COPYLABELINALERT-9.13.0-001`, `ISS-COPYREANNOUNCETEST-9.13.0-001`, `ISS-CORTEXLAYERDOCS-9.13.0-001`, `ISS-CORTEXMIRROREMPTY-9.13.0-001`, `ISS-CORTEXSTARTUPSTATE-9.13.0-001`, `ISS-CORTEXUIAUDIT-9.13.0-001`, `ISS-CRASHLEDGER-9.13.0-001`, `ISS-DELETEBOUNDARYLIBCALL-9.13.0-001`, `ISS-DOCTORSTRICTCEILING-9.13.0-001`, `ISS-DZPPYUNPROTECTED-9.13.0-001`, `ISS-E2EORPHANPEPPERS-9.13.0-001`, `ISS-E2ESEEDGATE-9.13.0-001`, `ISS-EMBEDDERSHIPMEASURE-9.13.0-001`, `ISS-FASTEMBEDPY313-9.13.0-001`, `ISS-FILEINTEGRITYSTALE-9.13.0-001`, `ISS-FIREFOX1440RESTORE-9.13.0-001`, `ISS-FOLDERMOVE-9.13.0-001`, `ISS-GATE4CEILING-9.13.0-001`, `ISS-GITBASHPATHAUDIT-9.13.0-001`, `ISS-HARNESSSTUBS-9.13.0-001`, `ISS-HEALTHFRESHWALK-9.13.0-001`, `ISS-HEALTHLATENCY-9.13.0-001`, `ISS-HEARTBEATAFTERRELEASE-9.13.0-001`, `ISS-HOOKCOREUTILS-9.13.0-001`, `ISS-INDEXACTIVITYDOC-9.13.0-001`, `ISS-INDEXHOOKGITCONSOLE-9.13.0-001`, `ISS-INSTALLLOCKTWOPROC-9.13.0-001`, `ISS-KEYRINGFLOOD-9.13.0-001`, `ISS-KEYRINGSHAREDWRITERS-9.13.0-001`, `ISS-LAUNCHERMEASURESET-9.13.0-001`, `ISS-LEASECODEUI-9.13.0-001`, `ISS-LEASEINTERRUPTORPHAN-9.13.0-001`, `ISS-LEASETESTISOLATION-9.13.0-001`, `ISS-LEASETICKETNAMEUNIQ-9.13.0-001`, `ISS-LEASETRANSIENTREAD-9.13.0-001`, `ISS-LEASEWAITERUNIONFAIL-9.13.0-001`, `ISS-LEASEWRITEOSERROR-9.13.0-001`, `ISS-LOADDISCSELFMATCH-9.13.0-001`, `ISS-LOADINGANIM-9.13.0-001`, `ISS-LONGCHUNKEMBED-9.13.0-001`, `ISS-LOOPDEBTSWEEP-9.13.0-001`, `ISS-LOOPLAGGUARD-9.13.0-001`, `ISS-MCBANNERCONTRAST-9.13.0-001`, `ISS-OFFLOADCEILINGS-9.13.0-001`, `ISS-PALETTEAXEBACKDROP-9.13.0-001`, `ISS-PENDINGRELEASEDRAIN-9.13.0-001`, `ISS-PERMHEALTHCOST-9.13.0-001`, `ISS-POPOVEREVIDENCE-9.13.0-001`, `ISS-POSIXCLONESTALE-9.13.0-001`, `ISS-POSIXPROOFUNTRACKED-9.13.0-001`, `ISS-POSIXRUNNER-9.13.0-001`, `ISS-POSTURELANE-9.13.0-001`, `ISS-PREFS409STORM-9.13.0-001`, `ISS-PRESSUREBETWEENWINDOWS-9.13.0-001`, `ISS-PRESSUREREALPROBE-9.13.0-001`, `ISS-PRESWAPOUTLIER-9.13.0-001`, `ISS-REBUILDCANCELREFLOW-9.13.0-001`, `ISS-REBUILDCHIPSLOWBAND-9.13.0-001`, `ISS-REBUILDCONFLICTSIGNIN-9.13.0-001`, `ISS-REBUILDITEM11HEALTH-9.13.0-001`, `ISS-REBUILDVISIBILITYCADENCE-9.13.0-001`, `ISS-RECALLRECENCY-9.13.0-001`, `ISS-REFLOWLOADTIMING-9.13.0-001`, `ISS-REMEMBERWRITETIMEOUT-9.13.0-001`, `ISS-RENDERCOSTLONGTASK-9.13.0-001`, `ISS-RESEARCHSCHEMAV4-9.13.0-001`, `ISS-RESOURCEGATEDOCS-9.13.0-001`, `ISS-SCHEMABEHINDUI-9.13.0-001`, `ISS-SEALFALLBACKCOST-9.13.0-001`, `ISS-SESSIONSTARTPARITY-9.13.0-001`, `ISS-SHARINGTESTOSNAME-9.13.0-001`, `ISS-SHELLCONNECTLATENCY-9.13.0-001`, `ISS-SKIPCOUNT-9.13.0-001`, `ISS-STAGEDREVIEWFILING-9.13.0-001`, `ISS-STALEREFINTERRUPT-9.13.0-001`, `ISS-STEADYSTATEWALK-9.13.0-001`, `ISS-SUITEHEAPGROWTH-9.13.0-001`, `ISS-T76THREEBROWSER-9.13.0-001`, `ISS-TOPNAVWEBKIT768-9.13.0-001`, `ISS-TOURRECURRENCE-9.13.0-001`, `ISS-TRANSFEREXPORTSPAWN-9.13.0-001`, `ISS-UNIONBSOD-9.13.0-001`, `ISS-UNIONSTATEWRITE-9.13.0-001`, `ISS-WEBKITCONTINUECLOCK-9.13.0-001`, `ISS-WEBKITENROLLTIME-9.13.0-001`, `ISS-WEBKITMODALFOCUS-9.13.0-001`, `ISS-WEBKITREBUILDCOMPOSITOR-9.13.0-001`, `ISS-WEBKITREBUILDWAIT-9.13.0-001`, `ISS-WORKTREEINSTALLDIR-9.13.0-001`, `ISS-WORKTREEJUNCTION-9.13.0-001`, `ISS-X5HARNESSRATE-9.13.0-001`, `LL-WORKTREEJUNCTION-9.13.0-001`, `SEC-CORTEXUI-9.13.0-029`, `SEC-PUBLICBRANCH-9.13.0-001`, `SEC-UIDESIGN-9.13.0-015`.
+
+#### Notes
+
+- **Test evidence (August checkpoint, historical)**: frontend (`npx vitest run`) 2,314/2,314 passed at that
+  checkpoint (up from 77 files/2,092 tests at Phase 4 close); `npx tsc -b` clean. Backend `tests/cortex_ui/`
+  833 passed/83 skipped at the same point. The union-only order-dependence disclosed then,
+  `BUG-TESTORDER-9.13.0-001`, was root-caused and fixed on 2026-08-24 (see Known Issues). The final candidate's
+  figures are in "Release verification and disclosed carries".
+- **Packaged Cortex UI.** The distribution manifest includes the Cortex service,
+  launcher, runtime requirements, and compiled frontend assets in `cortex_ui/service/static/`.
+  The release workflow verifies the bundle, third-party notices, browser evidence, and staged
+  distribution. The earlier backend-only packaging description predates these additions.
+- **Sukuna adversarial review**: the August 119-commit branch scope (`179ca76`..`b2b1920`) was ratified at that
+  checkpoint. The final candidate delta (`a5dee324`..`771f1d1b`) was reviewed on 2026-12-16 and ratified with
+  conditions (no P0 or P1); Sukuna's final read-only review of `9df382eb` ratified the committed text with carries (corrected in this text), and his consumer-benefit audit of that commit was BLOCKED, now addressed (see "Review" above). A review of the release commit is a release gate and is not claimed here.
+- Sukuna-implemented cascade (System Update Adversary), Gojo-coordinated, USER-approved.
+- **Residual-file checklist for external installations** (Gojo solo recon, 2026-09-04, USER-directed;
+  full report `.protocol-state/recon/2026-09-04-gojo-dzp-directory-recon.md`). None of the residue
+  found in the canonical dev repo ships — the publish manifest is an allowlist — but every class
+  below recurs in any installation that runs the protocol for months. Operators of external DZP
+  installations should check each item; **every cleanup requires the installation owner's
+  authorization**, and nothing here is deleted automatically by any DZP tool:
+  1. `.protocol-state/backups/` grows without a retention policy (the canonical repo measured
+     ≥5,700 files / ≥218 MB across ten months). Prune with owner authorization; git and
+     `.protocol-state/snapshots/` are the real restore points.
+  2. Ad-hoc `*.bak*` / `*.backup.*` / `*.pre-*` copies left beside their originals (including
+     hand-made copies of the Cortex engine under `.protocol-state/brain/`). Delete only after
+     confirming the original is committed (`git log -1 -- <original>`).
+  3. Older builds may leave `.protocol-state/cortex-ui-launcher.*.json` behind.
+     Locate the active install's launcher directory with
+     `python dzp.py cortex-ui --print-launcher-dir` and follow the
+     [Cortex Data Safety guide](docs/guides/CORTEX_DATA_SAFETY.md) before handling launcher files.
+  4. A stale `.protocol-state/brain/cortex-snapshot.md` (the human-readable Cortex export an
+     external auditor reads). Regenerate with `python dzp.py event toji-snapshot` before any audit;
+     the transfer chain does not refresh it (`BUG-CORTEXSNAPSHOTRECALL-9.13.0-001`).
+  5. A stale build stamp (`cortex_ui/service/BUILD_INFO.json` behind HEAD): rebuild with
+     `python scripts/distro/build_cortex_ui_assets.py`; `--check` reports staleness (AMD10-17).
+  6. Registered-but-abandoned git worktrees (`git worktree list`): remove any `node_modules`
+     junction with `cmd /c rmdir` BEFORE `git worktree remove` (`LL-WORKTREEJUNCTION-9.13.0-001`).
+  7. Un-folded `.protocol-state/pending-appends/` records: fold into the protected records; never
+     delete (they are the only narrative of the work until folded).
+  8. Cortex data belongs OUTSIDE the project (`%LOCALAPPDATA%/dzp-cortex/<install-id>/` or the
+     XDG equivalent). Any `*.db`, model, or `index.lock` file inside the repo is a misconfiguration
+     (a leaked `DZP_CORTEX_DATA_DIR`), not a residue to keep.
+  9. Inside that Cortex data root, four residue classes the Cortex creates itself: (a) migration
+     safety copies `brain.db.pre9_*.bak` / `brain.db.bak-PRE-v9.9.4-*` / `*.pre-encrypt.*.bak`
+     accumulate per install and are never pruned (the canonical machine held 22 copies, ~970 MB);
+     (b) 0-byte `<sha256(repo)[:12]>` install dirs appear for every transient repo path a Cortex
+     command ran in (deleted worktrees, candidate trees outside an OS temp root —
+     `ISS-WORKTREEINSTALLDIR-9.13.0-001`); (c) `dzp-e2e-*` Playwright install groups can survive
+     teardown with only a `control/` folder when the service still held `control.db` open; (d) a
+     root-level `dzp-cortex/index.log` full of `index hook failed` lines means the PostToolUse
+     auto-index hook has never run on that machine (`ISS-INDEXHOOKNULL-9.13.0-001`) — indexing then
+     depends entirely on `/session update`/`/session end`. Delete (a)–(c) only with owner
+     authorization; keep `_preserved-*` safety copies until the encrypted DB has survived a release.
+- **`SEC-CORTEXUICONFIGCONFLATION-9.13.0-001` closed — the `cortex-ui` launcher now builds the
+  REAL Cortex configuration (train row A8.1).** Every real `python dzp.py cortex-ui` invocation
+  previously threaded the raw `protocol.config.yaml` dict straight into `create_app()`/every
+  `default_*_resource_factory()`, never calling `cortex.config.load()` — the ONLY reader of
+  `.protocol-state/brain/brain.config.yaml` (already used by the standalone `brain` CLI). An
+  operator's `encryption.enabled: true`, custom `data_dir:`, or `install_group:` was **silently
+  ignored** by the Cortex UI service specifically, even though the same file was fully honoured
+  by every other Cortex entry point — confirmed live: `/api/v1/health` reported
+  `encryption_status: disabled` against a repo config that enabled it. `cortex_ui.launcher.main()`
+  now resolves the merged config exactly once (`cortex.config.load(repo_root)` overlaid with ONLY
+  the `cortex_ui.*` keys from `protocol.config.yaml`) and threads the identical object to every
+  downstream consumer — the launcher's own per-instance state/secret paths (A6.3) AND
+  `create_app()`. A malformed `brain.config.yaml` now refuses loudly (`[cortex-ui] REFUSED: ...`)
+  rather than silently falling back to defaults. **Disclosed, user-visible, one-time behavior
+  change**: an operator who already set a custom `data_dir:`/`install_group:` in
+  `brain.config.yaml` — previously honoured by the standalone `brain` CLI but silently ignored by
+  `cortex-ui` — will see the Cortex UI service relocate to the correct, CLI-consistent data root
+  the first time this fix reaches them. This is the fix working as intended, not a reset: no data
+  is deleted, and `brain status`/`brain query` already pointed at that same location. See
+  `docs/guides/DZP_CORTEX.md` §7/§10 for the operator-facing note. Megumi Tier-3 `@approved-with-
+  conditions`, zero P0/P1/P2 — `SEC-CORTEXUICONFIGCONFLATION-9.13.0-001` (approved) closed via the
+  newly minted `SEC-CORTEXUICONFIGMERGE-9.13.0-001` (approved) control.
+- **`SEC-STEPUPDEADPID-9.13.0-001` closed (approved) — `--show-stepup` now refuses a stale
+  secret-delivery payload from a dead/superseded launcher instance**, checking
+  `is_launcher_running()` before ever reading (let alone printing) a pending step-up code or
+  bootstrap URL; the stale payload file itself is left untouched on refusal so a later, genuinely-
+  running instance's own fresh delivery is never pre-empted. One disclosed, accepted P3 residual:
+  `SEC-STEPUPSTALECORRELATE-9.13.0-001` (`accepted-p3`) — the liveness gate proves *some* instance
+  is running for the install, not that the *specific* process which wrote the pending delivery
+  still is, since neither file cross-references the other's PID; assessed non-exploitable under
+  this module's single-owner, loopback-only trust model (a stale delivery's server-side redemption
+  state dies with its originating process regardless).
+
+---
+
+### Deferred to v9.13.x
+
+The v9.13.0 release scope is the Cortex browser UI and the Cortex indexing resource-pressure fix
+(AMD10-163). The owner's scope directive of 2026-11-18, verbatim: "I do order that 9.13.0 ship with browser and
+current performance bug fix and everything else will be pushed as 9.13.x". On 2026-11-30 the owner chose "Move all
+to 9.13.x" for the leftover owner-queue items. These eleven recorded deferrals remain open for v9.13.x, and the
+not-yet-terminal ids listed under Known Issues are carried with them.
+
+- `ISS-TRANSFEREXPORTSPAWN-9.13.0-001` — session transfer export behavior on encrypted installs.
+- `ISS-SESSIONSTARTPARITY-9.13.0-001` — session-start behavior across entry points.
+- `ISS-MSIXAPPDATAVIRT-9.13.0-P2-001` — data-path handling under the MSIX desktop app.
+- `ISS-POSIXRUNNER-9.13.0-001` — POSIX and Python 3.13 test runner coverage.
+- `ISS-FASTEMBEDPY313-9.13.0-001` — FastEmbed dependency compatibility with Python 3.13.
+- `ISS-DELETEBOUNDARYLIBCALL-9.13.0-001` — deletion-boundary guidance for library calls.
+- `ISS-DZPPYUNPROTECTED-9.13.0-001` — protection guidance for `dzp.py`.
+- `ISS-FILEINTEGRITYSTALE-9.13.0-001` — currency of the file-integrity guidance.
+- `SEC-CORTEXLAYERTOCTOU-9.13.0-P3-001` — Cortex local configuration file validation.
+- `SEC-CORTEXRELOCGUARDGAP-9.13.0-P2-001` — install checks when overriding the Cortex data directory.
+- `ISS-CORTEXMIRROREMPTY-9.13.0-001` — empty Cortex backup mirror.
+- `ISS-LOOPDEBTSWEEP-9.13.0-001` — audit timeline and gate-audit reads and
+  key-status lookups can still delay the Cortex UI event loop. The owner
+  moved this work to v9.13.x so SIEM pagination and the diagnostics worker
+  changes can be reviewed and measured together.
+- `ISS-M7STARTTIME-9.13.0-P2-001` — the last M7 synthetic warm-start run
+  exceeded the 4-second startup target, with all three runs above 5 seconds.
+  The owner moved startup tuning and remeasurement to v9.13.x to keep this
+  cut focused on the browser UI and indexing resource-pressure fix.
+
 ## [9.12.1] - 2026-08-08
 
 ### PATCH — Release-gate self-enforcement (`IMPL-SUKUNAGATE-9.12.1-001`) + stamp-linter alt-banner currency tightening (`IMPL-STAMPLINT-9.12.1-001`) + secret-scanner distro-context false-alarm fix (`BUG-SCANTOP-9.12.1-001`) + platform-idiom fold-in (`SEC-STATE-9.12.1-001`) + first consumer delivery of `BUG-CORTEXTRIGGER-9.12.0-001`

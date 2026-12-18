@@ -36,6 +36,7 @@ References:
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import sqlite3
@@ -50,7 +51,11 @@ from typing import Any
 
 _PROTO_STATE = Path(__file__).resolve().parent
 _BRAIN_DIR = _PROTO_STATE / "brain"
-if str(_BRAIN_DIR) not in sys.path:
+# BUG-TESTORDER-9.13.0-002 (P2, proven -- disclosed but not fixed by
+# BUG-TESTORDER-9.13.0-001/commit c23d2272): position check, not bare
+# membership -- see .protocol-state/script_coordinator.py's identical fix
+# for the full mechanism this closes.
+if not sys.path or sys.path[0] != str(_BRAIN_DIR):
     sys.path.insert(0, str(_BRAIN_DIR))
 
 from cortex.store import (  # noqa: E402
@@ -200,6 +205,14 @@ def _resolve_db(args_db: str | None, args_repo: str | None) -> Path:
         return _validate_db_path(args_db)
     from cortex import paths as _paths
     repo = Path(args_repo).resolve() if args_repo else Path.cwd()
+    # Does not read the git-ignored local config layer; refuse rather than resolve a wrong
+    # (and possibly newly created) data directory. SystemExit escapes the fallbacks below.
+    if os.path.lexists(repo / ".protocol-state" / "brain" / "brain.config.local.yaml"):
+        raise SystemExit(
+            "REFUSING: .protocol-state/brain/brain.config.local.yaml exists. This migration "
+            "utility does not read the local config layer and would resolve the wrong data "
+            "directory. Pass --db with the explicit brain.db path, or remove the layer file."
+        )
     try:
         config: dict[str, Any] = {}
         cfg_file = repo / ".protocol-state" / "brain" / "brain.config.yaml"

@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import zoneinfo
@@ -28,15 +29,36 @@ from typing import Dict, List, Optional, Tuple
 # SEC-TRANSFER-9.11.0-005 (P3, CWE-22): session ids flow into filenames
 # (handoff archive copies) and must be restricted to a safe charset BEFORE
 # any path is built anywhere in this module.
-_SESSION_ID_PATTERN = re.compile(r'^[A-Za-z0-9_-]+$')
+#
+# SEC-SESSIONIDGATE-9.13.0-P3-001 (CWE-20, Megumi AMD10-108 review judgment 3):
+# two further tightenings, applied here so every caller inherits them.
+#   (a) The first character may not be a hyphen. An id such as "--word" passed
+#       the charset, and the retry command the advisory prints
+#       (`handoff --session-id --word`) would be read by argparse as a flag.
+#   (b) The id is length-capped at _SESSION_ID_MAX_LENGTH characters. The only
+#       generator in this module (start_session) produces
+#       `session_YYYYMMDD_HHMMSS`, 23 characters, and every id in the live
+#       state history has that shape; 128 leaves a wide margin for
+#       caller-supplied ids (tests use short hand-written ones) while keeping a
+#       hand-edited marker from echoing an unbounded string.
+_SESSION_ID_MAX_LENGTH = 128
+_SESSION_ID_PATTERN = re.compile(
+    r'^[A-Za-z0-9_][A-Za-z0-9_-]{0,%d}$' % (_SESSION_ID_MAX_LENGTH - 1)
+)
 
 
 def _is_valid_session_id(value: Optional[str]) -> bool:
     """True only for a non-empty string matching the safe session-id charset
-    (letters, digits, underscore, hyphen). Rejects None, empty strings, and
-    anything containing path separators / traversal sequences / other
-    metacharacters -- e.g. '../../evil' is rejected outright."""
-    return bool(value) and bool(_SESSION_ID_PATTERN.fullmatch(value))
+    (letters, digits, underscore, hyphen; never a leading hyphen) and no longer
+    than _SESSION_ID_MAX_LENGTH. Rejects None, empty strings, and anything
+    containing path separators / traversal sequences / other metacharacters --
+    e.g. '../../evil' is rejected outright.
+
+    SEC-SESSIONIDTYPEGUARD-9.13.0-P3-001: total over any input. Callers pass
+    values read back from hand-editable local state (the transfer marker, the
+    session history), so a truthy non-string (an int, a list, bytes) must be
+    answered False here -- `re.fullmatch` would raise TypeError on it."""
+    return isinstance(value, str) and bool(value) and bool(_SESSION_ID_PATTERN.fullmatch(value))
 
 
 # IMPL-001 remediation (Toji audit 2026-07-29): the ordered set of required
@@ -65,7 +87,7 @@ except ImportError:
 # malformed `user.timezone` is the INTENDED behavior (ADR D4.1.1: a hard,
 # surfaced config error, never a silent fallback).
 from time_provider import TimeProvider  # noqa: E402
-from timing_policy import load_timing_policy  # noqa: E402
+from timing_policy import load_timing_policy, default_session_metrics  # noqa: E402
 
 # v9.12.0 A4 (ADR D5/D6.4/D6.5, Toji gate 4; governing audit findings AI-001
 # HIGH and IMPL-001 MEDIUM): the D5 time-envelope builder and the D6.5 alert
@@ -96,8 +118,10 @@ MAX_SESSION_DURATION = 1440  # 24 hours
 
 # Cortex index.lock staleness threshold (seconds).
 # An orphaned lock older than this is reaped so automatic re-indexing is never
-# permanently blocked.  600 s is far above any real index run (hooks cap at 30 s).
-_CORTEX_LOCK_STALE_SECONDS = 600
+# permanently blocked.  900 s is far above any real index run (hooks cap at 30 s).
+# AMD10-102a1 (SEC-GATECOMMIT-9.13.0-P2-006): ONE staleness value across index_lock, recover,
+# cortex_trigger, store.compact and this monitor; it was 600 here and 900 elsewhere.
+_CORTEX_LOCK_STALE_SECONDS = 900
 
 
 def _lock_is_stale(lock_path: Path, now: Optional[float] = None) -> bool:
@@ -308,6 +332,16 @@ def _default_work_streak_shape() -> Dict:
         "last_trusted_boundary_utc": None,
         "_streak_session_baseline_minutes": 0,
         "last_updated": None,
+        # ISS-ALERTWAITSTREAK-9.13.0-001 direct fix (Tier 3, USER ruling D72,
+        # 2026-09-06): the break-initiation instant for an unanswered
+        # wellbeing-alert prompt -- set by check_alert_needed_and_surface()
+        # the first time an alert is surfaced (and not already pending),
+        # cleared by _resolve_pending_alert_wait() (or converted into the
+        # classic pending_break_started_utc lifecycle by record_user_choice()
+        # on a "save_and_break" answer). Additive/optional -- absent on
+        # every work_streak record that predates this fix, which reads as
+        # None (no pending wait), never breaking an existing record.
+        "alert_presented_utc": None,
     }
 
 
@@ -714,17 +748,82 @@ class SessionMonitor:
                 "streak_contribution_start_time": None,
                 "pending_break_started_utc": None,
                 "pending_break_reported_minutes": None,
+                # ISS-ALERTWAITSTREAK-9.13.0-001 direct fix (Tier 3, USER
+                # ruling D72): cumulative minutes this session has spent
+                # waiting on an unanswered wellbeing alert, verified by
+                # _resolve_pending_alert_wait() and excluded from the
+                # STREAK-facing computation only (measured from
+                # `streak_contribution_start_time`, which itself rebases to
+                # `now` on every qualifying break -- see
+                # `_resolve_pending_break()`'s MF-A13-1-02 fix, which
+                # correctly resets THIS field to 0 on a qualifying break: a
+                # stale pre-break exclusion would otherwise double-count
+                # against a fresh post-break streak window that never
+                # contained it).
+                #
+                # A13-4 direct fix (P1, CWE-682, Toji 2026-09-06 CODE-001 /
+                # SEC-ALERTWAIT-9.13.0-P1-003, Megumi-reclassified from
+                # Toji's MEDIUM): this field is used ONLY by
+                # streak-baseline-relative computations now. It must NEVER
+                # be read for a computation measured from the session's
+                # ORIGINAL, never-rebased `start_time` -- see
+                # `total_duration_alert_wait_excluded_minutes` below for
+                # that authority. Additive; `.get(..., 0)`-tolerant
+                # everywhere it is read, so a state file predating this
+                # field is never broken.
+                "alert_wait_excluded_minutes": 0,
+                # A13-4 direct fix (P1, CWE-682): a SEPARATE cumulative
+                # exclusion scalar for every since-session-start duration
+                # measurement this module exposes (raw display /
+                # `should_block_operation()`'s 8h ceiling,
+                # `session_metrics.total_duration_minutes`, and
+                # `check_alert_needed()`'s own rolling-streak arithmetic) --
+                # all of which measure elapsed time from the session's
+                # ORIGINAL `start_time`, which never moves. Unlike
+                # `alert_wait_excluded_minutes` above, THIS field is never
+                # reset by `_resolve_pending_break()`: the previously-
+                # excluded alert-wait minutes remain genuinely inside the
+                # start_time -> now window forever, for as long as this
+                # session stays active, so the exclusion must persist too --
+                # resetting it (the pre-fix defect) silently restored
+                # previously-excluded alert-wait minutes to the session
+                # total and re-tripped the exact 8h MAXIMUM WORK LIMIT
+                # read-only block USER rulings D72/D74 exist to prevent,
+                # immediately after a legitimate, USER-verified break.
+                # Incremented in lockstep with `alert_wait_excluded_minutes`
+                # by `_resolve_pending_alert_wait()` (same underlying
+                # event); reset only when a genuinely NEW session starts
+                # (see `start_session()`'s new-session literal), never by a
+                # mid-session qualifying break. Additive; `.get(..., 0)`-
+                # tolerant everywhere it is read.
+                "total_duration_alert_wait_excluded_minutes": 0,
             },
-            "session_metrics": {
-                "total_duration_minutes": 0,
-                "continuous_work_minutes": 0,
-                "break_timestamps": [],
-                "total_breaks": 0,
-                "alerts_issued": 0,
-                "alerts_ignored": 0,
-                "continues_chosen": 0,
-                "breaks_chosen": 0
-            },
+            # CODE-SESSIONSTATE-9.13.0-001 (Yuuji, AMD10-42): sourced from the
+            # single `timing_policy.default_session_metrics()` factory
+            # instead of a literal declared independently here -- this shape
+            # is the one `project_state_manager.py::_default_session_tracking()`
+            # previously drifted from (missing `alerts_acknowledged`, see
+            # that fix); both now read the SAME source so a future field
+            # addition/removal cannot silently diverge between them again
+            # (see tests/test_code_sessionstate_9_13_0_001_session_metrics_single_source.py).
+            #
+            # ISS-ALERTAUDIT-9.13.0-001 direct fix (P1, Tier 3 safety,
+            # AMD10-13) -- kept here as the field-level provenance note for
+            # `alerts_acknowledged`, now defined in the shared factory:
+            # distinct from `alerts_issued` (incremented the moment an alert
+            # is SURFACED to the user -- see check_alert_needed_and_surface()
+            # -- regardless of whether anyone ever answers it). This counter
+            # tracks the SEPARATE question "how many times did the user
+            # actually answer", incremented only by record_user_choice(). A
+            # system that conflated the two could never distinguish "warned
+            # five times, answered none" from "warned once, answered once" --
+            # exactly the safety-relevant distinction Toji's 2026-08-21 audit
+            # (and the same-day Gojo addendum widening it to a double-count
+            # as well) found missing. `.get(key, 0)`/`.setdefault(key, 0)`
+            # everywhere this is read/written, so a state file predating this
+            # field (every live file as of that fix) is never broken -- see
+            # record_user_choice().
+            "session_metrics": default_session_metrics(),
             "thresholds": {
                 "initial_alert_minutes": self.alert_thresholds['initial_alert_minutes'],
                 "escalated_alert_minutes": self.alert_thresholds['escalated_alert_minutes'],
@@ -928,9 +1027,59 @@ class SessionMonitor:
         D8.5 read-side gate on `last_trusted_boundary_utc` itself): an
         anomalous or unconfirmed-provenance read can NEVER be used to CLOSE
         the streak, only to leave it open. The streak carries FORWARD
-        unchanged; only this session's baseline is seeded."""
+        unchanged; only this session's baseline is seeded.
+
+        MF-A13-1-05 direct fix (P1, CWE-841, Megumi Tier-3 re-review of
+        A13-1-R2, 2026-09-06): `alert_presented_utc` is ALSO reset to
+        `None` here, alongside the pre-existing `_fail_closed` pop.
+        Pre-fix, this method's unconditional shallow copy (`dict(work_streak)`)
+        preserved a pending, unresolved alert-wait marker byte-for-byte
+        across a session boundary whenever this carry-forward branch ran --
+        which `_classify_and_carry_work_streak()` takes precisely on the
+        common, documented "end session, immediately restart" path (this
+        method's own SEC-001 anti-gaming purpose: the gap is below
+        `minimum_break_minutes`, or clock-health-anomalous). Unlike SEC-002's
+        `current_session.pending_break_started_utc` -- which `start_session()`
+        unconditionally resets to `None` on every call (session-scoped by
+        construction) -- `alert_presented_utc` lives in this DURABLE,
+        cross-session `work_streak` record, so nothing reset it. A later
+        `record_user_choice()` answer in the NEW session would then measure
+        `_resolve_pending_alert_wait()`'s gap from the OLD, stale instant --
+        with no check anywhere that it precedes the new session's own
+        `start_time` -- and, since D74 removed the only ceiling
+        (`MAX_BREAK_DURATION`) that used to cap the damage at 8h, exclude the
+        ENTIRE span, including all of the new session's genuine work, with no
+        upper bound at all.
+
+        This is Megumi's recommended "option 1": ANY session boundary --
+        verified-qualifying or carried-forward -- means the SPECIFIC session
+        that presented the alert is over, so an exclusion anchored to it
+        must never span into a new one. This does not reduce protection: if
+        the underlying wellbeing condition is still genuinely true,
+        `check_alert_needed()` re-surfaces it fresh, on its own schedule,
+        independent of this marker (confirmed: its debounce/threshold
+        computation reads unrelated inputs, never `alert_presented_utc`
+        itself). Option 2 (relocating the marker into `current_session` to
+        match the SEC-002 architecture exactly) was NOT taken -- a larger
+        diff for an equivalent safety property, per the coordinator's
+        explicit "do NOT also do option 2" direction.
+
+        Disclosed residual (safe-direction only, not fixed by this change):
+        resetting the marker here means the OLD session's own alert-to-end
+        tail (the genuine minutes between when the alert was presented and
+        when that session ended or idle-expired) is no longer excludABLE at
+        all once carried forward -- it simply counts as ordinary work in
+        whichever record already captured it. This can only OVER-count that
+        tail as work, never UNDER-count it as break; it never re-introduces
+        MF-A13-1-01/MF-A13-1-05's failure mode (real work wrongly excluded).
+        No test coverage gap is left uncaught by this direction; a future
+        row MAY want the old session's own tail to still resolve as a break
+        against ITS OWN end boundary, but that is a distinct, richer
+        design than this row's scope.
+        """
         carried = dict(work_streak)
         carried.pop("_fail_closed", None)
+        carried["alert_presented_utc"] = None
         carried["_streak_session_baseline_minutes"] = carried.get("accumulated_protected_work_minutes") or 0
         return carried
 
@@ -1005,6 +1154,117 @@ class SessionMonitor:
         if baseline < 0:
             baseline = 0.0
         return baseline + current_session_elapsed_minutes
+
+    def _rolling_streak_minutes_live(
+        self,
+        state: Dict,
+        work_streak: Dict,
+        start: datetime,
+        now: datetime,
+    ):
+        """ISS-ALERTCLOCK-9.13.0-001 direct fix (Tier 3 safety, gojo-attested
+        2026-09-10). Computes the ROLLING work-streak minutes exactly the
+        way `_advance_session_counters()` already computes and persists
+        `work_streak.accumulated_protected_work_minutes` -- this session's
+        OWN contribution measured from `current_session.streak_contribution_
+        start_time` (the instant the most recent VERIFIED qualifying break
+        INSIDE this session completed -- `_resolve_pending_break()` -- or
+        this session's own `start_time` when no such break has occurred
+        yet), net of alert-wait exclusion (`_STREAK_FIELD`), PLUS the
+        durable `_streak_session_baseline_minutes` carried forward from a
+        prior session's streak (SEC-001's own fix, unaffected by this
+        change).
+
+        Governing defect: `check_alert_needed()` and `record_user_choice()`'s
+        `"continue"` branch previously each independently computed their own
+        `rolling_minutes` as `baseline + (now - session.start_time)` -- the
+        session's raw TOTAL wall-clock duration -- which silently ignored
+        any verified break that happened INSIDE the current session. A
+        session that took a genuine, USER-verified 177-minute break
+        (clearing `high_risk_operations_blocked` and rebasing
+        `streak_contribution_start_time` via `_resolve_pending_break()`)
+        still fired the 4-hour DURATION_INITIAL alert on raw total elapsed
+        time, even though only ~71 minutes of real work had accumulated
+        since the break ended. This helper is now the SINGLE authority both
+        call sites consume, so the wellbeing alert thresholds and the 6h
+        high-risk block activation can never diverge from each other again
+        (the exact invariant `record_user_choice()`'s own pre-existing
+        comment already claimed to hold, but did not, pre-fix).
+
+        Returns `(None, health)` -- never a guessed number -- whenever the
+        contribution-start -> now gap itself is not clock-health `ok`
+        (CODE-001's own fail-closed contract); the caller decides its own
+        anomaly handling exactly as every other `_health_gated_minutes*`
+        call site in this module already does.
+        """
+        contribution_start_raw = state['current_session'].get('streak_contribution_start_time')
+        contribution_start = _parse_utc(contribution_start_raw) if contribution_start_raw else None
+        if contribution_start is None or contribution_start < start:
+            contribution_start = start
+
+        streak_minutes, health = self._health_gated_minutes_excluding_alert_wait(
+            contribution_start, now, state, now=now
+        )
+        if streak_minutes is None:
+            return None, health
+
+        return self._rolling_streak_minutes(work_streak, streak_minutes), health
+
+    def _live_work_streak_snapshot(
+        self, state: Dict, work_streak: Dict, now: datetime
+    ) -> Tuple[Optional[float], bool]:
+        """ISS-SESSIONSTATUSSTALE-9.13.0-001 direct fix (AMD10-42). Cheap,
+        strictly READ-ONLY re-evaluation of the CURRENT accumulated
+        protected work minutes, for envelope display only -- NEVER writes
+        state (see `_advance_session_counters()` for the persisting
+        counterpart `check`/`check-and-record` run instead).
+
+        Reuses `_rolling_streak_minutes_live()` -- the SAME authority
+        `_advance_session_counters()` already persists through -- so a
+        value this returns is guaranteed to agree with whatever `check`/
+        `check-and-record` would actually write, never a second,
+        independently-derived figure that could silently disagree.
+
+        Governing defect: `_build_envelope()` previously read
+        `work_streak.accumulated_protected_work_minutes` straight from the
+        STORED record for every boundary, including `status` -- which never
+        advances that counter (only `check`/`check-and-record`/`update`/
+        `continue`/`resume` do, via `_advance_session_counters()`). A
+        long-elapsed session that only ever called `status` therefore showed
+        an arbitrarily stale figure (measured 2026-09-02: a 77-minute
+        disagreement inside one envelope, corrected only by running `check`
+        once).
+
+        Returns `(minutes, True)` when a genuine live value was computed
+        this call (an active session, healthy contribution-start -> now
+        clock gap) -- `minutes` is clamped to never read BELOW the last
+        persisted value (mirrors `_advance_session_counters()`'s own
+        `new_total > stored` monotonic-non-decrease invariant, so a display
+        figure can never appear to regress relative to what a concurrent
+        `check` already persisted). Returns `(None, False)` whenever there
+        is nothing to recompute (no active session -- the stored value is
+        already the true "at rest" figure) or the gap is not clock-health
+        `ok` (CODE-001's fail-closed contract) -- the caller keeps the
+        last-persisted value in that case, and the `counters_live_evaluated`
+        envelope flag discloses honestly which happened.
+        """
+        if not state.get('current_session', {}).get('session_active'):
+            return None, False
+        start_raw = state['current_session'].get('start_time')
+        start = _parse_utc(start_raw) if start_raw else None
+        if start is None:
+            return None, False
+
+        minutes, _health = self._rolling_streak_minutes_live(state, work_streak, start, now)
+        if minutes is None:
+            return None, False
+
+        stored = work_streak.get('accumulated_protected_work_minutes') or 0
+        try:
+            stored = float(stored)
+        except (TypeError, ValueError):
+            stored = 0.0
+        return max(minutes, stored), True
 
     # -------------------------------------------------------------------
     # Toji audit 2026-08-06 (CODE-001, MEDIUM): "Clock-health checks remain
@@ -1082,6 +1342,282 @@ class SessionMonitor:
         if not health.is_ok:
             return None, health
         return health.gap_seconds / 60.0, health
+
+    # -------------------------------------------------------------------
+    # ISS-ALERTWAITSTREAK-9.13.0-001 (Tier 3 safety, USER ruling D72,
+    # 2026-09-06; MF-A13-1-01 remediation, P1, CWE-841, Megumi Tier-3
+    # review, 2026-09-06): the wall-clock time an unanswered wellbeing-alert
+    # prompt sits waiting for the USER's actual ANSWER is a BREAK, never
+    # protected work -- it must never inflate
+    # `accumulated_protected_work_minutes`, never trip the 6h high-risk
+    # block, and never trip the 8h read-only ceiling. This mirrors the
+    # existing SEC-002 two-instant break model (record_break() /
+    # _resolve_pending_break() above): check_alert_needed_and_surface()
+    # records the presentation instant as the break-INITIATION instant
+    # (`work_streak.alert_presented_utc`); ONLY record_user_choice() -- the
+    # sole command gated on an explicit USER action -- is the COMPLETION
+    # half, measured here. (Pre-remediation, check_alert_needed_and_surface()
+    # and update_interaction() ALSO resolved -- i.e. on any subsequent
+    # state-advancing call, not only an actual answer, which let real
+    # interleaved work be retroactively excluded as break; MF-A13-1-01, P1.)
+    # While an alert sits PENDING (presented, not yet answered), NOTHING is
+    # excluded and `check_alert_needed()`/`should_block_operation()` behave
+    # exactly as they would with no pending alert at all -- see
+    # `_resolve_pending_alert_wait()`'s docstring for the full rationale.
+    # -------------------------------------------------------------------
+
+    # A13-4 direct fix (P1, CWE-682, Toji 2026-09-06 CODE-001 /
+    # SEC-ALERTWAIT-9.13.0-P1-003): TWO independent scalar fields now carry
+    # the alert-wait exclusion, because it is consumed against two
+    # DIFFERENT baselines that behave differently across a qualifying
+    # break:
+    #   - `alert_wait_excluded_minutes` (STREAK_FIELD): measured against
+    #     `streak_contribution_start_time`, which REBASES to `now` on every
+    #     qualifying break (`_resolve_pending_break()`). MF-A13-1-02
+    #     correctly resets this field to 0 at that same rebase -- a stale
+    #     pre-break exclusion would otherwise double-count against a fresh
+    #     post-break streak window that never contained it.
+    #   - `total_duration_alert_wait_excluded_minutes` (TOTAL_DURATION_FIELD):
+    #     measured against the session's ORIGINAL `start_time`, which NEVER
+    #     moves. The previously-excluded minutes remain genuinely inside
+    #     that window for the life of the session, so this field is never
+    #     reset by a qualifying break -- doing so was the exact defect that
+    #     silently restored previously-excluded alert-wait minutes to the
+    #     session total and re-tripped `should_block_operation()`'s 8h
+    #     ceiling immediately after a legitimate break.
+    # Both fields are incremented together, in lockstep, by
+    # `_resolve_pending_alert_wait()` (the same underlying event) -- they
+    # only ever diverge once a qualifying break resets the STREAK_FIELD.
+    _STREAK_FIELD = 'alert_wait_excluded_minutes'
+    _TOTAL_DURATION_FIELD = 'total_duration_alert_wait_excluded_minutes'
+
+    def _excluded_alert_wait_minutes(self, state: Dict, *, field: str = _STREAK_FIELD) -> float:
+        """Cumulative minutes this session has had EXCLUDED (verified,
+        health-gated) from protected-work accounting because they were
+        spent waiting on an unanswered wellbeing alert -- see
+        `current_session.alert_wait_excluded_minutes` /
+        `current_session.total_duration_alert_wait_excluded_minutes` in
+        `_default_state()` for the full rationale on which scalar to read.
+        Defaults to 0.0 for every state that has never had a pending alert
+        wait resolved (every state predating this fix), so every consumer
+        below is a no-op until this fix's own machinery first records a
+        real exclusion.
+
+        Args:
+            field: which scalar to read -- `_STREAK_FIELD` (default, reset
+                by a qualifying break) or `_TOTAL_DURATION_FIELD` (never
+                reset mid-session). See the class-level comment above this
+                method for the full A13-4 rationale.
+        """
+        value = state.get('current_session', {}).get(field)
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+            return 0.0
+        return float(value)
+
+    def _health_gated_minutes_excluding_alert_wait(
+        self,
+        earlier: Optional[datetime],
+        later: datetime,
+        state: Dict,
+        *,
+        now: Optional[datetime] = None,
+        field: str = _STREAK_FIELD,
+    ):
+        """`_health_gated_minutes()`, then subtract this session's
+        cumulative excluded alert-wait minutes (floored at 0). Returns
+        `(None, health)` UNCHANGED whenever the underlying gap itself is
+        untrusted -- this never overrides CODE-001's own fail-closed
+        decision, it only adjusts an ALREADY-trusted gap.
+
+        Args:
+            field: A13-4 -- which exclusion scalar to subtract. Callers
+                measuring from `streak_contribution_start_time` (a moving
+                baseline rebased on every qualifying break) MUST use the
+                default `_STREAK_FIELD`. Callers measuring from the
+                session's ORIGINAL, never-rebased `start_time` MUST pass
+                `field=self._TOTAL_DURATION_FIELD` -- see the class-level
+                comment above `_excluded_alert_wait_minutes()` for why the
+                two baselines cannot share one scalar across a qualifying
+                break.
+        """
+        minutes, health = self._health_gated_minutes(earlier, later, now=now)
+        if minutes is None:
+            return minutes, health
+        excluded = self._excluded_alert_wait_minutes(state, field=field)
+        return max(minutes - excluded, 0.0), health
+
+    def _resolve_pending_alert_wait(self, state: Dict, now: datetime) -> bool:
+        """Resolve a wellbeing-alert prompt's presentation -> answer wait as
+        a PENDING BREAK, mirroring `_resolve_pending_break()`'s existing
+        SEC-002 two-instant model.
+
+        MF-A13-1-01 direct fix (P1, CWE-841, Megumi Tier-3 review of A13-1,
+        2026-09-06): pre-fix, this method was ALSO called unconditionally
+        from `check_alert_needed_and_surface()` and `update_interaction()`
+        -- i.e. it resolved (and excluded) on ANY subsequent state-advancing
+        call, not only an explicit USER answer, and did so UNCONDITIONALLY
+        (no `minimum_break_minutes` gate) and UNBOUNDED (no magnitude cap).
+        Concretely: real interleaved work performed via a `check-and-record`
+        or `update`/`continue`/`resume` call WHILE an alert sat unanswered
+        was retroactively reclassified as excluded break, deflating BOTH
+        `check_alert_needed()`'s rolling minutes and
+        `should_block_operation()`'s 8h ceiling -- the same two signals this
+        row exists to protect.
+
+        This method is now called from EXACTLY ONE place:
+        `record_user_choice()` -- the sole command gated on an explicit USER
+        action, mirroring the SEC-002 break model's own "requires
+        intentional user action before any window even opens" property.
+        `check_alert_needed_and_surface()` and `update_interaction()` no
+        longer call this method at all: while an alert sits PENDING
+        (presented, not yet answered), `alert_presented_utc` stays set and
+        NOTHING is excluded -- `check_alert_needed()`/
+        `should_block_operation()` behave EXACTLY as they would for any
+        ordinary session with no pending alert (their pre-
+        ISS-ALERTWAITSTREAK-9.13.0-001 behavior, completely unmodified
+        during this window). This is a deliberate design decision, not an
+        oversight: granting ANY automatic protection while pending -- even
+        a bounded/capped one -- would still presume, ahead of verification,
+        that the elapsed gap is idle wait rather than possibly-genuine
+        interleaved work (Megumi's exact P1 concern, merely with a smaller
+        blast radius). Exactly like SEC-002's own philosophy (protection is
+        PRESERVED/unchanged until VERIFIED, never granted preemptively), the
+        exclusion here is granted RETROACTIVELY, exactly once, at the
+        instant the user's answer is actually recorded.
+
+        Gated (MF-A13-1-01 remediation item 2) EXACTLY like
+        `_resolve_pending_break()` on its LOWER bound only -- mirrors that
+        model's `minimum_break_minutes` threshold, invents no new one:
+          - Lower bound: the measured gap must meet `minimum_break_minutes`
+            (same config key `_resolve_pending_break()` reads, same
+            `state['thresholds']` lookup) to be treated as a break at all.
+            A quick reply (e.g. the user answers within a minute or two) is
+            NOT a break -- the marker is cleared (the occurrence is
+            answered) but NOTHING is excluded; that elapsed gap counts as
+            ordinary continued work, exactly as if no alert had fired.
+          - Upper bound: NONE. USER RULING D74 (2026-09-06, extends D72,
+            supreme authority): the alert-wait exclusion is UNCAPPED. A13-1-R
+            originally mirrored `MAX_BREAK_DURATION` (480 min / 8h -- the
+            existing CLI-level cap on a claimed `break <minutes>` duration)
+            here too, truncating any portion of the gap beyond 480 minutes
+            back into "ordinary continued work". D74 overturns that upper
+            bound specifically for THIS gap: the wait behind a presented
+            alert is MEASURED, not CLAIMED -- it is bounded above by nothing
+            but the truth of the clock -- so truncating it re-introduces
+            exactly the harm D72 exists to prevent (real, unanswered wait
+            time silently reclassified as work) merely at a larger
+            magnitude. `MAX_BREAK_DURATION` itself is UNCHANGED and still
+            caps a manually-CLAIMED `break <minutes>` duration elsewhere in
+            this module -- only its use as a ceiling on this MEASURED gap is
+            removed.
+
+        Measured 2026-09-05/06 (session_20260905_141148): the third alert
+        was presented at streak 259.5 min; the USER took ~4h to answer; the
+        NEXT check (pre-fix) read streak 500.2 min and tripped the 8h
+        read-only ceiling. USER RULING D72 (supreme authority, 2026-09-06):
+        the wait IS a break, never work -- once the user actually answers.
+        USER RULING D74 (2026-09-06, same day, extends D72): that exclusion
+        is UNCAPPED -- however long the wait, once answered, it is a break
+        in full, never partially reclassified as work past any magnitude
+        threshold.
+
+        Health-gated (CODE-001) exactly like every other persisted-UTC
+        subtraction in this module: an anomalous gap is NEVER trusted to
+        grant the exclusion -- fail closed, leave the pending marker in
+        place (never silently discarded) and re-evaluate on the next
+        resolution attempt.
+
+        Mutates `state['current_session']['alert_wait_excluded_minutes']`
+        in place (the caller still owns persisting `state` via
+        `save_state()`); persists the cleared `work_streak.alert_presented_utc`
+        marker itself via `_update_work_streak()` (fire-and-forget, same
+        posture as `_resolve_pending_break()`'s work_streak writes). Never
+        raises.
+
+        Returns True if an EXCLUSION was actually applied (a pending wait
+        existed, its clock health was ok, and the gap met
+        `minimum_break_minutes`), False otherwise (nothing pending, an
+        anomalous gap left the marker in place, or the gap was below the
+        minimum and counted as ordinary work instead).
+        """
+        work_streak = self._get_work_streak()
+        pending_raw = work_streak.get('alert_presented_utc')
+        if not pending_raw:
+            return False
+
+        pending_started = _parse_utc(pending_raw)
+        gap_minutes, health = self._health_gated_minutes(pending_started, now, now=now)
+
+        if gap_minutes is None:
+            print(
+                f"[!] ISS-ALERTWAITSTREAK-9.13.0-001: pending alert-wait "
+                f"clock health {health.state if health else 'unknown'} "
+                f"({health.reason if health else 'n/a'}) -- leaving the "
+                "pending marker in place rather than trusting an anomalous "
+                "gap; will re-evaluate on the next resolution attempt.",
+                file=sys.stderr,
+            )
+            return False
+
+        minimum_break_minutes = state.get('thresholds', {}).get(
+            'minimum_break_minutes', self.timing_policy.minimum_break_minutes
+        )
+
+        if gap_minutes < minimum_break_minutes:
+            # MF-A13-1-01 remediation (item 2): mirrors
+            # _resolve_pending_break()'s own minimum_break_minutes gate --
+            # answered too quickly to count as a break. The occurrence is
+            # resolved (marker cleared) but nothing is excluded; the
+            # elapsed gap is ordinary continued work.
+            print(
+                f"[!] ISS-ALERTWAITSTREAK-9.13.0-001: answered in "
+                f"{gap_minutes:.1f} min (< {minimum_break_minutes} min "
+                "minimum) -- not treated as a break; counted as ordinary "
+                "continued work.",
+                file=sys.stderr,
+            )
+            work_streak['alert_presented_utc'] = None
+            self._update_work_streak(work_streak)
+            return False
+
+        # USER RULING D74 (2026-09-06, extends D72): UNCAPPED -- the whole
+        # measured gap is excluded, however long. A13-1-R's
+        # `min(gap_minutes, MAX_BREAK_DURATION)` mirror of the manual-break
+        # magnitude cap is DELIBERATELY not applied here; see this method's
+        # docstring "Upper bound: NONE" for the full reasoning.
+        # `MAX_BREAK_DURATION` itself is untouched (still governs a
+        # manually-CLAIMED `break <minutes>` duration elsewhere).
+        excluded_this_resolution = gap_minutes
+
+        # A13-4 direct fix (P1, CWE-682): increment BOTH exclusion scalars
+        # in lockstep -- the same underlying event (this resolved wait)
+        # feeds both the STREAK-facing computation (reset on a later
+        # qualifying break, per MF-A13-1-02) and the TOTAL-duration
+        # computation (never reset mid-session). See the class-level
+        # comment above `_excluded_alert_wait_minutes()` for the full
+        # rationale.
+        excluded_so_far = self._excluded_alert_wait_minutes(state)
+        state['current_session'][self._STREAK_FIELD] = (
+            excluded_so_far + excluded_this_resolution
+        )
+        total_duration_excluded_so_far = self._excluded_alert_wait_minutes(
+            state, field=self._TOTAL_DURATION_FIELD
+        )
+        state['current_session'][self._TOTAL_DURATION_FIELD] = (
+            total_duration_excluded_so_far + excluded_this_resolution
+        )
+
+        work_streak['alert_presented_utc'] = None
+        self._update_work_streak(work_streak)
+
+        print(
+            f"[OK] ISS-ALERTWAITSTREAK-9.13.0-001: pending alert wait "
+            f"resolved ({gap_minutes:.1f} min measured, "
+            f"{excluded_this_resolution:.1f} min excluded, UNCAPPED per "
+            "USER ruling D74) -- excluded from protected-work minutes; "
+            "the streak resumes from where the alert left it."
+        )
+        return True
 
     def _classify_and_carry_work_streak(self, now: datetime, time_schema: Optional[int] = None) -> Dict:
         """ADR D7.3/D7.4: run ONLY when a genuinely NEW session is about to
@@ -1253,6 +1789,18 @@ class SessionMonitor:
             late_night_hour = thresholds.get('late_night_hour', self.timing_policy.late_night_hour)
             late_night_end_hour = thresholds.get('late_night_end_hour', self.timing_policy.late_night_end_hour)
 
+            # ISS-SESSIONSTATUSSTALE-9.13.0-001 (AMD10-42): capture whether
+            # the CALLER supplied an authoritative alert_needed verdict --
+            # i.e. `check`/`check-and-record`, which already ran
+            # `check_alert_needed()`'s full duration-threshold arithmetic --
+            # BEFORE the `is None` default fallback below overwrites the
+            # local `alert_needed` name. This becomes the `alert.
+            # duration_evaluated` disclosure flag: `status` and every other
+            # boundary that never attempts that evaluation must say so
+            # explicitly, rather than letting a bare `alert_needed: false`
+            # be misread as an equally authoritative negative.
+            duration_alert_evaluated = alert_needed is not None
+
             # SEC-CLOCKADR-9.12.0-017: compute the genuine late-night state
             # for THIS boundary's emission instant whenever the caller did
             # not already supply it -- the direct fix for the 6-of-7-
@@ -1279,7 +1827,17 @@ class SessionMonitor:
                 if AlertReason.LATE_NIGHT not in alert_reasons:
                     alert_reasons = list(alert_reasons) + [AlertReason.LATE_NIGHT]
 
-            return build_envelope_safe(
+            # FEAT-RECORDROTATION-9.13.0-001 (A9.11): isolated from the
+            # envelope's own failure handling below -- a bug in the rotation
+            # advisory must degrade ONLY this field (to None), never the
+            # whole envelope to the D5.6 "unavailable" stub.
+            try:
+                record_rotation = self._record_rotation_json()
+            except Exception:
+                record_rotation = None
+
+            work_streak_for_envelope = self._get_work_streak()
+            envelope = build_envelope_safe(
                 boundary=boundary,
                 time_provider=self.time_provider,
                 zone_resolution=self.timing_policy.user_zone,
@@ -1289,14 +1847,45 @@ class SessionMonitor:
                 previous_end_utc=previous_end_utc,
                 current_start_utc=current_start_utc,
                 session_continuation_threshold_minutes=self.timing_policy.session_continuation_threshold_minutes,
-                work_streak=self._get_work_streak(),
+                work_streak=work_streak_for_envelope,
                 late_night_hour=late_night_hour,
                 late_night_end_hour=late_night_end_hour,
                 is_late_night=is_late_night,
                 alert_needed=alert_needed,
                 alert_reasons=alert_reasons,
                 ambiguous_boundary_timestamp=ambiguous_boundary_timestamp,
+                record_rotation=record_rotation,
             )
+            # ISS-ALERTWAITSTREAK-9.13.0-001 (Tier 3, USER ruling D72,
+            # 2026-09-06): surface a currently-pending alert-wait honestly
+            # in the envelope, additively, from THIS call site (rather than
+            # inside time_envelope.py's pure builder -- out of this row's
+            # authorized edit scope) -- so a --json consumer can see the
+            # streak has a pending exclusion rather than inferring it from
+            # silence. Never bumps ENVELOPE_SCHEMA_VERSION (no existing
+            # field changes meaning or is removed). A no-op on the D5.6
+            # "unavailable" stub, which carries no `work_streak` key at all.
+            if "work_streak" in envelope:
+                envelope["work_streak"]["pending_alert_wait_started_utc"] = (
+                    work_streak_for_envelope.get("alert_presented_utc")
+                )
+                # ISS-SESSIONSTATUSSTALE-9.13.0-001 (AMD10-42): additive,
+                # read-only freshness fix/disclosure -- same isolation
+                # posture as `record_rotation` above (a bug in THIS
+                # composition step must degrade only these two fields, never
+                # the whole envelope to the D5.6 "unavailable" stub).
+                try:
+                    live_minutes, live_evaluated = self._live_work_streak_snapshot(
+                        state, work_streak_for_envelope, now
+                    )
+                except Exception:
+                    live_minutes, live_evaluated = None, False
+                if live_evaluated:
+                    envelope["work_streak"]["accumulated_protected_work_minutes"] = live_minutes
+                envelope["work_streak"]["counters_live_evaluated"] = live_evaluated
+            if "alert" in envelope:
+                envelope["alert"]["duration_evaluated"] = duration_alert_evaluated
+            return envelope
         except Exception as e:
             # Fail-soft, but never silently: type name only (matching this
             # file's redaction pattern -- never str(e)), so a degraded
@@ -1352,10 +1941,20 @@ class SessionMonitor:
         # blocking, and must never raise (a broken marker/handoff file must
         # not prevent starting a session).
         self._warn_if_transfer_incomplete()
+        self._warn_if_bugreport_intake_contamination()
+        self._warn_if_record_rotation_due()
         self._point_to_fresh_handoff_brief()
 
         state = self.load_state()
         now = self.time_provider.utc_now()
+
+        # IMPL-SESSIONTIME-9.13.0-001 (USER-requested enhancement): a
+        # measured "now" line printed FIRST, before any of this method's
+        # three status branches (continuing/expired-then-new/brand-new) --
+        # a single insertion point ahead of the fork so every branch gets it
+        # uniformly, reusing the SAME `now` this method already computed
+        # (never a second, independent clock read).
+        print(self._current_time_line(now))
 
         # v9.12.0 A2 phase (b) (IMPL-002 closure, ADR D6.2): previously a
         # hardcoded `30` that made
@@ -1427,7 +2026,12 @@ class SessionMonitor:
                 # instant) -- the conservative D7.5 carry-forward machinery
                 # downstream handles a subsequently-anomalous boundary
                 # correctly either way.
-                self._archive_session(state, end_override=last_time)
+                #
+                # ISS-SESSIONARCHIVE-9.13.0-001 direct fix: explicit
+                # end_reason -- this branch is, by construction, a session
+                # that was superseded by a new start_session() call without
+                # ever going through end_session()'s formal-end path.
+                self._archive_session(state, end_override=last_time, end_reason="superseded_without_end")
 
         # v9.12.0 A3 (ADR D7.3, SEC-001 direct fix): classify against the
         # durable work_streak record -- NEVER against the just-reset/
@@ -1475,6 +2079,15 @@ class SessionMonitor:
             # is the only place that resolves and clears it.
             "pending_break_started_utc": None,
             "pending_break_reported_minutes": None,
+            # ISS-ALERTWAITSTREAK-9.13.0-001: see _default_state()'s
+            # current_session literal for the full rationale -- defaulted
+            # here too so every freshly-started session always has this key.
+            "alert_wait_excluded_minutes": 0,
+            # A13-4: see _default_state()'s current_session literal for the
+            # full rationale -- defaulted here too so every freshly-started
+            # session always has this key (a genuinely NEW session must
+            # never inherit a prior session's total-duration exclusion).
+            "total_duration_alert_wait_excluded_minutes": 0,
         }
 
         state['session_metrics'] = self._default_state()['session_metrics']
@@ -1538,6 +2151,38 @@ class SessionMonitor:
             # IMPL-001 direct fix: explicit baseline at the qualifying-break
             # boundary -- see docstring above.
             state['current_session']['streak_contribution_start_time'] = now.isoformat()
+            # MF-A13-1-02 direct fix (P2, CWE-682, Megumi Tier-3 review of
+            # A13-1): a VERIFIED qualifying break rebases the streak to a
+            # fresh contribution boundary -- any PRIOR alert-wait exclusion
+            # is now moot (its whole point was to make an EARLIER gap
+            # ending before `now` net out to the correct pre-break total;
+            # that gap no longer contributes at all once the streak below
+            # is reset to a fresh 0). Left stale, the cumulative
+            # `alert_wait_excluded_minutes` scalar would still be
+            # subtracted from POST-break elapsed time by
+            # `_health_gated_minutes_excluding_alert_wait()`, silently
+            # suppressing genuine post-break streak growth until real
+            # elapsed time exceeded the stale value.
+            #
+            # A13-4 direct fix (P1, CWE-682, Toji 2026-09-06 CODE-001 /
+            # SEC-ALERTWAIT-9.13.0-P1-003): this reset is SCOPED to
+            # `_STREAK_FIELD` only, on purpose -- it must NEVER also reset
+            # `_TOTAL_DURATION_FIELD` (`total_duration_alert_wait_excluded_
+            # minutes`). The STREAK_FIELD is correctly zeroed here because
+            # `streak_contribution_start_time` (just rebased above) moves
+            # forward past the excluded interval. `should_block_operation()`'s
+            # 8h ceiling and `session_metrics.total_duration_minutes`,
+            # however, are measured from the session's ORIGINAL,
+            # never-rebased `start_time` -- the previously-excluded minutes
+            # remain genuinely inside that window for the life of the
+            # session, so resetting the SAME scalar for that computation
+            # silently restored previously-excluded alert-wait minutes to
+            # the session total and re-tripped the exact 8h MAXIMUM WORK
+            # LIMIT block USER rulings D72/D74 exist to prevent,
+            # immediately after a legitimate, USER-verified break. See the
+            # class-level comment above `_excluded_alert_wait_minutes()`
+            # for the full two-scalar rationale.
+            state['current_session']['alert_wait_excluded_minutes'] = 0
             closed = _default_work_streak_shape()
             closed['streak_start_utc'] = now.isoformat()
             closed['last_trusted_boundary_utc'] = now.isoformat()
@@ -1576,6 +2221,163 @@ class SessionMonitor:
 
         state['current_session']['pending_break_started_utc'] = None
         state['current_session']['pending_break_reported_minutes'] = None
+
+    def _advance_session_counters(self, state: Dict, now: datetime) -> None:
+        """ISS-SESSIONCLOCK-9.13.0-001 direct fix (P1, Toji-class finding,
+        Tier 3 safety, AMD10-14).
+
+        Governing finding: `session_metrics.total_duration_minutes`,
+        `session_metrics.continuous_work_minutes`, and
+        `work_streak.accumulated_protected_work_minutes` NEVER advanced
+        during a live session driven exclusively through the `check`/
+        `check-and-record` CLI verbs -- measured directly in the session
+        that found this: 362.1 minutes elapsed,
+        `total_duration_minutes=0`, `continuous_work_minutes=0`,
+        `work_streak.accumulated_protected_work_minutes=0`, while a LATER
+        `should_block_operation()` call at 768 minutes still correctly
+        BLOCKED. Root cause: this exact duration/continuous-work/
+        work-streak-flush computation previously lived ONLY inline inside
+        `update_interaction()` -- and `check`/`check-and-record`
+        (`check_alert_needed()` / `check_alert_needed_and_surface()`) never
+        called `update_interaction()`. `check_alert_needed()` computes its
+        OWN local `duration_minutes`/`rolling_minutes` for threshold
+        comparison, but pre-fix never persisted them anywhere.
+        `should_block_operation()` was never affected -- it independently
+        recomputes live duration from `current_session.start_time` via
+        `_calculate_current_duration()`, unrelated to these stored
+        counters; this method does not touch that path and the hard block
+        keeps working exactly as before (see
+        TestShouldBlockOperationUnaffected in
+        tests/test_session_monitor_counter_advancement.py for the explicit
+        smoke check the USER required).
+
+        Fix: this method extracts that duration/continuous-work/
+        work-streak-flush logic (byte-for-byte behavior, including the
+        CODE-001 fail-closed clock-health gating) out of
+        `update_interaction()` so `check_alert_needed_and_surface()` --
+        the wrapper BOTH `check` and `check-and-record` call, and the ONE
+        command documented as "MANDATORY -- Auto-Invoked on EVERY Gojo
+        Mission Control activation" (protocol/skills/session-check.md) --
+        can call it too, unconditionally, on every detection pass,
+        independent of whether an alert threshold was actually crossed.
+        `update_interaction()` (the `update`/`continue`/`resume` CLI path)
+        now calls this same helper instead of duplicating the logic
+        in-line -- one implementation, two callers, no drift between them.
+
+        Scope (USER-directed): counters ONLY. Does NOT touch
+        `last_interaction_time` (the caller's responsibility -- see
+        `check_alert_needed_and_surface()` and `update_interaction()`,
+        each of which sets it before calling this) and does NOT call
+        `_resolve_pending_break()` -- that remains an explicit
+        continue/resume lifecycle event (SEC-002), not a passive counter
+        tick a mere status/alert check should trigger.
+
+        Mutates `state` in place. Does NOT call `save_state()` -- the
+        caller persists once, after any of its own state changes (matches
+        `update_interaction()`'s existing pattern; avoids a second write
+        from `check_alert_needed_and_surface()`, which already writes
+        once itself for the alert-surfaced fields).
+
+        Fail-closed identically to the code this replaces: an unhealthy
+        clock gap (CODE-001) retains the last-known PERSISTED value for
+        that specific counter rather than trusting an anomalous gap, for
+        each of the three counters independently.
+
+        Args:
+            state: Session state dict (mutated in place). Caller must have
+                already verified `current_session.session_active` is True
+                -- this method does not check it.
+            now: The authoritative current instant (single fresh read,
+                reused for every clock-health evaluation below -- never
+                re-read mid-method).
+        """
+        start_time = state['current_session'].get('start_time')
+        start = _parse_utc(start_time) if start_time else None
+        if start is None:
+            # No valid start_time to measure from -- caller's own
+            # start_time validation (update_interaction() resets/retries
+            # on this; check_alert_needed() already returns early on
+            # missing/invalid start_time before its wrapper ever reaches
+            # this point) means this should not normally happen, but stay
+            # a safe no-op rather than raising if it ever does.
+            return
+
+        # ISS-ALERTWAITSTREAK-9.13.0-001: net of any verified, resolved
+        # alert-wait exclusion (a no-op for every state that has never had
+        # one resolved -- see _health_gated_minutes_excluding_alert_wait()).
+        # A13-4: measured from `start` (the ORIGINAL, never-rebased
+        # `start_time`) -- MUST use the TOTAL_DURATION_FIELD, never reset
+        # by a mid-session qualifying break (see the class-level comment
+        # above `_excluded_alert_wait_minutes()`).
+        duration_minutes, duration_health = self._health_gated_minutes_excluding_alert_wait(
+            start, now, state, now=now, field=self._TOTAL_DURATION_FIELD
+        )
+        if duration_minutes is None:
+            print(
+                f"[!] CODE-001: session duration clock health "
+                f"{duration_health.state if duration_health else 'unknown'} "
+                f"({duration_health.reason if duration_health else 'n/a'}) -- "
+                "retaining last known total_duration_minutes rather than "
+                "trusting the anomalous gap.",
+                file=sys.stderr,
+            )
+            duration_minutes = float(state['session_metrics'].get('total_duration_minutes') or 0)
+        else:
+            state['session_metrics']['total_duration_minutes'] = int(duration_minutes)
+
+        if state['session_metrics']['break_timestamps']:
+            last_break = _parse_utc(state['session_metrics']['break_timestamps'][-1])
+            if last_break is None:
+                continuous_minutes = duration_minutes
+            else:
+                continuous_gap, continuous_health = self._health_gated_minutes(last_break, now, now=now)
+                if continuous_gap is None:
+                    print(
+                        f"[!] CODE-001: continuous-work clock health "
+                        f"{continuous_health.state if continuous_health else 'unknown'} "
+                        f"({continuous_health.reason if continuous_health else 'n/a'}) "
+                        "-- retaining last known continuous_work_minutes "
+                        "rather than trusting the anomalous gap.",
+                        file=sys.stderr,
+                    )
+                    continuous_minutes = float(state['session_metrics'].get('continuous_work_minutes') or 0)
+                else:
+                    continuous_minutes = continuous_gap
+        else:
+            continuous_minutes = duration_minutes
+
+        state['session_metrics']['continuous_work_minutes'] = int(continuous_minutes)
+
+        contribution_start_raw = state['current_session'].get('streak_contribution_start_time')
+        contribution_start = _parse_utc(contribution_start_raw) if contribution_start_raw else None
+        if contribution_start is None or contribution_start < start:
+            contribution_start = start
+
+        # ISS-ALERTWAITSTREAK-9.13.0-001: same net-of-exclusion treatment as
+        # `duration_minutes` above -- this is the exact computation that fed
+        # accumulated_protected_work_minutes' inflation in the measured
+        # 2026-09-05/06 incident (259.5 -> 500.2 min across an unanswered
+        # 4h alert wait). A13-4: measured from `contribution_start` (a
+        # moving baseline rebased on every qualifying break) -- intentionally
+        # keeps the DEFAULT `_STREAK_FIELD` (reset by
+        # `_resolve_pending_break()`'s MF-A13-1-02 fix), unlike
+        # `duration_minutes` above.
+        streak_minutes, streak_health = self._health_gated_minutes_excluding_alert_wait(
+            contribution_start, now, state, now=now
+        )
+        if streak_minutes is not None:
+            work_streak = self._get_work_streak()
+            baseline = work_streak.get('_streak_session_baseline_minutes') or 0
+            new_total = baseline + streak_minutes
+            if new_total > (work_streak.get('accumulated_protected_work_minutes') or 0):
+                work_streak['accumulated_protected_work_minutes'] = new_total
+                self._update_work_streak(work_streak)
+        elif streak_health is not None:
+            print(
+                f"[!] CODE-001: work-streak flush skipped -- clock health "
+                f"{streak_health.state} ({streak_health.reason}).",
+                file=sys.stderr,
+            )
 
     def update_interaction(self, _retry_count: int = 0, _max_retries: int = 1) -> Dict:
         """
@@ -1617,6 +2419,14 @@ class SessionMonitor:
         # `high_risk_operations_blocked` and the streak-contribution
         # boundary the flush below reads.
         self._resolve_pending_break(state, now)
+        # MF-A13-1-01 direct fix (P1, CWE-841, Megumi Tier-3 review):
+        # `update_interaction()` deliberately does NOT resolve a pending
+        # alert-wait -- see `_resolve_pending_alert_wait()`'s docstring.
+        # Resolution happens EXCLUSIVELY in `record_user_choice()` now (the
+        # sole command gated on an explicit USER answer); calling it here
+        # too let ANY subsequent `update`/`continue`/`resume` -- not just an
+        # actual answer -- retroactively launder real interleaved work as
+        # excluded break.
 
         state['current_session']['last_interaction_time'] = now.isoformat()
 
@@ -1642,101 +2452,15 @@ class SessionMonitor:
             except Exception as e:
                 raise RuntimeError(f"Failed to reset session (invalid start_time format): {e}")
 
-        # Toji audit 2026-08-06 (CODE-001, MEDIUM): health-gate this
-        # policy-bearing subtraction instead of a raw `(now - start)`.
-        # Fail-closed choice for THIS consumer: an anomalous gap must never
-        # silently produce a fabricated (possibly negative/inflated)
-        # duration -- retain the last PERSISTED value instead of trusting
-        # the anomalous one.
-        duration_minutes, duration_health = self._health_gated_minutes(start, now, now=now)
-        if duration_minutes is None:
-            print(
-                f"[!] CODE-001: session duration clock health "
-                f"{duration_health.state if duration_health else 'unknown'} "
-                f"({duration_health.reason if duration_health else 'n/a'}) -- "
-                "retaining last known total_duration_minutes rather than "
-                "trusting the anomalous gap.",
-                file=sys.stderr,
-            )
-            duration_minutes = float(state['session_metrics'].get('total_duration_minutes') or 0)
-        else:
-            state['session_metrics']['total_duration_minutes'] = int(duration_minutes)
-
-        # Update continuous work time (time since last break)
-        # v9.10.2 item-5 carried note: this branch previously had NO try/except
-        # at all -- a naive or malformed break timestamp raised ValueError/
-        # TypeError uncaught, crashing update_interaction() (called on every
-        # interaction). _parse_utc() normalizes naive->UTC and returns None on
-        # anything unparseable, so we fail soft to duration_minutes instead.
-        if state['session_metrics']['break_timestamps']:
-            last_break = _parse_utc(state['session_metrics']['break_timestamps'][-1])
-            if last_break is None:
-                continuous_minutes = duration_minutes
-            else:
-                # CODE-001: same health-gated treatment as the total
-                # duration above.
-                continuous_gap, continuous_health = self._health_gated_minutes(last_break, now, now=now)
-                if continuous_gap is None:
-                    print(
-                        f"[!] CODE-001: continuous-work clock health "
-                        f"{continuous_health.state if continuous_health else 'unknown'} "
-                        f"({continuous_health.reason if continuous_health else 'n/a'}) "
-                        "-- retaining last known continuous_work_minutes "
-                        "rather than trusting the anomalous gap.",
-                        file=sys.stderr,
-                    )
-                    continuous_minutes = float(state['session_metrics'].get('continuous_work_minutes') or 0)
-                else:
-                    continuous_minutes = continuous_gap
-        else:
-            continuous_minutes = duration_minutes
-
-        state['session_metrics']['continuous_work_minutes'] = int(continuous_minutes)
-
-        # v9.12.0 A3 (ADR D7.7) + Toji audit 2026-08-06 (IMPL-001, MEDIUM
-        # direct fix): flush the incremental accumulated-minutes delta on
-        # every recorded interaction, piggybacking on this function's
-        # existing last_interaction_time persistence path (D7.7's explicit
-        # mechanism) rather than only at end_session(). IMPL-001 fix: this
-        # session's OWN contribution to the streak is measured from
-        # `streak_contribution_start_time` (set to `start_time` at session
-        # start by `start_session()`, and advanced to the qualifying-break
-        # completion instant by `_resolve_pending_break()` above) -- NEVER
-        # from the session's original `start_time` unconditionally, which
-        # is what silently restored all pre-break work into a just-closed
-        # streak. `.get(...) or start_time` keeps this backward compatible
-        # with any already-active session predating this field.
-        contribution_start_raw = state['current_session'].get('streak_contribution_start_time')
-        contribution_start = _parse_utc(contribution_start_raw) if contribution_start_raw else None
-        if contribution_start is None or contribution_start < start:
-            # Not set (no qualifying break yet this session), unparseable,
-            # or somehow predating the session's own (possibly since-
-            # mutated) `start_time` -- fall back to `start` ITSELF, freshly
-            # parsed above from the session's CURRENT `start_time`. This
-            # correctly tracks a `start_time` that was mutated after session
-            # creation (e.g. backdated) -- exactly today's pre-IMPL-001
-            # behavior for a session with no qualifying break yet.
-            contribution_start = start
-
-        # CODE-001: health-gate the streak-flush subtraction too.
-        streak_minutes, streak_health = self._health_gated_minutes(contribution_start, now, now=now)
-        if streak_minutes is not None:
-            work_streak = self._get_work_streak()
-            baseline = work_streak.get('_streak_session_baseline_minutes') or 0
-            new_total = baseline + streak_minutes
-            if new_total > (work_streak.get('accumulated_protected_work_minutes') or 0):
-                work_streak['accumulated_protected_work_minutes'] = new_total
-                self._update_work_streak(work_streak)
-        elif streak_health is not None:
-            # CODE-001 fail-closed: never silently flush an anomalous gap
-            # into the safety-critical accumulated total -- skip this
-            # flush; the next healthy interaction catches up (D7.7's
-            # already-accepted bounded residual).
-            print(
-                f"[!] CODE-001: work-streak flush skipped this interaction "
-                f"-- clock health {streak_health.state} ({streak_health.reason}).",
-                file=sys.stderr,
-            )
+        # ISS-SESSIONCLOCK-9.13.0-001 (P1, Tier 3 safety, AMD10-14): the
+        # duration/continuous-work/work-streak-flush computation that used
+        # to live inline here (health-gated per CODE-001, including the
+        # D7.7/IMPL-001 streak-contribution-boundary logic) is now shared
+        # with check_alert_needed_and_surface() via
+        # _advance_session_counters() -- see that method's docstring for
+        # the full rationale. Byte-for-byte identical behavior; only the
+        # location moved.
+        self._advance_session_counters(state, now)
 
         # Log to security review (EXTENSION 3: PATCH-SESSION-005)
         self._log_session_to_security_review('session_update', state)
@@ -1784,7 +2508,18 @@ class SessionMonitor:
         # WELLBEING safety check must never silently UNDER-alert because a
         # gap could not be trusted -- an anomaly forces an alert (with its
         # own `clock_anomaly` reason code) rather than being ignored.
-        duration_minutes, duration_health = self._health_gated_minutes(start, now, now=now)
+        # ISS-ALERTWAITSTREAK-9.13.0-001: net of any verified, resolved
+        # alert-wait exclusion -- a no-op for every state that has never had
+        # one resolved. `state` here is check_alert_needed()'s own fresh
+        # load() above, so this reflects whatever a PRIOR resolution (by
+        # check_alert_needed_and_surface(), record_user_choice(), or
+        # update_interaction()) has already persisted. A13-4: measured
+        # from `start` (the ORIGINAL, never-rebased `start_time`) -- MUST
+        # use the TOTAL_DURATION_FIELD, never reset by a mid-session
+        # qualifying break.
+        duration_minutes, duration_health = self._health_gated_minutes_excluding_alert_wait(
+            start, now, state, now=now, field=self._TOTAL_DURATION_FIELD
+        )
         clock_anomaly = duration_minutes is None
         if clock_anomaly:
             print(
@@ -1804,8 +2539,42 @@ class SessionMonitor:
         # alongside the state it bypassed. Reduces to duration_minutes
         # exactly (rolling == current) whenever there is no prior streak
         # contribution, so single-session behavior is unchanged.
+        #
+        # ISS-ALERTCLOCK-9.13.0-001 direct fix: pre-fix, `rolling_minutes`
+        # was derived from `duration_minutes` above -- this session's raw
+        # TOTAL elapsed time from its ORIGINAL, never-rebased `start_time` --
+        # which silently ignored any VERIFIED break that happened INSIDE
+        # this session (`_resolve_pending_break()` rebases
+        # `current_session.streak_contribution_start_time`, but nothing here
+        # ever consulted it). `_rolling_streak_minutes_live()` is now the
+        # single break-aware authority: this session's own contribution is
+        # measured from `streak_contribution_start_time` (falling back to
+        # `start` when no verified break has occurred, matching
+        # `_advance_session_counters()`'s own fallback), so a verified
+        # mid-session break correctly resets the alert clock going forward,
+        # while a carried-forward `_streak_session_baseline_minutes` (from a
+        # PRIOR session, SEC-001) still drives the alert unchanged.
         work_streak = self._get_work_streak()
-        rolling_minutes = self._rolling_streak_minutes(work_streak, duration_minutes)
+        rolling_minutes, rolling_health = self._rolling_streak_minutes_live(
+            state, work_streak, start, now
+        )
+        if rolling_minutes is None:
+            # CODE-001 fail-closed, same direction as `duration_minutes`
+            # above: an anomalous contribution-start -> now gap must never
+            # silently UNDER-alert. Fall back to the (already computed,
+            # equally fail-closed) `duration_minutes` -- this can only ever
+            # be >= the true rolling value, never an undercount, so the
+            # alert-threshold direction stays safe.
+            print(
+                f"[!] ISS-ALERTCLOCK-9.13.0-001/CODE-001: streak-contribution "
+                f"clock health {rolling_health.state if rolling_health else 'unknown'} "
+                f"({rolling_health.reason if rolling_health else 'n/a'}) -- cannot "
+                "trust the break-aware rolling streak; forcing an alert rather "
+                "than silently under-alerting.",
+                file=sys.stderr,
+            )
+            clock_anomaly = True
+            rolling_minutes = self._rolling_streak_minutes(work_streak, duration_minutes)
 
         # Debounce check (v8.13.0 - PATCH-SESSION-004)
         # Skip alert if last alert was too recent (prevents spam during rapid prototyping)
@@ -1940,6 +2709,153 @@ class SessionMonitor:
 
         return alert_needed, alert_level, context
 
+    def check_alert_needed_and_surface(self, debounce_override: int = None) -> Tuple[bool, str, Dict]:
+        """
+        ISS-ALERTAUDIT-9.13.0-001 direct fix (P1, Toji audit 2026-08-21,
+        Tier 3 safety, AMD10-13).
+
+        Wraps check_alert_needed() with EXACTLY the same detection result,
+        but when an alert IS needed, persists the fact that it was SURFACED
+        to the user -- `session_metrics.alerts_issued`,
+        `current_session.alert_count`, and `current_session.last_alert_time`
+        -- as an unconditional side effect of detection itself, independent
+        of whether the user (or any other command) ever answers it.
+
+        Why this exists: pre-fix, `alerts_issued`/`alert_count` were ONLY
+        ever incremented from two places -- record_user_choice() (requires
+        a USER answer) and the `check-and-record` CLI branch's own manual
+        increment. The plain `check` CLI verb calls check_alert_needed()
+        and renders the SAME alert prose to the user via render_alert() (see
+        `check`'s branch in main()), but recorded nothing -- so an alert
+        that was genuinely shown to the user and never answered left BOTH
+        counters at 0, indistinguishable from "no alert was ever needed."
+        Real-world evidence: session_20260820_201150 ran 945 minutes with
+        alerts_issued=0 despite a late_night alert demonstrably shown.
+
+        This method is now the SINGLE site that increments
+        `alerts_issued`/`alert_count` -- `check`'s CLI branch and
+        `check-and-record`'s CLI branch both call THIS method instead of
+        the bare check_alert_needed(), and record_user_choice() no longer
+        touches either field at all (it increments the separate
+        `alerts_acknowledged` counter instead -- see that method). Because
+        there is exactly one increment site instead of two, the documented
+        `check-and-record` -> `record-choice` flow can no longer double-count
+        a single occurrence (the same-day Gojo addendum's widened finding):
+        there is no second site left to double-count FROM.
+
+        check_alert_needed()'s own debounce guard (`last_alert_time` vs.
+        `debounce_threshold`, computed BEFORE this method's own
+        `last_alert_time` write below) already prevents a second `check`
+        within the debounce window from re-detecting the SAME still-
+        outstanding occurrence -- so repeat `check` calls (e.g. a human
+        polling, or Gojo re-activating shortly after) do not inflate the
+        surfaced count for one occurrence either.
+
+        check_alert_needed() itself is left completely UNCHANGED and
+        remains a pure, side-effect-free query -- every existing test that
+        calls it directly (tests/test_alert_reason_codes.py,
+        tests/test_work_streak.py, tests/test_session_monitor.py,
+        tests/test_session_monitor_d85_readside_gating.py) keeps its
+        current, unmodified behavior.
+
+        ISS-SESSIONCLOCK-9.13.0-001 direct fix (P1, Tier 3 safety,
+        AMD10-14) ADDED to this wrapper: on every call with an active
+        session -- NOT gated on `needed` -- this method now also advances
+        and persists the stored wellbeing counters
+        (`session_metrics.total_duration_minutes`,
+        `session_metrics.continuous_work_minutes`,
+        `work_streak.accumulated_protected_work_minutes`) and
+        `current_session.last_interaction_time`, via the same
+        `_advance_session_counters()` helper `update_interaction()` uses.
+        Pre-fix, `check`/`check-and-record` -- despite being the ONLY
+        MANDATORY auto-invoked call in a session driven exclusively
+        through Gojo Mission Control activations
+        (protocol/skills/session-check.md) -- never touched any of these,
+        so they stayed frozen at 0 for a session's entire duration unless
+        something else separately called `update_interaction()`. This is
+        gated on session-active only (never on `needed`) because the
+        counters must advance whether or not a threshold happens to be
+        crossed on any given check -- a quiet 3-hour stretch below the
+        4-hour initial-alert threshold is still 3 real hours of measured
+        work. This is also what fixes ISS-SESSIONARCHIVE-9.13.0-001 as a
+        direct consequence: `start_session()`'s expired-session branch
+        archives a superseded session using
+        `last_interaction_time` as the trusted end boundary (Toji audit
+        2026-08-06, DESIGN-001) -- which was ALSO frozen at `start_time`
+        for a check-and-record-only session, discarding its entire real
+        duration on supersession (observed: `session_20260822_141339`,
+        end_time == start_time, ~5h48m of real work discarded). Because
+        `last_interaction_time` now genuinely advances on every
+        check-and-record call, that boundary reflects real measured
+        activity again. See `_archive_session()`'s new `end_reason` field
+        for the companion fix recording WHY a session ended the way it
+        did.
+
+        Args:
+            debounce_override: forwarded verbatim to check_alert_needed()
+                (CLI --debounce argument).
+
+        Returns:
+            Exactly the (should_alert, alert_level, alert_context) tuple
+            check_alert_needed() would have returned.
+
+        ISS-ALERTWAITSTREAK-9.13.0-001 (Tier 3, USER ruling D72, 2026-09-06;
+        MF-A13-1-01 remediation, 2026-09-06): this method captures the FIRST
+        unanswered presentation instant (`work_streak.alert_presented_utc`)
+        the moment an alert is surfaced -- the break-initiation instant per
+        D72. It deliberately does NOT resolve a pending alert-wait itself
+        (a pre-remediation defect, MF-A13-1-01, P1, CWE-841): this is the
+        MANDATORY auto-invoked "check-and-record" call
+        (`protocol/skills/session-check.md`), so resolving here meant ANY
+        subsequent check -- not only an actual USER answer -- retroactively
+        excluded whatever real interleaved work happened in between as
+        "break". Resolution now happens EXCLUSIVELY in
+        `record_user_choice()` -- see `_resolve_pending_alert_wait()`'s
+        docstring for the full rationale and the minimum/cap gates that
+        method now applies.
+        """
+        needed, level, context = self.check_alert_needed(debounce_override=debounce_override)
+
+        # Early return if session monitoring is disabled (v8.13.0 pattern,
+        # preserved here): check_alert_needed() already returns
+        # (False, None, {}) when disabled, but this method previously only
+        # touched state inside `if needed:` -- which a disabled monitor
+        # could never reach. ISS-SESSIONCLOCK-9.13.0-001's new
+        # unconditional-on-session-active state load below would otherwise
+        # perform state IO even while disabled; guard explicitly instead of
+        # relying on that incidental protection.
+        if not self.enabled:
+            return needed, level, context
+
+        state = self.load_state()
+        if state['current_session']['session_active']:
+            # ISS-SESSIONCLOCK-9.13.0-001: one fresh authoritative "now",
+            # reused for last_interaction_time, the counter advancement,
+            # and (below) the alert-surfaced timestamp -- never a second,
+            # independently-skewed clock read within this call.
+            now = self.time_provider.utc_now()
+            state['current_session']['last_interaction_time'] = now.isoformat()
+            self._advance_session_counters(state, now)
+
+            if needed:
+                state['current_session']['alert_count'] += 1
+                state['current_session']['last_alert_time'] = now.isoformat()
+                state['session_metrics']['alerts_issued'] += 1
+
+                # ISS-ALERTWAITSTREAK-9.13.0-001: capture the FIRST
+                # unanswered presentation instant. Never overwrite an
+                # already-pending marker -- a second surfacing of the SAME
+                # still-unanswered occurrence (e.g. an escalated alert
+                # while the first is still outstanding) must not move the
+                # wait's start forward and understate it.
+                work_streak = self._get_work_streak()
+                if not work_streak.get('alert_presented_utc'):
+                    work_streak['alert_presented_utc'] = now.isoformat()
+                    self._update_work_streak(work_streak)
+
+            self.save_state(state)
+        return needed, level, context
+
     def format_no_alert_message(self, state: Dict = None) -> str:
         """
         Build the CLI message for the "no alert needed" case (`check` /
@@ -2024,8 +2940,9 @@ Template file not found at: {self.template_file}
         # BUG-SESSION-005 (BUG C): {DATE} was rendering a bare, unlabeled UTC
         # timestamp into a user-facing alert. Label local+UTC, same pattern
         # as get_session_summary()'s Current Time/Started fields.
-        now_local = _local_now(now, self._user_zone_info)
-        date_display = f"{now_local.strftime('%Y-%m-%d %H:%M %Z')} ({now.strftime('%Y-%m-%d %H:%M')} UTC)"
+        # IMPL-SESSIONTIME-9.13.0-001: now sourced from the single
+        # `_current_time_display()` formatter (identical output).
+        date_display = self._current_time_display(now)
 
         # Build replacement values
         replacements = {
@@ -2096,10 +3013,102 @@ Template file not found at: {self.template_file}
         state = self.load_state()
         now = self.time_provider.utc_now()
 
+        # ISS-ALERTWAITSTREAK-9.13.0-001 (Tier 3, USER ruling D72,
+        # 2026-09-06; MF-A13-1-01 remediation, P1, CWE-841, 2026-09-06): the
+        # wait behind a still-unanswered alert resolves EXCLUSIVELY right
+        # here -- record_user_choice() is the ONLY call site
+        # `_resolve_pending_alert_wait()` is invoked from (see that
+        # method's docstring for why check-and-record/update no longer
+        # call it: doing so let ANY subsequent state-advancing call, not
+        # only an actual USER answer, retroactively launder real
+        # interleaved work as excluded break). The two answers diverge
+        # exactly as D72 specifies:
+        #   - "continue": the wait is EXCLUDED from protected-work minutes
+        #     and the streak resumes counting forward from where the alert
+        #     left it -- handled generically by _resolve_pending_alert_wait()
+        #     below (this is also the default/no-pending-wait no-op path).
+        #   - "save_and_break": the wait converts into the EXISTING SEC-002
+        #     pending-break lifecycle ("records the break as before"),
+        #     seeded at the ALERT's presentation instant rather than this
+        #     method's own "now" -- so the real elapsed gap the alert
+        #     already measured counts toward the break's eventual
+        #     verification on the NEXT interaction (_resolve_pending_break(),
+        #     via update_interaction()), instead of being silently
+        #     excluded-and-resumed here.
+        pending_alert_work_streak = self._get_work_streak()
+        pending_alert_raw = pending_alert_work_streak.get('alert_presented_utc')
+
+        if choice == "save_and_break" and pending_alert_raw:
+            if not state['current_session'].get('pending_break_started_utc'):
+                state['current_session']['pending_break_started_utc'] = pending_alert_raw
+                state['current_session']['pending_break_reported_minutes'] = None
+            pending_alert_work_streak['alert_presented_utc'] = None
+            self._update_work_streak(pending_alert_work_streak)
+        else:
+            self._resolve_pending_alert_wait(state, now)
+
+        # MF-A13-1-04 direct fix (P2, SEC-ALERTWAIT-9.13.0-P2-002, Megumi
+        # Tier-3 re-review of A13-1-R, 2026-09-06): re-advance the stored
+        # session counters (`session_metrics.total_duration_minutes`,
+        # `continuous_work_minutes`, `work_streak.accumulated_protected_
+        # work_minutes`) IMMEDIATELY after the resolve step above --
+        # mirroring `update_interaction()`'s existing
+        # `_resolve_pending_break()` -> `_advance_session_counters()`
+        # sequencing (see that method). Pre-fix, this method resolved the
+        # alert-wait exclusion (or converted it into a pending break) for
+        # the LIVE-computed signals (`_calculate_current_duration()`,
+        # `should_block_operation()`'s own recompute) but never touched the
+        # STORED `total_duration_minutes` scalar -- so an intervening
+        # check-and-record that landed mid-wait (while the exclusion did
+        # not yet exist) could leave that stored value stale and HIGHER
+        # than the just-excluded live duration, and
+        # `should_block_operation()`'s `max(live_duration, stored_duration)`
+        # 8h gate would then wrongly report `should_block=True` immediately
+        # after the USER answered. `_advance_session_counters()` is a safe
+        # no-op guard (a no-op whenever `start_time` is missing) and, for
+        # the streak's own `accumulated_protected_work_minutes`, only ever
+        # RAISES the stored value (`if new_total > current`) -- so calling
+        # it here can never retroactively erase real interleaved work
+        # already recorded by an intervening check-and-record; it only ever
+        # corrects `total_duration_minutes`/`continuous_work_minutes`
+        # (which are plain overwrites, not monotonic) back down to the
+        # now-excluded truth.
+        self._advance_session_counters(state, now)
+
         state['current_session']['user_last_choice'] = choice
+        # BEHAVIOR PRESERVED: this response-time overwrite of
+        # `last_alert_time` is unchanged from pre-fix -- it still resets the
+        # debounce/escalation clock from the moment of the user's ANSWER,
+        # exactly as it always has. It is a DIFFERENT write than the one
+        # check_alert_needed_and_surface() performs at DETECTION time (that
+        # one already ran, using the pre-answer value, before control ever
+        # reaches this method in the documented flow).
         state['current_session']['last_alert_time'] = now.isoformat()
-        state['current_session']['alert_count'] += 1
-        state['session_metrics']['alerts_issued'] += 1
+
+        # ISS-ALERTAUDIT-9.13.0-001 direct fix (P1, Tier 3 safety,
+        # AMD10-13): `alert_count`/`alerts_issued` are NO LONGER touched
+        # here. Pre-fix, this method incremented BOTH unconditionally on
+        # every answered choice, and check_alert_needed_and_surface() (via
+        # the `check-and-record` CLI branch's own manual increment,
+        # pre-refactor) ALSO incremented both when it detected the alert
+        # that led here -- so the documented check-and-record ->
+        # record-choice flow double-counted every single alert occurrence
+        # (Gojo addendum, session_20260821_125853: observed 0 -> 1 -> 2 for
+        # ONE alert). check_alert_needed_and_surface() is now the SOLE site
+        # that increments those two fields (at SURFACING time, independent
+        # of whether anyone answers) -- removing the increment here closes
+        # the double-count by construction, not by adding a dedupe marker
+        # that would need to be kept in sync with a second site.
+        #
+        # This method instead tracks a SEPARATE, genuinely distinct
+        # question: how many times did the user actually ANSWER an alert.
+        # `.setdefault(...)` backfills the key for every state file that
+        # predates this fix (verified against the live
+        # .protocol-state/project-state.json shape at implementation time,
+        # which has no `alerts_acknowledged` key at all) so this can never
+        # KeyError on an existing installation.
+        state['session_metrics'].setdefault('alerts_acknowledged', 0)
+        state['session_metrics']['alerts_acknowledged'] += 1
 
         if choice == "save_and_break":
             state['session_metrics']['breaks_chosen'] += 1
@@ -2117,26 +3126,41 @@ Template file not found at: {self.template_file}
             # That field can be near-zero right after a restart (SEC-001's
             # own exploit) or simply stale within a long session, letting a
             # user receive a genuine critical alert, choose "continue", and
-            # NOT have the block activate. Block activation now consumes
-            # the EXACT SAME rolling-streak authority `check_alert_needed()`
-            # consumes (`_rolling_streak_minutes()`), recomputed here from
-            # the current session's OWN measured elapsed time (health-gated,
-            # CODE-001) plus the durable streak baseline -- never the cached
-            # per-session counter alone.
+            # NOT have the block activate.
+            #
+            # ISS-ALERTCLOCK-9.13.0-001 direct fix: block activation now
+            # consumes the SAME `_rolling_streak_minutes_live()` helper
+            # `check_alert_needed()` uses -- pre-fix this comment already
+            # CLAIMED "the EXACT SAME rolling-streak authority", but this
+            # branch actually re-derived `rolling_minutes` from the
+            # session's raw TOTAL elapsed time (`start` -> `now`), which
+            # silently ignored any VERIFIED break inside this session
+            # exactly like `check_alert_needed()`'s own pre-fix defect --
+            # the two computations were never actually the same authority,
+            # only textually similar. Routing through one shared helper
+            # means they cannot diverge again.
             work_streak = self._get_work_streak()
             start_time = state['current_session'].get('start_time')
             start = _parse_utc(start_time) if start_time else None
-            session_elapsed_minutes, _health = self._health_gated_minutes(start, now, now=now)
-            if session_elapsed_minutes is None:
-                # No usable session start, or a clock-health anomaly on it
-                # (CODE-001 fail-closed for this consumer): never let an
-                # untrusted/absent elapsed reading silently UNDERSTATE the
-                # rolling duration -- fall back to the durable streak's own
-                # already-accumulated baseline alone (0 additional minutes
-                # from this session), which is still the rolling authority,
-                # just without this session's (untrustworthy) contribution.
-                session_elapsed_minutes = 0.0
-            rolling_minutes = self._rolling_streak_minutes(work_streak, session_elapsed_minutes)
+            if start is None:
+                # No usable session start: never let a missing anchor
+                # silently UNDERSTATE the rolling duration -- fall back to
+                # the durable streak's own already-accumulated baseline
+                # alone (0 additional minutes from this session), which is
+                # still the rolling authority, just without this session's
+                # (unavailable) contribution. Same fail-closed direction as
+                # the pre-fix behavior this replaces.
+                rolling_minutes = self._rolling_streak_minutes(work_streak, 0.0)
+            else:
+                rolling_minutes, _health = self._rolling_streak_minutes_live(
+                    state, work_streak, start, now
+                )
+                if rolling_minutes is None:
+                    # CODE-001 fail-closed, same direction as above: an
+                    # untrusted contribution-start -> now gap must never
+                    # silently UNDERSTATE the rolling duration either --
+                    # fall back to the baseline-only reading.
+                    rolling_minutes = self._rolling_streak_minutes(work_streak, 0.0)
 
             if rolling_minutes >= state['thresholds']['critical_session_minutes']:
                 state['current_session']['high_risk_operations_blocked'] = True
@@ -2216,6 +3240,17 @@ Template file not found at: {self.template_file}
         state['current_session']['pending_break_started_utc'] = now.isoformat()
         state['current_session']['pending_break_reported_minutes'] = duration_minutes
 
+        # IMPL-SESSIONTIME-9.13.0-001 (USER-requested enhancement): `break`
+        # already surfaced a measured time-of-day (HH:MM, no date) inline in
+        # the message below -- this ADDS the full dated "**Current Time:**"
+        # line ahead of it (same `now` this method already measured, no
+        # second clock read) for consistency with every other
+        # session-lifecycle command, without disturbing the existing
+        # SEC-002 message's own wording (no test in this repo pins that
+        # message byte-for-byte, but its content/meaning is unrelated to
+        # this addition and is left untouched).
+        print(self._current_time_line(now))
+
         # BUG-SESSION-005 (BUG C): label local+UTC instead of a bare unlabeled UTC time.
         print(
             f"[OK] Break started at {_local_now(now, self._user_zone_info).strftime('%H:%M %Z')} "
@@ -2240,6 +3275,12 @@ Template file not found at: {self.template_file}
             return self._default_state()
 
         state = self.load_state()
+
+        # IMPL-SESSIONTIME-9.13.0-001 (USER-requested enhancement): printed
+        # first, before either branch below, so BOTH "session was active"
+        # and "no active session" outcomes surface the measured current
+        # date/time uniformly.
+        print(self._current_time_line())
 
         if state['current_session']['session_active']:
             self._archive_session(state)
@@ -2355,6 +3396,50 @@ Template file not found at: {self.template_file}
 
         return False, ""
 
+    def _current_time_display(self, now_utc: Optional[datetime] = None) -> str:
+        """
+        IMPL-SESSIONTIME-9.13.0-001 (USER-requested enhancement, Gojo-routed):
+        single formatting source for a measured "now" display string, shared
+        by every human-readable CLI output that needs to surface an
+        authoritative current date/time. USER standing rule (corrected twice
+        in one session, see MEMORY.md "Measured timestamps rule"): times in
+        session records/replies must be MEASURED at runtime, never
+        hand-estimated -- this is the machinery that makes that possible for
+        every session-lifecycle command, not just `status`.
+
+        Reuses the SAME clock-authority machinery every other timestamp
+        display in this module already uses -- `self.time_provider.utc_now()`
+        (the D1 TimeProvider) and `_local_now()` (the D4 user-zone
+        resolution) -- deliberately NOT a second, ad-hoc time path (e.g. a
+        bare `datetime.now()`). `get_session_summary()`'s "Current Time"
+        field and `render_alert()`'s `{DATE}` placeholder are refactored to
+        call this same helper so there is exactly one formatting
+        implementation for this string in the whole module.
+
+        Args:
+            now_utc: an already-resolved authoritative UTC instant to format,
+                so a caller that already read `self.time_provider.utc_now()`
+                for its own logic (e.g. `start_session()`'s `now`,
+                `record_break()`'s `now`) reuses that SAME instant here
+                instead of triggering a second, independent clock read.
+                Defaults to a fresh `self.time_provider.utc_now()` call when
+                omitted.
+
+        Returns:
+            "YYYY-MM-DD HH:MM %Z (YYYY-MM-DD HH:MM UTC)" -- byte-for-byte
+            the same format `status`'s "Current Time" field has always used.
+        """
+        if now_utc is None:
+            now_utc = self.time_provider.utc_now()
+        now_local = _local_now(now_utc, self._user_zone_info)
+        return f"{now_local.strftime('%Y-%m-%d %H:%M %Z')} ({now_utc.strftime('%Y-%m-%d %H:%M')} UTC)"
+
+    def _current_time_line(self, now_utc: Optional[datetime] = None) -> str:
+        """Convenience wrapper: the full '**Current Time:** ...' prose line
+        used by every CLI command's human-readable output that surfaces the
+        measured current date/time. See `_current_time_display()`."""
+        return f"**Current Time:** {self._current_time_display(now_utc)}"
+
     def get_session_summary(self) -> str:
         """
         Get human-readable session summary.
@@ -2401,12 +3486,11 @@ Template file not found at: {self.template_file}
         current_continuous = self._calculate_current_continuous_work(state)
         # BUG-SESSION-005 (BUG C): same local+UTC labeling as `start_formatted`
         # above -- previously this printed a bare, unlabeled UTC timestamp.
-        current_time_utc = self.time_provider.utc_now()
-        current_time_local = _local_now(current_time_utc, self._user_zone_info)
-        current_time = (
-            f"{current_time_local.strftime('%Y-%m-%d %H:%M %Z')} "
-            f"({current_time_utc.strftime('%Y-%m-%d %H:%M')} UTC)"
-        )
+        # IMPL-SESSIONTIME-9.13.0-001: now sourced from the single
+        # `_current_time_display()` formatter (identical output; see that
+        # method's docstring) so this is no longer the only place this exact
+        # format string is assembled.
+        current_time = self._current_time_display()
 
         summary = f"""
 [STATUS] **Work Session Summary**
@@ -2424,7 +3508,12 @@ Template file not found at: {self.template_file}
 """
         return summary.strip()
 
-    def _archive_session(self, state: Dict, end_override: Optional[datetime] = None):
+    def _archive_session(
+        self,
+        state: Dict,
+        end_override: Optional[datetime] = None,
+        end_reason: str = "formal_end",
+    ):
         """Archive current session to history.
 
         Args:
@@ -2457,6 +3546,26 @@ Template file not found at: {self.template_file}
                 `_archive_session()` call) -- those retain the EXISTING,
                 unflagged behavior of a fresh `utc_now()` observation
                 instant, unchanged.
+            end_reason: ISS-SESSIONARCHIVE-9.13.0-001 direct fix (Tier 3
+                safety, AMD10-14). Recorded verbatim into the archived
+                record's new `end_reason` field -- pre-fix, archived
+                records carried NO reason field at all (read as `None` by
+                any consumer, which is what the governing finding's
+                "`end_reason` null" observation actually meant). The two
+                real call sites pass their own explicit, honest reason:
+                `end_session()` (the default, "formal_end" -- a real
+                `/session end`) vs. `start_session()`'s expired-session
+                branch (explicit "superseded_without_end" -- a NEW session
+                started after the continuation-threshold gap, with no
+                `end_session()` ever called for the previous one). Combined
+                with `end_override` now correctly reflecting real measured
+                activity (see above -- and see
+                ISS-SESSIONCLOCK-9.13.0-001's `_advance_session_counters()`
+                fix, which is what makes `last_interaction_time` itself
+                trustworthy for a check-and-record-only session), a reader
+                of `session_history` can now tell, for every archived
+                entry, both WHEN it really ended and WHY -- never a
+                plausible-looking but silently wrong guess.
         """
         if state['current_session']['session_active']:
             # Toji audit 2026-08-06 (CODE-001, MEDIUM): one fresh
@@ -2500,6 +3609,9 @@ Template file not found at: {self.template_file}
                 "session_id": state['current_session']['session_id'],
                 "start_time": state['current_session']['start_time'],
                 "end_time": end.isoformat(),
+                # ISS-SESSIONARCHIVE-9.13.0-001 direct fix: see this
+                # method's `end_reason` param docstring.
+                "end_reason": end_reason,
                 "total_duration_minutes": actual_duration,
                 "total_breaks": state['session_metrics']['total_breaks'],
                 "alerts_issued": state['session_metrics']['alerts_issued'],
@@ -2542,8 +3654,15 @@ Template file not found at: {self.template_file}
             work_streak = self._get_work_streak()
             baseline = work_streak.get('_streak_session_baseline_minutes') or 0
             if contribution_start is not None:
-                streak_gap_minutes, streak_health = self._health_gated_minutes(
-                    contribution_start, end, now=health_now
+                # ISS-ENDSESSIONWAITREADD-9.13.0-001: net of any verified,
+                # resolved alert-wait exclusion, exactly like
+                # update_interaction()'s flush (same `_STREAK_FIELD`, same
+                # `contribution_start` baseline). Pre-fix this used the
+                # gross gap, so `end` re-added a wait already announced as
+                # excluded. Unhealthy clock -> None -> reconciliation is
+                # skipped (keeps the stored, protective figure).
+                streak_gap_minutes, streak_health = self._health_gated_minutes_excluding_alert_wait(
+                    contribution_start, end, state, now=health_now
                 )
             else:
                 streak_gap_minutes, streak_health = None, None
@@ -2620,7 +3739,29 @@ Template file not found at: {self.template_file}
         if start is None:
             return 0  # Fallback on unparseable/missing timestamp
         now = self.time_provider.utc_now()
-        return int((now - start).total_seconds() / 60)
+        raw_minutes = (now - start).total_seconds() / 60
+        # ISS-ALERTWAITSTREAK-9.13.0-001 (Tier 3, USER ruling D72): subtract
+        # this session's cumulative EXCLUDED alert-wait minutes (a plain,
+        # already-health-gated-at-recording-time value -- see
+        # _resolve_pending_alert_wait() -- never re-gated here, consistent
+        # with this method's own deliberate non-gating posture above). A
+        # no-op (0 subtracted) for every state that has never had a pending
+        # alert wait resolved, so this is byte-for-byte unchanged for every
+        # existing scenario.
+        #
+        # A13-4 direct fix (P1, CWE-682, Toji 2026-09-06 CODE-001 /
+        # SEC-ALERTWAIT-9.13.0-P1-003): `raw_minutes` is measured from
+        # `start` (the ORIGINAL, never-rebased `start_time`), so this MUST
+        # read the TOTAL_DURATION_FIELD -- never the STREAK_FIELD, which a
+        # mid-session qualifying break resets to 0 (MF-A13-1-02) even
+        # though the previously-excluded minutes remain genuinely inside
+        # this start_time -> now window. Reading the STREAK_FIELD here was
+        # the exact defect: a normal qualifying break silently restored
+        # previously-excluded alert-wait minutes to the session total and
+        # re-tripped `should_block_operation()`'s 8h ceiling immediately
+        # after a legitimate break.
+        excluded = self._excluded_alert_wait_minutes(state, field=self._TOTAL_DURATION_FIELD)
+        return int(max(raw_minutes - excluded, 0.0))
 
     def _calculate_current_continuous_work(self, state: Dict) -> int:
         """
@@ -2643,14 +3784,34 @@ Template file not found at: {self.template_file}
         # instead of silently falling back to _calculate_current_duration()
         # (which reports a DIFFERENT, larger quantity -- total session
         # duration, not time-since-last-break).
+        last_break = None
         if state['session_metrics']['break_timestamps']:
             last_break = _parse_utc(state['session_metrics']['break_timestamps'][-1])
-            if last_break is not None:
-                now = self.time_provider.utc_now()
-                return int((now - last_break).total_seconds() / 60)
-            return self._calculate_current_duration(state)
-        else:
-            return self._calculate_current_duration(state)
+
+        # ISS-ALERTCLOCK-9.13.0-001 direct fix (sibling symptom):
+        # `break_timestamps[-1]` only ever records a break's INITIATION
+        # instant (`record_break()`), never its VERIFIED completion -- so
+        # measuring "continuous work since last break" from it overstated
+        # continuous work by the FULL break duration once
+        # `_resolve_pending_break()` verifies the break and rebases
+        # `current_session.streak_contribution_start_time` to the (later)
+        # continue instant. Prefer that verified completion boundary
+        # whenever it is at least as recent as the last recorded break
+        # start (i.e. that specific break has actually been resolved); fall
+        # back to the break-start instant for a break that is still PENDING
+        # (declared but not yet verified) or predates any
+        # `streak_contribution_start_time` on record -- byte-for-byte
+        # unchanged from pre-fix for every one of those cases.
+        contribution_start_raw = state['current_session'].get('streak_contribution_start_time')
+        contribution_start = _parse_utc(contribution_start_raw) if contribution_start_raw else None
+        boundary = last_break
+        if contribution_start is not None and (last_break is None or contribution_start >= last_break):
+            boundary = contribution_start
+
+        if boundary is not None:
+            now = self.time_provider.utc_now()
+            return int((now - boundary).total_seconds() / 60)
+        return self._calculate_current_duration(state)
 
     def _get_project_name(self) -> str:
         """Get current project name from protocol root."""
@@ -3201,13 +4362,21 @@ Template file not found at: {self.template_file}
             if not lock_path.exists():
                 return False
 
-            # Staleness guard: reap orphaned lock and allow indexing to proceed.
+            # Staleness guard: an old mtime alone NEVER deletes a lock (AMD10-102a1, Megumi finding 3).
+            # The shared engine requires the recorded holder to be dead (or a recycled pid, or another
+            # host's, or an empty legacy lock) and reaps by atomic rename-aside; a live holder's lock is
+            # reported as present. If the engine cannot be imported nothing is deleted.
             if _lock_is_stale(lock_path):
                 try:
-                    lock_path.unlink()
+                    brain_dir = str(self.protocol_root / ".protocol-state" / "brain")
+                    if brain_dir not in sys.path:
+                        sys.path.insert(0, brain_dir)
+                    from cortex.index_lock import reap_stale as _reap_stale
+
+                    removed, _message = _reap_stale(lock_path.parent, _CORTEX_LOCK_STALE_SECONDS)
                 except Exception:
-                    pass  # best-effort; still return False so indexing can attempt
-                return False
+                    return True  # cannot ask about liveness: leave the lock and report it present
+                return not removed
 
             return True
         except Exception:
@@ -3293,6 +4462,13 @@ Template file not found at: {self.template_file}
                        for internal/automated callers). If False (default),
                        run full sync (timestamp + doc sync + cortex index).
         """
+        # IMPL-SESSIONTIME-9.13.0-001 (USER-requested enhancement): this was
+        # the CONFIRMED gap -- 'update' printed no current-time line at all
+        # (verified live, 2026-08-10). Printed first, before
+        # `update_interaction()` runs (which may itself print its own
+        # security-review log line) and before either the fast (--time-only)
+        # or full-sync path below.
+        print(self._current_time_line())
         state = self.update_interaction()
         print(f"[OK] Session updated: {state['session_metrics']['total_duration_minutes']} minutes")
 
@@ -4360,7 +5536,7 @@ Template file not found at: {self.template_file}
         status_summary = self._git_status_summary()
         protocol_version = self._read_protocol_version()
         cortex_summary = self._cortex_status_summary()
-        domain_record_summary = self._domain_record_line_summary()
+        rotation_lines = self._record_rotation_advisory_lines()
 
         agent_notes = ""
         if self.handoff_notes_file.exists():
@@ -4438,7 +5614,9 @@ Template file not found at: {self.template_file}
             "",
             f"- **Protocol version**: {protocol_version or 'unknown'}",
             f"- **Cortex**: {cortex_summary}",
-            f"- **domain.record.md**: {domain_record_summary}",
+            f"- **dev-notes.md**: {rotation_lines[0]}",
+            f"- **security-review.md**: {rotation_lines[1]}",
+            f"- **domain.record.md**: {rotation_lines[2]}",
             "",
             "## Agent Notes (freeform -- Gojo-authored)",
             "",
@@ -4504,32 +5682,50 @@ Template file not found at: {self.template_file}
         except Exception:
             return "unavailable"
 
-    def _domain_record_line_summary(self) -> str:
-        """Best-effort domain.record.md line count vs its configured rotation
-        threshold (protocol.config.yaml domain_record.rotation.threshold_lines,
-        default 5000 -- see .dzp-domain/.rotation-metadata.json)."""
-        domain_record_file = self.protocol_root / ".dzp-domain" / "domain.record.md"
-        if not domain_record_file.exists():
-            return "unavailable (domain.record.md not found)"
-        try:
-            with open(domain_record_file, 'r', encoding='utf-8') as f:
-                line_count = sum(1 for _ in f)
-        except (IOError, OSError):
-            return "unavailable (read failed)"
+    def _rotation_module(self):
+        """Import (or re-use the already-imported) FEAT-RECORDROTATION-9.13.0-001
+        `rotation` module -- the one shared advisory this method and
+        `_record_rotation_advisory_lines()` / `_record_rotation_json()` /
+        `_warn_if_record_rotation_due()` all reuse, never re-implement."""
+        state = str(self.protocol_root / ".protocol-state")
+        if state not in sys.path:
+            sys.path.insert(0, state)
+        import rotation  # FEAT-RECORDROTATION-9.13.0-001 -- the one shared advisory
+        return rotation
 
-        threshold = 5000
+    def _record_rotation_advisory_lines(self) -> List[str]:
+        """Three lines (dev-notes / security-review / domain.record) -- never raises."""
         try:
-            import yaml
-            if self.config_file.exists():
-                with open(self.config_file, 'r', encoding='utf-8') as f:
-                    config = yaml.safe_load(f) or {}
-                threshold = (
-                    (config.get('domain_record') or {}).get('rotation', {}).get('threshold_lines', threshold)
-                )
+            rot = self._rotation_module()
+            return rot.advisory_lines(rot.advisory(self.protocol_root))
+        except Exception as e:  # noqa: BLE001
+            return [f"rotation advisory unavailable ({type(e).__name__})"] * 3
+
+    def _record_rotation_json(self) -> Optional[Dict]:
+        """Envelope field. Wrapped by the caller; returns None on ANY failure so a
+        bug here degrades the advisory, never the whole envelope."""
+        rot = self._rotation_module()
+        cfg = rot.load_rotation_config(self.protocol_root)
+        j = rot.advisory_json(rot.advisory(self.protocol_root, cfg), cfg.warnings)
+        return {"due": j["due"], "critical": j["critical"]}
+
+    def _warn_if_record_rotation_due(self) -> None:
+        """`/session start` advisory, same contract as _warn_if_transfer_incomplete:
+        read-only, loud, never raises."""
+        try:
+            rot = self._rotation_module()
+            statuses = rot.advisory(self.protocol_root)
         except Exception:
-            pass
-
-        return f"{line_count} lines (rotation threshold: {threshold})"
+            return
+        due = [s for s in statuses if s.due]
+        if not due:
+            return
+        print("")
+        print("[!] PROTECTED-RECORD ROTATION DUE" + (" -- CRITICAL: a record is within reach of the Cortex file cap" if any(s.critical for s in due) else ""))
+        for line in rot.advisory_lines(statuses):
+            print(f"    {line}")
+        print("    Rotate with: /dzp-rotate rotate <record>   (USER-run; stages a hash-verified chain link, never commits)")
+        print("")
 
     def _warn_if_transfer_incomplete(self) -> None:
         """`/session start` integration, requirement: warn LOUDLY, before
@@ -4559,13 +5755,24 @@ Template file not found at: {self.template_file}
         marker = self._read_transfer_marker()
         if marker is None:
             return
-        session_id = marker.get('session_id', 'unknown')
+        # ISS-MARKERIDPROSE-9.13.0-001: the marker is a repo file, and this
+        # prose reaches whoever runs the CLI directly. Apply the same
+        # safe-id rule the `start --json` envelope path applies: an id that
+        # is not a plain `_is_valid_session_id()` string is NEVER echoed and
+        # NEVER interpolated into a suggested command.
+        raw_session_id = marker.get('session_id')
+        id_is_safe = isinstance(raw_session_id, str) and _is_valid_session_id(raw_session_id)
+        session_id = raw_session_id if id_is_safe else None
         steps_completed = marker.get('steps_completed')
         if not isinstance(steps_completed, list):
             steps_completed = []
         print("")
         print("[!] INCOMPLETE SESSION TRANSFER DETECTED")
-        print(f"    A previous '/session transfer' for session {session_id!r} did not finish.")
+        if id_is_safe:
+            print(f"    A previous '/session transfer' for session {session_id!r} did not finish.")
+        else:
+            print("    A previous '/session transfer' did not finish, but the transfer marker")
+            print("    carries a missing or malformed session id (not shown).")
         if all(step in steps_completed for step in _TRANSFER_REQUIRED_STEPS):
             print("    Every required step (handoff-write, end-snapshot) is already recorded, but")
             print("    the marker was never cleared -- the process likely stopped right before")
@@ -4576,8 +5783,105 @@ Template file not found at: {self.template_file}
             print("    end-of-transfer snapshot did not complete. Retry with:")
             print("      python .protocol-state/create-snapshot.py --auto --tier 2 --trigger session-transfer")
             print("      python .protocol-state/session_monitor.py transfer-finalize")
-        else:
+        elif id_is_safe:
             print(f"    Retry it with: python .protocol-state/session_monitor.py handoff --session-id {session_id}")
+        else:
+            print("    No retry command is suggested for an unverifiable id. Inspect")
+            print("    .protocol-state/session-handoff.INCOMPLETE and remove it if it is stale.")
+        print("")
+
+    def _warn_if_bugreport_intake_contamination(self) -> None:
+        """ISS-BUGINTAKE-9.13.0-001 spec Sec4.6 residual (Megumi design-review
+        ruling a): the pre-commit intake gate (scripts/check_bug_report_intake.py)
+        is structurally inert against a stray edit to a tracked NON-intake file
+        made in a commit that never touches intake/ -- it only ever inspects
+        paths actually staged under .protocol-state/bug-reports/. Accepted at
+        this trust boundary (the USER's own installs); mitigated cheaply here:
+        `/session start` prints ONE loud line listing untracked/modified paths
+        OUTSIDE .protocol-state/bug-reports/ whenever an UNCOMMITTED intake
+        file is present, so a maintainer sees contamination before committing
+        anything.
+
+        Read-only advisory; never raises (a git-plumbing failure of any kind
+        -- not a repo, git missing, a transient error -- is silently treated
+        as "nothing to warn about," exactly like the sibling
+        _warn_if_transfer_incomplete()/_point_to_fresh_handoff_brief()
+        advisories above)."""
+        intake_prefix = ".protocol-state/bug-reports/intake/"
+        scope_prefix = ".protocol-state/bug-reports/"
+
+        def _porcelain_lines(args: List[str]) -> Optional[List[str]]:
+            try:
+                proc = subprocess.run(
+                    args, cwd=str(self.protocol_root),
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    text=True, timeout=10,
+                )
+                if proc.returncode != 0:
+                    return None
+                return [ln for ln in proc.stdout.splitlines() if ln.strip()]
+            except Exception:
+                return None
+
+        def _normalized_path(line: str) -> Optional[str]:
+            if len(line) < 4:
+                return None
+            path_part = line[3:]
+            if " -> " in path_part:
+                # Rename/copy porcelain entry: "old -> new" -- the NEW path is
+                # what will actually be committed; that is what matters here.
+                path_part = path_part.split(" -> ", 1)[1]
+            return path_part.strip().strip('"').replace("\\", "/")
+
+        # A plain `git status --porcelain` COLLAPSES a wholly-untracked
+        # directory into a single entry for the directory itself (e.g.
+        # "?? .protocol-state/bug-reports/") rather than listing the files
+        # inside it -- verified directly. That collapsed form still safely
+        # excludes as "in scope" for the outside-paths pass below (it IS a
+        # scope_prefix match), but it would make an uncommitted intake FILE
+        # invisible to the "has_uncommitted_intake" check on its own. Fixed
+        # with a SECOND, narrowly-SCOPED call using
+        # `--untracked-files=all -- <scope_prefix>` -- bounded to this one
+        # small directory, not a whole-repo exhaustive listing (the perf
+        # concern `--untracked-files=all` raises on a large repo does not
+        # apply when the pathspec already narrows git's own walk).
+        scoped_lines = _porcelain_lines(
+            ["git", "status", "--porcelain", "--untracked-files=all", "--", scope_prefix],
+        )
+        if scoped_lines is None:
+            return
+        has_uncommitted_intake = any(
+            (p := _normalized_path(ln)) is not None and p.startswith(intake_prefix)
+            for ln in scoped_lines
+        )
+        if not has_uncommitted_intake:
+            return
+
+        full_lines = _porcelain_lines(["git", "status", "--porcelain"])
+        if full_lines is None:
+            return
+        outside_paths: List[str] = []
+        for line in full_lines:
+            norm = _normalized_path(line)
+            if norm is None:
+                continue
+            if not norm.startswith(scope_prefix):
+                outside_paths.append(norm)
+
+        if not outside_paths:
+            return
+
+        print("")
+        print("[!] BUG-REPORT INTAKE CONTAMINATION TRIPWIRE")
+        print(f"    An uncommitted intake file is present under {intake_prefix}, and")
+        print(f"    {len(outside_paths)} other untracked/modified path(s) outside {scope_prefix} also exist:")
+        for p in sorted(set(outside_paths))[:20]:
+            print(f"      - {p}")
+        remainder = len(set(outside_paths)) - 20
+        if remainder > 0:
+            print(f"      ... and {remainder} more")
+        print("    A bug-report commit must never carry unrelated changes (the pre-commit")
+        print("    gate only inspects staged bug-report paths -- review before committing).")
         print("")
 
     def _point_to_fresh_handoff_brief(self) -> None:
@@ -4610,6 +5914,137 @@ Template file not found at: {self.template_file}
             print(f"[TIP] A session handoff brief is available: {self.handoff_file}")
             print("      Read it first for warm context from the prior session.")
 
+    def _handoff_status(self, history: Optional[List[Dict]] = None) -> Optional[Dict]:
+        """AMD10-54 / ISS-HANDOFFNOTREGEN-9.13.0-001: read-only status of the
+        handoff brief for the session `/session start` just superseded or
+        followed, surfaced to the provider as `handoff_status` in the
+        `start --json` envelope. Never raises; returns None on any failure
+        (a broken state/marker/brief file must not stop a session starting).
+
+        Why this exists: the 2026-09-18 session staged
+        session-handoff-notes.md and then stopped (API limit) BEFORE the
+        `session-transfer` event ran, so no marker, no event record and no
+        archive copy existed -- and `start --json` discards start_session()'s
+        printed advisories, so the next session began from a stale brief with
+        no warning at all. Detection here is mechanical and keyed to durable
+        evidence, not to prose the agent may never see.
+
+        States (checked in this order):
+          incomplete_transfer -- a .INCOMPLETE marker exists (a transfer began
+              and did not finish); carries the marker's session id, the steps
+              it recorded, and the command that finishes it.
+          none  -- no archived session exists, so there is no prior brief to
+              be stale about.
+          fresh -- the most recent archived session has its archive copy
+              (archive/handoff/session-handoff-<id>.md).
+          stale -- no archive copy AND positive evidence a transfer was
+              intended or a misleading brief exists: staged notes newer than
+              the brief on disk (or no brief at all), OR -- only for a
+              `superseded_without_end` session -- a brief on disk older than
+              that session's end. Carries
+              end_reason, whether staged notes are waiting, and the M4 retry
+              command. This is the ONLY warning-grade non-marker state.
+          not_transferred -- no archive copy, but none of the stale evidence
+              (plain `/session end`, or a closed window, with no staged notes
+              and no older brief): informational, never a warning, no retry
+              command (Megumi AMD10-54 finding A: a warning that fires every
+              session trains operators to ignore it).
+          unknown -- the most recent record's id is not a safe session id, so
+              no path is built from it (SEC-TRANSFER-9.11.0-005)."""
+        try:
+            marker = self._read_transfer_marker()
+            if marker is not None:
+                marker_id = marker.get('session_id')
+                # Megumi AMD10-54 finding C: the envelope is relayed to an LLM
+                # told to offer `retry_command`; never interpolate an id that
+                # is not a safe session id (a tampered marker must not become
+                # a command-string carrier).
+                marker_id_safe = _is_valid_session_id(marker_id)
+                steps = marker.get('steps_completed')
+                steps = [s for s in steps if isinstance(s, str)] if isinstance(steps, list) else []
+                if all(step in steps for step in _TRANSFER_REQUIRED_STEPS):
+                    retry = "python .protocol-state/session_monitor.py transfer-finalize"
+                elif "handoff-write" in steps:
+                    retry = (
+                        "python .protocol-state/create-snapshot.py --auto --tier 2 --trigger session-transfer"
+                        " && python .protocol-state/session_monitor.py transfer-finalize"
+                    )
+                elif marker_id_safe:
+                    retry = f"python .protocol-state/session_monitor.py handoff --session-id {marker_id}"
+                else:
+                    retry = None
+                result = {
+                    "state": "incomplete_transfer",
+                    "marker_session_id": marker_id if marker_id_safe else None,
+                    "steps_completed": steps,
+                }
+                if retry is not None:
+                    result["retry_command"] = retry
+                return result
+
+            if history is None:
+                history = self.load_state().get('session_history') or []
+            if not history or not isinstance(history[-1], dict):
+                return {"state": "none"}
+            last = history[-1]
+            last_id = last.get('session_id')
+            if not _is_valid_session_id(last_id):
+                return {"state": "unknown", "reason": "most recent archived session id is not a safe session id"}
+
+            archive = self.handoff_archive_dir / f"session-handoff-{last_id}.md"
+            if archive.exists():
+                return {"state": "fresh", "last_session_id": last_id}
+
+            notes_present = False
+            notes_mtime = None
+            try:
+                if self.handoff_notes_file.is_file():
+                    notes_stat = self.handoff_notes_file.stat()
+                    notes_present = notes_stat.st_size > 0
+                    notes_mtime = notes_stat.st_mtime
+            except OSError:
+                notes_present = False
+            brief_mtime = None
+            try:
+                if self.handoff_file.is_file():
+                    brief_mtime = self.handoff_file.stat().st_mtime
+            except OSError:
+                brief_mtime = None
+
+            # Evidence a transfer was intended / a misleading brief exists.
+            notes_newer_than_brief = notes_present and (brief_mtime is None or notes_mtime > brief_mtime)
+            end_raw = last.get('end_time')
+            end_dt = None if _is_d85_gated(end_raw, self._get_time_schema()) else _parse_utc(end_raw)
+            # Megumi AMD10-54 re-review 1: the "brief older than the session's
+            # end" rule applies ONLY to an unplanned stop (the 2026-09-18
+            # incident shape). A deliberate plain `/session end` (formal_end)
+            # from an operator who once transferred keeps an old brief on disk
+            # forever; without this guard `stale` would re-fire at every start.
+            brief_older_than_end = (
+                last.get('end_reason') == "superseded_without_end"
+                and brief_mtime is not None
+                and end_dt is not None
+                and datetime.fromtimestamp(brief_mtime, tz=timezone.utc) < end_dt
+            )
+            if not (notes_newer_than_brief or brief_older_than_end):
+                return {
+                    "state": "not_transferred",
+                    "last_session_id": last_id,
+                    "end_reason": last.get('end_reason'),
+                }
+            status = {
+                "state": "stale",
+                "last_session_id": last_id,
+                "end_reason": last.get('end_reason'),
+                "staged_notes_present": notes_present,
+                "retry_command": f"python .protocol-state/session_monitor.py handoff --session-id {last_id}",
+            }
+            if notes_present:
+                status["read_first"] = ".protocol-state/session-handoff-notes.md"
+            return status
+        except Exception:
+            return None
+
 
 def main():
     """Command-line interface for session monitoring."""
@@ -4624,7 +6059,16 @@ def main():
     protocol_root = Path.cwd()
 
     try:
-        monitor = SessionMonitor(protocol_root)
+        # ISS-STARTJSONSTDOUT-9.13.0-001: on any `--json` invocation stdout
+        # must be exactly one JSON document (D5.3), but constructing the
+        # monitor prints notices (e.g. "state file not found" on a first
+        # start in a fresh root). Route them to stderr on that path only;
+        # every prose (non-`--json`) invocation is byte-for-byte unchanged.
+        if "--json" in sys.argv:
+            with contextlib.redirect_stdout(sys.stderr):
+                monitor = SessionMonitor(protocol_root)
+        else:
+            monitor = SessionMonitor(protocol_root)
     except Exception as e:
         print(f"[ERROR] Failed to initialize SessionMonitor: {e}", file=sys.stderr)
         sys.exit(1)
@@ -4681,8 +6125,19 @@ def main():
         # unchanged (backward compatibility for existing consumers -- see
         # tests/test_session_monitor_json_flag_characterization.py).
         if "--json" in sys.argv:
-            with contextlib.redirect_stdout(io.StringIO()):
+            _start_prose = io.StringIO()
+            with contextlib.redirect_stdout(_start_prose):
                 state = monitor.start_session()
+            # AMD10-54 (ISS-HANDOFFNOTREGEN-9.13.0-001): the advisories
+            # start_session() printed (incomplete-transfer warning, rotation
+            # due, handoff tip, ...) used to be discarded here, so the
+            # provider never saw them. Forward them to stderr (best-effort
+            # only: the coordinator's default print path shows a step's
+            # stdout, not its stderr) -- the supported channel is the
+            # `handoff_status` envelope field below. stdout stays exactly one
+            # JSON document (D5.3).
+            if _start_prose.getvalue():
+                print(_start_prose.getvalue(), end="", file=sys.stderr)
             # The most recently ARCHIVED session (history[-1], if any) is
             # the one whose end_time compares against this new start -- NOT
             # the current session itself, which is not (yet) in history.
@@ -4721,6 +6176,10 @@ def main():
                 current_start_utc=current_start_utc,
                 ambiguous_boundary_timestamp=ambiguous_boundary,
             )
+            # AMD10-54: additive key (ENVELOPE_SCHEMA_VERSION unchanged, same
+            # pattern as `record_rotation`); None if the read-only status
+            # could not be computed.
+            envelope["handoff_status"] = monitor._handoff_status(history)
             print(json.dumps(envelope))
         else:
             monitor.start_session()
@@ -4768,11 +6227,25 @@ def main():
             except (ValueError, IndexError):
                 print("[!] Invalid --debounce format. Use: --debounce=15 or --debounce 15")
 
-        needed, level, context = monitor.check_alert_needed(debounce_override=debounce_override)
+        # ISS-ALERTAUDIT-9.13.0-001 direct fix (P1, Tier 3 safety,
+        # AMD10-13): `check` now calls check_alert_needed_and_surface()
+        # instead of the bare check_alert_needed(). Pre-fix, `check`
+        # rendered the SAME alert prose to the user below (`render_alert()`)
+        # but never persisted anything -- so an alert genuinely SHOWN via
+        # this exact verb and never answered left alerts_issued/alert_count
+        # at 0 forever, indistinguishable from "no alert was ever needed"
+        # (session_20260820_201150: 945 minutes, alerts_issued=0, one
+        # late_night alert demonstrably shown). check_alert_needed()'s own
+        # debounce guard still governs whether an alert is detected at all
+        # here (unchanged) -- this wrapper only adds the persistence step
+        # for the case where it IS detected.
+        needed, level, context = monitor.check_alert_needed_and_surface(debounce_override=debounce_override)
         if "--json" in sys.argv:
             # v9.12.0 A4: JSON mode never runs the prose render/format
             # paths at all (no redirect_stdout needed here -- unlike
-            # 'start', check_alert_needed() itself is silent).
+            # 'start', check_alert_needed() itself is silent; the surfacing
+            # side effect above is a state write, not stdout output, so this
+            # comment's "silent" claim about STDOUT still holds).
             envelope = monitor._build_envelope(
                 SessionBoundary.CHECK,
                 session_id=monitor.load_state().get('current_session', {}).get('session_id'),
@@ -4946,6 +6419,16 @@ def main():
                 timestamp = f"{_local_now(timestamp_utc, monitor._user_zone_info).strftime('%H:%M %Z')} ({timestamp_utc.strftime('%H:%M')} UTC)"
                 print(f"[OK] Work resumed at {timestamp}")
                 print(f"    Total session time: {state['session_metrics']['total_duration_minutes']} minutes")
+                # IMPL-SESSIONTIME-9.13.0-001 (USER-requested enhancement):
+                # `continue`/`resume` already surfaced a measured
+                # time-of-day (HH:MM, no date) via `timestamp` above --
+                # this ADDS the full dated "**Current Time:**" line,
+                # reusing the SAME `timestamp_utc` already read (no second
+                # clock read). Appended last rather than printed first
+                # because `update_interaction()` (called above) may itself
+                # print a security-review log line before control returns
+                # here -- see dev-notes.md for the placement rationale.
+                print(monitor._current_time_line(timestamp_utc))
         except Exception as e:
             print(f"[ERROR] Failed to resume session: {e}", file=sys.stderr)
             print(f"        Try starting a new session with 'start' or 'new-session'", file=sys.stderr)
@@ -5017,6 +6500,12 @@ def main():
         choice = sys.argv[2]
         try:
             state = monitor.record_user_choice(choice)
+            # IMPL-SESSIONTIME-9.13.0-001 (USER-requested enhancement):
+            # `record-choice` had no current-time line at all -- printed
+            # first, before the confirmation/metrics lines below (
+            # `record_user_choice()` itself is silent; all printing for
+            # this command happens here in main()).
+            print(monitor._current_time_line())
             print(f"[OK] User choice '{choice}' recorded successfully")
             print(f"    Alert count: {state['current_session']['alert_count']}")
             print(f"    Escalation level: {state['current_session']['escalation_level']}")
@@ -5039,14 +6528,22 @@ def main():
         # below (never alongside it, same one-parseable-document contract as
         # every other `--json` boundary); side effects (counter increments)
         # are unchanged either way.
-        needed, level, context = monitor.check_alert_needed()
+        # ISS-ALERTAUDIT-9.13.0-001 direct fix (P1, Tier 3 safety,
+        # AMD10-13, Gojo addendum session_20260821_125853): the manual
+        # increment that used to live directly in this branch is REMOVED --
+        # check_alert_needed_and_surface() now performs it exactly once,
+        # and is the SAME single site `check`'s branch above calls. Pre-fix,
+        # this branch's manual increment PLUS record_user_choice()'s own
+        # unconditional increment double-counted every alert answered via
+        # the documented check-and-record -> record-choice flow (observed
+        # live: alerts_issued 0 -> 1 -> 2 for ONE alert). There is no longer
+        # a second increment site for record-choice to collide with.
+        needed, level, context = monitor.check_alert_needed_and_surface()
         if needed:
-            # Auto-increment alert counters when alert detected
+            # Reload post-surface state so the "Alert count" line below (and
+            # the --json envelope's session_id lookup) reflect the count
+            # check_alert_needed_and_surface() just persisted.
             state = monitor.load_state()
-            state['current_session']['alert_count'] += 1
-            state['current_session']['last_alert_time'] = monitor.time_provider.utc_now().isoformat()
-            state['session_metrics']['alerts_issued'] += 1
-            monitor.save_state(state)
 
             if "--json" in sys.argv:
                 envelope = monitor._build_envelope(

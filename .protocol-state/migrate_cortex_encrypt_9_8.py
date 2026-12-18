@@ -62,7 +62,14 @@ from pathlib import Path
 
 # Must be importable as a standalone script — add the brain package to sys.path.
 _BRAIN_DIR = Path(__file__).resolve().parent / "brain"
-if str(_BRAIN_DIR) not in sys.path:
+# BUG-TESTORDER-9.13.0-002 (P2, proven -- disclosed but not fixed by
+# BUG-TESTORDER-9.13.0-001/commit c23d2272): position check, not bare
+# membership -- see .protocol-state/script_coordinator.py's identical fix
+# for the full mechanism this closes (a membership-only guard silently
+# no-ops once some OTHER already-collected module has unconditionally
+# inserted a DIFFERENT directory ahead of this one, leaving the wrong
+# directory to win a later bare `from cortex... import ...`).
+if not sys.path or sys.path[0] != str(_BRAIN_DIR):
     sys.path.insert(0, str(_BRAIN_DIR))
 
 from cortex.crypto import open_encrypted_connection, sqlcipher_available  # noqa: E402

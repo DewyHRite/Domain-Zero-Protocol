@@ -1,4 +1,4 @@
-﻿# Domain Zero Protocol - Unified Pre-commit Hook (FEAT-GUARD-001, v9.12.1)
+﻿# Domain Zero Protocol - Unified Pre-commit Hook (FEAT-GUARD-001, v9.13.0)
 # PowerShell equivalent of scripts/git-hooks/pre-commit for PowerShell-driven git
 # hook setups.
 #
@@ -12,10 +12,14 @@
 #   4. Agent/file guard      (FEAT-REQ-001: Cross-Agent Edit Restrictions)
 #   5. Protocol validation   (validate-protocol.py --check)
 #   6. Issue-id registry gate (FEAT-IDGOV-001: check_issue_ids.py — early
-#                              feedback only; INERT while protocol.config.yaml
-#                              issue_governance.enabled=false, see that gate's
-#                              own docstring; the AUTHORITATIVE tier is CI --
-#                              .github/workflows/idgov-gate.yml, Phase G2)
+#                              feedback only; actual on/off posture is read
+#                              LIVE from protocol.config.yaml
+#                              issue_governance.enabled/opt_out at every
+#                              invocation — see that config file's own
+#                              lifecycle comment (ISS-IDGOVDEFAULT-9.13.0-001)
+#                              for the current default; the AUTHORITATIVE
+#                              tier is CI -- .github/workflows/idgov-gate.yml,
+#                              Phase G2)
 #   7. Trigger 19-R gate     (FEAT-TRIGGER19R-9.11.0-001: only runs when
 #                              docs/DESIGN-DECISIONS.md is staged; checks the
 #                              INDEX version; fail-closed EXCEPT for a
@@ -149,8 +153,11 @@ if ($currentBranch -match '^DZP-v\d' -or $currentBranch -eq 'release') {
 # 3. FEAT-GUARD-001: PROJECT DOCUMENTS append-only enforcement
 # ============================================================================
 # dev-notes.md, security-review.md and domain.record.md must only grow.
-# Override a legit rewrite (rotation / authorized restore) with
-# DZP_ALLOW_PROTECTED_REWRITE=1.
+# Override a legit rewrite (rotation — as of v9.13.0 A9.14,
+# scripts/dzp-rotate.py's hardened engine is the ONLY rotation path; the
+# legacy scripts/file-rotate.py and scripts/domain-record-rotate.py are now
+# non-executing shims and can no longer produce a legit rewrite here — or
+# authorized restore) with DZP_ALLOW_PROTECTED_REWRITE=1.
 $guard = Join-Path $root 'scripts/check_protected_append_only.py'
 if (Test-Path $guard) {
     $pyg = (Get-Command python3 -ErrorAction SilentlyContinue) ?? (Get-Command python -ErrorAction SilentlyContinue)
@@ -199,6 +206,12 @@ if ($status) {
         # mirrors the same security-critical engine scripts added to
         # protocol.config.yaml immutable_paths, so a degraded (python/yaml
         # unavailable) run of this hook still protects them.
+        # SEC-PROTOCOLGUARD-9.13.0-P1-001 (Sukuna plan-first review,
+        # 2026-09-08): the three Cortex engine scripts added alongside the
+        # engine scripts below -- same rationale (fallback must never be a
+        # WEAKER list than the config-driven path). See protocol.config.yaml
+        # immutable_paths for the full rationale (secret-redaction gate +
+        # --strict exit-code plumbing).
         # WP5b (Gojo-authorized, USER full-remediation directive, 2026-07-30):
         # CLAUDE.md added alongside the engine scripts below -- same rationale
         # (fallback must never be a WEAKER list than the config-driven path).
@@ -206,8 +219,11 @@ if ($status) {
         # semantics writeup (prefix match via StartsWith; a bare filename
         # entry needs no trailing slash, matches only the root file, not
         # protocol/CLAUDE.md or nested docs/**/CLAUDE.md).
+        # AMD10-65 r1 (SEC-AGENTSMD-9.13.0-P2-007, USER-authorized 2026-09-29):
+        # AGENTS.md added right after CLAUDE.md -- same matcher semantics (bare
+        # filename, root file only), same rule (fallback never weaker than config).
         $defaultPaths = @(
-            'protocol/', 'CLAUDE.md', '.claude/agents/',
+            'protocol/', 'CLAUDE.md', 'AGENTS.md', '.claude/agents/',
             '.protocol-state/custom-agent-registry.json',
             '.protocol-state/authorization/', 'protocol.config.yaml',
             'scripts/git-hooks/',
@@ -234,7 +250,10 @@ if ($status) {
             'scripts/residentid-yuuji.sh',
             'scripts/residentid-yuuji.ps1',
             '.protocol-state/script_coordinator.py',
-            '.protocol-state/script_dependencies.yaml'
+            '.protocol-state/script_dependencies.yaml',
+            '.protocol-state/brain/cortex_trigger.py',
+            '.protocol-state/brain/brain.py',
+            '.protocol-state/brain/cortex/ingest.py'
         )
 
         function Get-ProtectedPaths {
@@ -349,10 +368,13 @@ Write-Host ""
 # (.github/workflows/idgov-gate.yml, Phase G2), which diffs the full push/PR
 # range, not just the staged index.
 #
-# INERT BY DESIGN: protocol.config.yaml issue_governance.enabled governs
-# whether the gate actually checks anything -- when false (the shipped
-# default while FEAT-IDGOV-001 is pending its own separate, deliberate,
-# USER-gated go-live), check_issue_ids.py itself prints a loud
+# CONFIG-DRIVEN, NOT HARDCODED HERE: protocol.config.yaml
+# issue_governance.enabled/opt_out governs whether the gate actually checks
+# anything, read LIVE by check_issue_ids.py on every invocation -- see that
+# config file's own lifecycle comment (ISS-IDGOVDEFAULT-9.13.0-001) for the
+# CURRENT default and rationale; this comment deliberately does not restate
+# a posture that can change without a hook edit (ISS-SUKUNASTAMP-9.13.0-001).
+# When disabled, check_issue_ids.py itself prints a loud
 # "[idgov-gate] DISABLED via config" notice to stderr and exits 0. This stage
 # does not duplicate that logic -- it always invokes the script and trusts
 # its own config-driven no-op. A genuine registry violation's bypass
@@ -479,6 +501,66 @@ if ($stagedNames -contains 'docs/DESIGN-DECISIONS.md') {
         if ($t19rExit -ne 0) {
             [Console]::Error.WriteLine('[trigger19r-gate] COMMIT BLOCKED: staged docs/DESIGN-DECISIONS.md failed sanitization.')
             exit 1
+        }
+    }
+}
+
+# ============================================================================
+# 9. FEAT-AGENTSMD-9.13.0-001: AGENTS.md <-> CLAUDE.md SYNC GATE (AMD10-64)
+# ============================================================================
+# Parity with scripts/git-hooks/pre-commit (see that file's stage 9 header for
+# the full rationale). Runs when EITHER root file is staged -- INCLUDING a
+# staged deletion (deliberately no diff filter: `git rm AGENTS.md` is exactly
+# what the gate's CHECK 1 refuses). Refuses a commit whose staged bytes differ
+# from the working tree, because the gate reads the working tree. Fail-closed;
+# a missing gate script skips LOUDLY only in a non-dev install (no
+# scripts/distro/publish-manifest.yaml). No new DZP_ALLOW_* override. After the
+# gate passes the index must still hold BOTH CLAUDE.md and AGENTS.md: the gate
+# cannot see `git rm --cached` (the working-tree copy it reads is still there)
+# -- SEC-AGENTSMD-9.13.0-P3-002.
+# Publish branches (DZP-v* / release) exit at stage 2, BEFORE this stage, so the
+# hook never runs this gate there; the pre-publish event of
+# .protocol-state/script_dependencies.yaml carries it instead (run with
+# --no-override). This stage deliberately does NOT pass --no-override: the
+# per-commit break-glass stays legal for an authorized multi-step edit.
+$agentsmdStaged = & git diff --cached --name-only -- CLAUDE.md AGENTS.md
+if ($agentsmdStaged) {
+    $agentsmdGate = Join-Path $root 'scripts/check_agents_md_sync.py'
+    if (-not (Test-Path $agentsmdGate)) {
+        if (Test-Path (Join-Path $root 'scripts/distro/publish-manifest.yaml')) {
+            [Console]::Error.WriteLine('[agentsmd-gate] COMMIT BLOCKED: scripts/check_agents_md_sync.py not found in the DEV repo, but CLAUDE.md or AGENTS.md is staged.')
+            [Console]::Error.WriteLine('  Fix: restore the gate script. No override exists for a missing gate.')
+            exit 1
+        } else {
+            [Console]::Error.WriteLine('[agentsmd-gate] NOT CHECKED: scripts/check_agents_md_sync.py is not present in this install; AGENTS.md / CLAUDE.md sync was NOT verified this commit.')
+        }
+    } else {
+        $pya = (Get-Command python3 -ErrorAction SilentlyContinue) ?? (Get-Command python -ErrorAction SilentlyContinue)
+        if (-not $pya) {
+            [Console]::Error.WriteLine('[agentsmd-gate] COMMIT BLOCKED: no Python runtime -- AGENTS.md sync gate cannot run.')
+            [Console]::Error.WriteLine('  Fix: install Python 3. No override exists -- unstage CLAUDE.md / AGENTS.md to proceed.')
+            exit 1
+        }
+        & git diff --quiet -- CLAUDE.md AGENTS.md
+        if ($LASTEXITCODE -ne 0) {
+            [Console]::Error.WriteLine('[agentsmd-gate] COMMIT BLOCKED: the staged CLAUDE.md / AGENTS.md differs from the working tree.')
+            [Console]::Error.WriteLine('  The sync gate reads the working tree, so its verdict would not describe this commit.')
+            [Console]::Error.WriteLine('  Fix: stage the whole files (git add CLAUDE.md AGENTS.md) or discard the unstaged edits, then commit again.')
+            exit 1
+        }
+        & $pya.Source $agentsmdGate --root $root
+        if ($LASTEXITCODE -ne 0) {
+            [Console]::Error.WriteLine('[agentsmd-gate] COMMIT BLOCKED: AGENTS.md is out of sync with CLAUDE.md (or fails a structural check).')
+            [Console]::Error.WriteLine('  Fix the file the gate names above. Authorized multi-step edit only: DZP_ALLOW_AGENTSMD_DRIFT=1 git commit ... (CHECK 2/3/6 only).')
+            exit 1
+        }
+        foreach ($agentsmdRootFile in @('CLAUDE.md', 'AGENTS.md')) {
+            & git cat-file -e ":$agentsmdRootFile" 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                [Console]::Error.WriteLine("[agentsmd-gate] COMMIT BLOCKED: the index does not contain $agentsmdRootFile; the gate reads the working tree, so this commit would remove it from the repository unseen.")
+                [Console]::Error.WriteLine("  Fix: restore it to the index (git add $agentsmdRootFile), or unstage the removal (git reset -q HEAD -- $agentsmdRootFile), then commit again. No override exists.")
+                exit 1
+            }
         }
     }
 }

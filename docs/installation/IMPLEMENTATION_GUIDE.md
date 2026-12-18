@@ -1,8 +1,8 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 # Domain Zero Protocol - Implementation Guide
 ## Step-by-Step Setup for Claude, GitHub Copilot, and Any AI Assistant
 
-**Version**: 9.12.0
+**Version**: 9.13.0
 **Last Updated**: 2026-08-06
 **Purpose**: Complete setup instructions for implementing Domain Zero Protocol with any AI assistant
 
@@ -33,7 +33,7 @@
 **Prerequisites**:
 - Downloaded the latest `DZP-v9.x` release package
 - Access to Claude.ai, Claude Code, GitHub Copilot, or another AI assistant
-- Python 3.9+ (for state tooling and DZP Cortex; `session_monitor.py` requires the stdlib `zoneinfo` module, added in 3.9 -- see requirements-clock.txt)
+- Python 3.9+ for state tooling; Python 3.9 to 3.12 for DZP Cortex and the Cortex UI (the pinned `fastembed` 0.3.6 requires Python below 3.13). `session_monitor.py` requires the stdlib `zoneinfo` module, added in 3.9 (see requirements-clock.txt).
 
 ---
 
@@ -63,16 +63,13 @@ run against a file you just downloaded from the internet:
 #    the verifier (scripts/verify-payload.py) lives INSIDE that unverified zip, so you
 #    cannot run it from there yet. Fetch it separately, pinned to the SAME release
 #    branch as the version you downloaded above, before running anything:
+# Replace X.Y.Z with the version of both downloaded assets.
 curl -fsSL -o verify-payload.py \
-  https://raw.githubusercontent.com/DewyHRite/Domain-Zero-Protocol/DZP-v9.10.2/scripts/verify-payload.py
-# PowerShell: Invoke-WebRequest -Uri "https://raw.githubusercontent.com/DewyHRite/Domain-Zero-Protocol/DZP-v9.10.2/scripts/verify-payload.py" -OutFile verify-payload.py
-#    Integrity caveat: this bootstrap download carries no independent signature of its
-#    own -- its trust rests on GitHub + TLS and on typing the canonical URL correctly.
-#    It comes from the same pinned canonical origin the verifier goes on to cross-check
-#    the zip's manifest against.
-# 3. Verify + extract in ONE step (never verify now and install later from a moved/copied
-#    file -- that reintroduces the exact time-of-check/time-of-use gap this flag exists to close):
-python verify-payload.py dzp-payload-v9.10.2.zip --extract-to DZP-v9.10.2
+  https://raw.githubusercontent.com/DewyHRite/Domain-Zero-Protocol/DZP-vX.Y.Z/scripts/verify-payload.py
+# PowerShell: Invoke-WebRequest -Uri "https://raw.githubusercontent.com/DewyHRite/Domain-Zero-Protocol/DZP-vX.Y.Z/scripts/verify-payload.py" -OutFile verify-payload.py
+# The bootstrap download relies on GitHub, TLS, and the canonical URL.
+# Verify and extract both assets in one invocation.
+python verify-payload.py dzp-payload-vX.Y.Z.zip --manifest dzp-payload-vX.Y.Z.manifest.json --extract-to DZP-vX.Y.Z
 ```
 
 What this checks, in order, before it will extract anything: the zip's own hash matches its
@@ -105,24 +102,12 @@ for the full option list and exit-code meanings.
 - Your project has NO existing `protocol/` directory
 - Your project has NO existing `.protocol-state/` directory
 
-```bash
-# macOS/Linux  (DZP_SRC = the unpacked release dir, e.g. DZP-vX.Y.Z)
-DZP_SRC=DZP-vX.Y.Z
-mkdir -p your-project/protocol your-project/.protocol-state
-cp -r "$DZP_SRC/protocol" your-project/
-cp -r "$DZP_SRC/.protocol-state" your-project/
-cp "$DZP_SRC/protocol.config.yaml" your-project/
-cp "$DZP_SRC/requirements-dev.txt" your-project/
-cp "$DZP_SRC/README.md" your-project/DOMAIN_ZERO_README.md
-
-# Windows PowerShell
-$DzpSrc = "DZP-vX.Y.Z"
-New-Item -ItemType Directory -Force -Path "your-project\protocol", "your-project\.protocol-state"
-Copy-Item -Recurse "$DzpSrc\protocol" -Destination your-project\
-Copy-Item -Recurse "$DzpSrc\.protocol-state" -Destination your-project\
-Copy-Item "$DzpSrc\protocol.config.yaml" -Destination your-project\
-Copy-Item "$DzpSrc\requirements-dev.txt" -Destination your-project\
-```
+Start from the complete verified payload and preserve its relative paths. Keep
+`NOTICE.md` verbatim. For an existing project without DZP, review path collisions
+before copying. Merge project-owned files such as `README.md`, `.gitignore`, and
+harness settings so both sets of instructions remain available. Keep `dzp.py`,
+`scripts/`, the Cortex engine, `cortex_ui/` with its packaged
+`cortex_ui/service/static/` assets, and the requirement files from the same release.
 
 After copying, customize `.protocol-state/project-state.json` with your project metadata,
 then complete the **[DZP Cortex Setup](#dzp-cortex-setup-9x)** step below.
@@ -144,29 +129,20 @@ cp protocol.config.yaml "$BACKUP_DIR/"
 echo "✅ Backup created in: $BACKUP_DIR"
 ```
 
-#### Step 2: Sync Protocol Files ONLY (Safe to Overwrite)
-```bash
-# DZP_SRC = the unpacked release dir, e.g. DZP-vX.Y.Z
-DZP_SRC=DZP-vX.Y.Z
-# These files are protocol artifacts - safe to overwrite
-mkdir -p your-project/protocol your-project/docs your-project/.dzp-killswitch your-project/.claude/commands
-cp -r "$DZP_SRC/protocol/"* your-project/protocol/
-cp -r "$DZP_SRC/docs/"* your-project/docs/
-cp -r "$DZP_SRC/.claude/commands/"* your-project/.claude/commands/
-cp -r "$DZP_SRC/.dzp-killswitch/"* your-project/.dzp-killswitch/ 2>/dev/null || true
-# 9.x: also sync the Cortex engine + dev requirements
-cp -r "$DZP_SRC/.protocol-state/brain" your-project/.protocol-state/
-cp "$DZP_SRC/requirements-dev.txt" your-project/
-```
+#### Step 2: Update the release-owned files
 
-#### Step 3: DO NOT Copy .protocol-state/ Wholesale
-```bash
-# ✗ NEVER DO THIS on existing projects:
-# cp -r "$DZP_SRC/.protocol-state/"* your-project/.protocol-state/  # WRONG! clobbers your state
+Compare your installed version with the verified payload. Update the release-owned
+protocol files, agent commands, guides, scripts, `dzp.py`, and requirements. Update
+the Cortex engine and `cortex_ui/` as a unit with its `service/static/` bundle. Copy
+`NOTICE.md` verbatim. Merge new configuration defaults into your existing settings.
 
-# ✓ Instead, update protocol_version in project-state.json to 9.3.0
-#   (the 8.x → 9.x migration below adds any newly-required keys for you).
-```
+#### Step 3: Preserve project state
+
+Keep your existing protected records, session data, kill-switch state, local
+configuration, and external Cortex store. Add new framework files under
+`.protocol-state/` selectively. Follow the state migration instructions for your
+installed version and use the version in the verified payload when updating the
+project's protocol version.
 
 #### Step 4: Verify Your Project State
 ```bash
@@ -244,11 +220,19 @@ folder, so no action is needed. **Sharing one brain across a parent repo + neste
 set the same `install_group:` in each install's `brain.config.yaml` (or `DZP_CORTEX_INSTALL_GROUP`).
 See `.protocol-state/brain/README.md` for both recipes.
 
+To open the local browser UI, install its requirements in the same Python environment and launch
+from the project root.
+
+```text
+python -m pip install -r requirements-cortex-ui.txt
+python dzp.py cortex-ui
+```
+
 #### Cortex Schema Migrations (v1 → v4)
 
-If you are upgrading an existing Cortex installation, you need to run the schema migration
-scripts in sequence. Each migration is backup-first, parity-gated, and idempotent — always
-run `--check` before `--execute`.
+Check the current Cortex schema first. A v4 store needs none of the steps below.
+For a v1, v2, or v3 store, apply the missing migrations in order. Run `--check`
+before each `--execute`.
 
 **Always run `--check` first.** Each script backs up the database before any changes.
 

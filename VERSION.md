@@ -1,12 +1,87 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 # Domain Zero Protocol - Version Information
 
-**Version:** 9.12.1
-**Release Date:** 2026-08-08
-**Release Type:** PATCH Release (Release-gate self-enforcement — a new fail-closed pre-release/
-pre-publish gate closing an 8-release-long disclosed SUKUNA-REPORT.md accumulation-policy gap,
-stamp-linter alt-banner currency tightening, a distro-context secret-scanner false-alarm fix, a
-platform-idiom fold-in, and first consumer delivery of `BUG-CORTEXTRIGGER-9.12.0-001`)
+**Version:** 9.13.0
+**Release Date:** 2026-12-18
+**Release Type:** Minor. Local Cortex browser UI and Cortex indexing resource-pressure fixes.
+
+---
+
+## Release Summary — v9.13.0 (MINOR)
+
+The 9.13.0 candidate includes the local Cortex browser interface and its built frontend
+bundle. The indexing pressure controller (AMD10-163) pauses work under memory pressure
+and reports the reason and retained progress in the UI. See `CHANGELOG.md` for the
+release scope and deferred work.
+
+- **Cortex UI (new subsystem)** — local-only browser control plane over DZP Cortex, delivered in
+  four reviewed phases: Phase 1 domain extraction + facade contract (`cortex_ui/` package, 72 typed
+  facade functions, `UI-01`..`UI-04`); Phase 2 `control.db` data model + Argon2id owner identity
+  (`UI-05`..`UI-12`); Phase 2.5 design tokens (`UI-13`..`UI-15`); Phase 2.6 full SIEM telemetry
+  backend — append-only, hash-chained, export connectors (`UI-72`..`UI-88`, 14 tasks); Phase 3 ASGI
+  service — auth, authorization, HTTP security, SSE, notifications (`UI-16`..`UI-24`, `UI-63`..
+  `UI-65`); Phase 4 React/TypeScript frontend — auth, Mission Control, Daily Workspace, Research
+  Studio, Knowledge Graph, notifications (`UI-25`..`UI-32`, `UI-66`/`UI-67`; frontend suite 77
+  files/2,092 tests at close). Every phase closed with its own Megumi Tier-2/Tier-3 review cycle.
+- **Browser service and bundle** — single-live-tab dedupe, interim SPA serving, real read-slice API wiring
+  (`IMPL-CORTEXUITABS/-SERVE/-READ-9.13.0-001`); a design-token re-cut, self-hosted typography, and
+  WCAG fixes (Dala Re-Cut P1, `IMPL-CORTEXUIDALA-9.13.0-001`); a stable default port (**65234**) with
+  parked-tab self-revival and launcher skip-open on reconnect (`IMPL-CORTEXUIFIXEDORIGIN-9.13.0-001`).
+- **`/dzp-train`** (`FEAT-DZPTRAIN-9.13.0-001`) — bounded Auto-mode mission ceremony (spec/plan/
+  plan-review/run/final-audit stations, durable resume), USER-approved after a dual-adversarial
+  ceremony (Sukuna spec review, Megumi collaboration round, full assembly review).
+- **`IMPL-NOTICE-9.13.0-001`** — `NOTICE.md` JJK→DZP branding/legal-compliance disclaimer + new
+  fail-closed `check_notice_presence.py` gate wired into `pre-release`/`pre-publish`.
+- **`ISS-ISOLATION-9.13.0-001`** — mechanical public-push guard (`scripts/git-hooks/pre-push`)
+  closing the prose-only isolation gap behind the 2026-08-13 mispush incident; remotes re-bound.
+- **`IMPL-SESSIONTIME-9.13.0-001`** — measured Current Time line on every session-lifecycle command.
+- **Two Toji remediation waves**: 2026-08-12 (2 HIGH, SIEM export-cursor/rotation hardening) and
+  2026-08-13 (1 CRITICAL + 3 HIGH + 7 MEDIUM, including `BUG-GOJOPROMPT-9.13.0-002` — a checkpoint
+  failure path that could erase pre-existing staged Git state — closed same-day).
+- **`BUG-CORTEXALLOWUNSAFE-9.13.0-001`** — `build_compact_result()` `allow_unsafe` consistency fix.
+- **Final-candidate remediation (2026-12-16)** — publish-state scrub keep-list and JSON-escaped path audit
+  (`ISS-PUBLISHSTATEPATHLEAK-9.13.0-001`), fail-closed Cortex data-directory purge when the install lock is
+  unavailable (`ISS-PURGEUNLOCKED-9.13.0-001`), release-readiness gate fix for merged browser archives
+  (`ISS-READINESSMERGEDSPEC-9.13.0-001`), and honest copy feedback with hidden-character path refusal.
+- **Rebuild failure log line (2026-12-17)** — a failed Cortex rebuild job writes one fixed-vocabulary warning line to the
+  service log, a diagnostic only (`ISS-REBUILDJOBFAILFIREFOX-9.13.0-001` stays open and unexplained, see below).
+- **Consumer-install fixes (2026-12-18)** — found by the consumer-benefit audit of `9df382eb` before publication, each
+  `approved` on Megumi's review: the documented Cortex UI install now includes `argon2-cffi` and its dependencies, which
+  first-time owner enrollment needs (`ISS-UIARGONDEP-9.13.0-001`), and `tzdata`, without which every time zone was refused
+  on Windows and enrollment failed even with argon2 present (`ISS-UITZDATADEP-9.13.0-001`, found by Megumi's review of the
+  argon2 fix); the shipped `.gitignore` template now ignores the
+  write-attestation key and the `/session transfer` handoff files (`ISS-DISTROIGNOREKEY-9.13.0-001`, the v9.12.1 template
+  has the same gap); and `/dzp-train` is labelled maintainer-only (`ISS-DZPTRAINCONSUMER-9.13.0-001`), though the command
+  still refuses on consumer installs. Cortex and the Cortex UI are documented for Python 3.9 to 3.12 because the pinned
+  `fastembed` 0.3.6 requires Python below 3.13 (`ISS-FASTEMBEDPY313-9.13.0-P3-001`, open, an owner-accepted carry;
+  the same pin shipped in v9.12.1). On Windows without `requirements-enc.txt`, the terminal owner-password reset is refused
+  with a misleading message (`ISS-RESETNOPYWIN32-9.13.0-P2-001`, an owner-accepted carry); five `accepted-p3` follow-ups
+  from the same review are in the changelog.
+- **Disclosed carries** — the skip position (197 skipped in the Windows whole-tree run, 129 of them skipped on every
+  platform and owner-dispositioned), the Windows Python whole-suite run's one setup error (accepted by the owner with
+  disclosure, not an all-green result), the unattested GPU class of the WebKit Seal pacing evidence, three open, unexplained failures
+  (`ISS-SEALPACINGFULLRUN-9.13.0-001`, `ISS-REBUILDJOBFAILFIREFOX-9.13.0-001`, `ISS-SEALFIREFOXGPUCOST-9.13.0-001`)
+  and one open failure with a probable but unproven cause (`ISS-REBUILDLATECADENCE-9.13.0-001`: found by the Ubuntu WebKit
+  re-run at `172a1259`, then seen again at `9df382eb`, where a measurement found the test machine's wall clock stepping by
+  about 1.7 s; the unchanged test passed once the clock was resynchronized; it stays open because the test and the app's polling code
+  still read a wall clock; the owner's ruling was "My decision: prioritize release and accept carry to next release if not critical"),
+  each an owner-accepted disclosed carry to v9.13.x and none fixed, WSL Ubuntu as the accepted POSIX runner with no hosted CI run,
+  copy feedback not verified with a real screen reader, the maintainer-only frontend `npm audit` advisories, and every
+  not-yet-terminal registry id are stated in `CHANGELOG.md` `[9.13.0]` under "Release verification and disclosed
+  carries" and "Known Issues / Carried Forward". The owner accepted as carries the ids that were not yet terminal on
+  2026-12-16, and on 2026-12-17 dispositioned the ten ids opened afterward (three open carries, six `accepted-p3`
+  follow-ups, one fixed). The registry now holds 1,631 v9.13.0 ids (1,235 `approved`, 151 `accepted-p3`, 35 `superseded`,
+  210 not yet terminal; the `approved` count includes the four consumer-install ids above, on Megumi's review).
+  Because the release-readiness gate binds browser evidence to the exact commit, the release commit's own browser, merge and
+  gate figures cannot appear in its own text; they are published in the GitHub release notes for `DZP-v9.13.0`. The browser
+  figures in the changelog are labelled with the commit they were measured on (`8eb55434` and `9df382eb`), and files that can
+  affect an installation have changed since `8eb55434` (requirements, the distro `.gitignore` template, two new tests and
+  labels), so the release is not documentation only. Toji's NO-GO on `c266656b` stands, and his conditions, Sukuna's final
+  review and the consumer-benefit audit must be met again for the release commit.
+
+The changelog preserves the August engineering checkpoint, labelled as such, and states the final candidate's own
+verification and review position. The production release has its own candidate-tree verification and review
+requirements, which are release gates.
 
 ---
 
