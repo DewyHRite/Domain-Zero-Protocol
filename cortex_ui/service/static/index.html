@@ -1,0 +1,25 @@
+<!doctype html>
+<!--
+  Cortex UI (Domain Zero Protocol v9.13.0) -- maintainer-only build entry.
+  This tree is NOT shipped as source (see docs/superpowers/plans/
+  2026-08-09-cortex-ui-engineering-plan.md §1); built output is copied into
+  cortex_ui/service/static/ by scripts/distro/build_cortex_ui_assets.py.
+
+  No inline <script>/<style> here by design -- the live CSP
+  (cortex_ui/service/http_security.py: script-src 'self'; style-src 'self')
+  has no 'unsafe-inline', so this shell (and every component under src/)
+  loads its JS/CSS exclusively via bundled, same-origin <script type=module>
+  / stylesheet <link> tags that Vite injects at build time.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Domain Zero — Cortex Observatory</title>
+    <script type="module" crossorigin src="/assets/index-D19ln21M.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-DXFyx_G2.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>
