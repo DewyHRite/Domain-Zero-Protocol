@@ -1,8 +1,9 @@
 # Safe Process Termination Guidelines
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 
-**Version**: 1.0.0
+**Version**: 1.1.0
 **Created**: 2025-12-16
+**Updated**: 2026-10-12 (verify-before-kill, ISS-PROCTERM-9.13.0-001)
 **Purpose**: Prevent Claude Code self-termination when managing Node.js processes
 **Related Issue**: Claude Code GitHub Issue #3068
 
@@ -499,7 +500,11 @@ Start-Process powershell -Verb RunAs -ArgumentList "-Command",
 
 ## 🛡️ SUMMARY: SAFE TERMINATION CHECKLIST
 
-Before terminating any process, verify:
+Before terminating any process, verify (v9.13.0: the four verify-before-kill steps come first and are mandatory; full text in `protocol/gojo.agent.md` "Verify-Before-Kill", `ISS-PROCTERM-9.13.0-001`):
+- [ ] 1. Have I enumerated the exact target (PID plus command line/path and start time) and its ownership (spawned by me this session, or pre-existing)?
+- [ ] 2. Does the evidence support THAT target? Never an ambient sweep by name (`Get-Process -Name python`, `pkill -f node`), even if each hit is then killed by PID.
+- [ ] 3. In a concurrent-agent session, do I assume any process I did not personally spawn belongs to another agent until its command line and start time prove otherwise?
+- [ ] 4. Have I recorded the target and its verifying evidence BEFORE acting (not as an after-the-fact disclosure)?
 - [ ] Do I know the exact port number? → Use `lsof -ti :PORT | xargs kill -9`
 - [ ] Do I know the exact PID? → Use `kill -9 <PID>`
 - [ ] Was this started via npm/yarn? → Use `npm stop` or `yarn stop`

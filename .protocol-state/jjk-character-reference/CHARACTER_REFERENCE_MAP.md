@@ -1,9 +1,12 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 
 # JJK Character Reference Mapping
+
+> **Disclaimer**: These references describe characters from *Jujutsu Kaisen* (© Gege Akutami / Shueisha / MAPPA) used as naming inspiration only. Domain Zero Protocol is not affiliated with, endorsed by, or sponsored by the Jujutsu Kaisen franchise. See `NOTICE.md`.
+
 **Version**: 1.1.0
 **Created**: 2025-11-25
-**Protocol Version**: v9.12.1
+**Protocol Version**: v9.13.0
 **Purpose**: Maps Domain Zero agents to Jujutsu Kaisen character references
 
 ---
@@ -162,4 +165,4 @@ When updating character references:
 
 ---
 
-**Note**: These character references are for development reference only. Domain Zero Protocol agents are inspired by but not direct replications of Jujutsu Kaisen characters. All agent behaviors are adapted for software development workflows.
+**Note**: These character references are for development reference only. Domain Zero Protocol agents are inspired by but not direct replications of Jujutsu Kaisen characters. All agent behaviors are adapted for software development workflows. Domain Zero Protocol is not affiliated with, endorsed by, or sponsored by the rights holders; see `NOTICE.md`.

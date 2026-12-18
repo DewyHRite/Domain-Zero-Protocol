@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 # Custom Agent Security Policy
 
 **Domain Zero Protocol - Custom Agent Security Policy**

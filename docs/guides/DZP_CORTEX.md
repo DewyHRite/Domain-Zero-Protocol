@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 # DZP Cortex — Complete Guide
 
 **Version**: 9.10.0
@@ -12,8 +12,8 @@ your protocol documents and selected project files into an on-device vector data
 implementation lessons as evidence — without hallucinating and without sending anything to the cloud.
 
 > **One-line mental model:** Cortex is a cited search index over your own docs + a small store of
-> distilled "memories." It is *advisory*. It never blocks a workflow and never writes your protected
-> documents.
+> distilled "memories." Retrieved evidence is advisory. Full session workflows require their
+> configured Cortex steps. Cortex reads protected documents as sources.
 
 ---
 
@@ -27,8 +27,9 @@ implementation lessons as evidence — without hallucinating and without sending
    decisions, restrict recall with `--trust trusted,semi`.
 4. **Local after first model download.** The embedding model is fetched once, then runs entirely
    on-device from a local cache. No cloud inference.
-5. **Fail-soft.** If Cortex isn't installed or is unavailable, every DZP workflow still runs — the
-   recall/remember steps are simply skipped.
+5. **Workflow requirements.** Advisory recall and the optional harness hook are fail-soft. Full
+   session lifecycle commands require the Cortex steps in §9. For a genuinely unavailable install,
+   scope `DZP_ALLOW_CORTEX_SKIP=1` to the single invocation that needs it.
 6. **External storage.** All runtime data lives **outside** the repo (see §7). Nothing Cortex stores
    at runtime is committed or published.
 7. **Toji has no Cortex access.** The external auditor has no CLI or execution privileges; it may read
@@ -63,7 +64,8 @@ implementation lessons as evidence — without hallucinating and without sending
 - **Vector engine:** [`sqlite-vec`](https://github.com/asg017/sqlite-vec) (`vec0` virtual tables).
 - **Embeddings:** [`fastembed`](https://github.com/qdrant/fastembed); default model
   `BAAI/bge-small-en-v1.5` (384-dim). Tests/CI may use `model: STUB` to avoid downloads.
-- **No daemon.** Every command is a short-lived process; performance gates keep cold-start fast.
+- **CLI and browser service.** CLI commands run as short-lived processes. The browser interface
+  uses a separate local service started by `python dzp.py cortex-ui`.
 
 ---
 
@@ -201,6 +203,27 @@ install_group: my-shared-brain        # or set DZP_CORTEX_INSTALL_GROUP
 Do **not** commit an absolute `data_dir:` into a published `brain.config.yaml` — it leaks a machine
 path/username.
 
+### Cortex UI now honours this file too (v9.13.0, A8.1)
+
+Before `SEC-CORTEXUICONFIGCONFLATION-9.13.0-001` closed, `python dzp.py cortex-ui` **silently
+ignored** `brain.config.yaml` entirely — a custom `data_dir:`/`install_group:`/`encryption:` block
+was honoured by the standalone `brain` CLI (`brain status`/`brain query`/etc.) but had zero effect
+on the browser UI service. That gap is now closed: `cortex-ui` resolves the SAME merged
+configuration every other Cortex entry point does.
+
+**If you already had a custom `data_dir:`/`install_group:` set before upgrading**: the Cortex UI
+service will relocate to that correct, CLI-consistent location the first time you launch it after
+upgrading. This is the fix working as intended — no data is deleted or reset, and it is the SAME
+location `brain status` already reported. If the service appears to have "lost" your prior
+enrollment/session after upgrading, run `python dzp.py cortex-ui --print-launcher-dir`.
+The command prints the resolved `launcher` subdirectory. Compare its parent with the
+`data_dir` from `brain status`, accounting for any intentional UI-specific configuration.
+
+A malformed `brain.config.yaml` (invalid YAML, or a value that fails validation — e.g.
+`encryption.enabled: true` with a `backend` other than `sqlcipher`) now makes `cortex-ui` refuse
+to start with a clear `[cortex-ui] REFUSED: ...` message, rather than silently falling back to
+defaults. Fix the file (the message names the underlying reason) and relaunch.
+
 ---
 
 ## 8. Command reference
@@ -228,24 +251,112 @@ Use the root wrappers (`scripts/brain.ps1` on Windows, `scripts/brain.sh` on POS
 [`protocol/skills/brain.md`](../../protocol/skills/brain.md); the engine README is at
 [`.protocol-state/brain/README.md`](../../.protocol-state/brain/README.md).
 
+### `index` memory tuning (v9.13.0, AMD10-82 — `ISS-CORTEXINDEXMEM-9.13.0-001`)
+
+`brain index`'s memory footprint on a large first-time index is governed by two independent
+`brain.config.yaml` keys, both under `index:`:
+
+```yaml
+index:
+  batch_size: 64          # existing: how many chunks trigger a flush to the store
+  embed_batch_size: 32    # NEW: caps how many chunks are embedded in one fastembed call
+```
+
+- **`batch_size`** now doubles as a hard CAP, not just a trigger: a single oversized tracked file
+  (this repo's own `.protocol-state/dev-notes.md` produces ~900+ chunks) can no longer force one
+  uninterrupted `embed_many()` call over its entire chunk set — `ingest.index()` slices any batch
+  larger than `batch_size` into `batch_size`-sized windows and flushes each window separately.
+  Lower this value to reduce peak memory further; correctness (dedup, incremental re-index) is
+  unaffected by the window size.
+- **`embed_batch_size`** (new key, default `32`) is forwarded to fastembed's own
+  `TextEmbedding.embed(..., batch_size=...)`, overriding fastembed's internal default of 256
+  documents per ONNX run. Smaller values trade throughput for a smaller peak per-call memory ask
+  from the onnxruntime CPU execution provider. Must be a positive integer.
+- **Known limitation (disclosed, not fixed in this pass):** fastembed's `TextEmbedding` builds its
+  own `onnxruntime.SessionOptions()` internally (`fastembed/common/onnx_model.py::load_onnx_model`)
+  and never exposes it — there is no reachable, supported way through fastembed's public
+  constructor (`model_name`, `cache_dir`, `threads`, `providers`, `**kwargs`) to disable or tune
+  onnxruntime's CPU memory arena (`enable_cpu_mem_arena`, `arena_extend_strategy`). The one `ort.
+  InferenceSession` fastembed builds is held for the lifetime of the process and its arena is never
+  released once grown — `embed_batch_size` and `index.batch_size` bound how large any single
+  embedding call can be (and therefore how large the arena is ever asked to grow to), but do not
+  themselves disable arena growth. See `.protocol-state/pending-appends/2026-09-24-yuuji-AMD10-82-phase1-rootcause.md`
+  for the full investigation.
+
+**Measured result (round 1, 2026-09-24):** a real `bge-small-en-v1.5`, throwaway-install A/B run
+(50 small files + one ~1 MB big file, ~945 chunks) showed the OLD unwindowed path watchdog-killed at
+~2.5 minutes (free RAM 8.58 GB → 2.98 GB, a ≥5.6 GB lower-bound peak — the process was killed before
+it could report its own true peak); the NEW windowed path completed in 148.19 s with a measured peak
+working set of 866.2 MB, all 945 chunks upserted, 4.46 GB of free-RAM headroom to the watchdog floor.
+`ISS-CORTEXINDEXMEM-9.13.0-001` is closed (bounded) on these measurements — the residual onnxruntime
+arena-growth mechanism described above is not eliminated, only bounded at the configured window size.
+
+**Pinned regression guard (opt-in, real model):** `tests/brain/test_amd10_82_memory_ceiling.py`
+pins an absolute ceiling of **1500 MB** peak working set for the NEW-variant path on this same
+default corpus shape (~1.6× headroom over the 866.2 MB measurement above; provisional pending 2-3
+further independent measurement runs). It measures this by running the real model as a **subprocess**
+via `measure_index_memory.py`'s own `run_variant()` — the same mechanism, corpus shape, and code path
+the 866.2 MB reference measurement was taken with (an earlier in-process design measured the wrong
+quantity: this pytest process's own cumulative footprint, not a fresh dedicated process's peak — see
+the module's own docstring for the full round-2 correction). The subprocess boundary means the
+`embed_many()` call-size assertion (`max call size <= index.batch_size`) cannot be made in that same
+run; it is instead proven, cheaply and without a real model, by the STUB-based coverage in
+`tests/brain/test_amd10_82_index_memory_bound.py`. The module also carries a second, always-run,
+non-heavy test that proves the model cache resolves under this run's own throwaway `data_dir` rather
+than an ambient shared location, without downloading a real model.
+
+This heavy test downloads/uses the real embedding model, indexes a real corpus, and takes on the
+order of minutes, so it is **never part of the default `pytest tests/brain` run** — it is gated behind
+an explicit opt-in environment variable:
+
+```bash
+DZP_RUN_HEAVY_MEMORY_TESTS=1 python -m pytest tests/brain/test_amd10_82_memory_ceiling.py -q
+```
+
+Without that variable set, the whole module is skipped at collection time (module-level
+`pytest.skip(..., allow_module_level=True)`).
+
 ---
 
 ## 9. Session integration
 
 - **`/session update`** runs an incremental re-index (`brain index --incremental`) as the final step
-  of every full project-document sync (fail-soft; skipped if Cortex is unavailable).
+  of every full project-document sync (**required and blocking since v9.13.0 A14-1**,
+  `FEAT-CORTEXMANDATORY-9.13.0-001`: a genuine Cortex failure fails the event; break-glass
+  `DZP_ALLOW_CORTEX_SKIP=1` for one invocation on a genuinely Cortex-unavailable install, never silent).
   `update --time-only` skips the full sync.
-- **`/session end`** runs an **incremental** re-index (`--level medium`, no export, **90-second
-  timeout**). Per
+- **`/session end`** runs an **incremental** re-index (`--level medium`, no export). Per
   BUG-CORTEX-008 R3 (2026-07-13), this used to be a full `--level high` rebuild + export, but that
   is embedding-delta-bound (cost scales with how much NEW content was just embedded, not with total
   corpus size) and session-end fires immediately after the session's own largest content delta —
   the worst possible moment to run it synchronously, causing chronic timeouts on large corpora. The
   full rebuild + export now lives in a standalone event: `python dzp.py event cortex-rebuild-full`,
   invoked manually or periodically (DZP is no-daemon; there is no automated scheduler).
+  As of `FEAT-CORTEXMANDATORY-9.13.0-001` (2026-09-06), this step (and the equivalent step on
+  `/session update` and `/session transfer`) is **required** and blocking, with a shipped default
+  **timeout of 600 seconds** (measured-raised from an initial 180s draft on 2026-09-08 after a live
+  428s run exceeded it — `ISS-CORTEXINDEXSTAMP-9.13.0-001` part 2, USER ruling D95). **This ceiling
+  is a per-install tunable, not a fixed protocol constant** — Cortex indexing cost scales with
+  repo/brain size, so larger installs need more headroom (`ISS-CORTEXCEILINGTUNABLE-9.13.0-001`,
+  USER ruling D119, 2026-09-08). To raise it: time `brain index --incremental` against your largest
+  expected content delta and set the ceiling to at least 1.5x that duration, then set
+  `cortex.index_timeout_seconds` in `protocol.config.yaml` (wired since AMD15-2; read by
+  `script_coordinator.py` as a fallback-preserving override of the three required `cortex-medium`
+  steps; an invalid value fails loudly — no edit to the protected
+  `.protocol-state/script_dependencies.yaml` is needed). The required `session-start`
+  `cortex-recall` step has its own separate key, `cortex.recall_timeout_seconds` (shipped `180`;
+  `ISS-RECALLTIMEOUTLOAD-9.13.0-001`), because recall cost scales with machine load rather than
+  brain size alone. See `protocol/skills/brain.md`'s Cortex Integration Contract,
+  "Session-lifecycle ceiling is a per-install tunable" subsection, for the full detail. `DZP_ALLOW_CORTEX_SKIP=1` remains the
+  break-glass for a genuinely Cortex-unavailable install — it is not a tuning lever for a slow one.
 - Lifecycle events (`pre-protected-edit`, `pre-release`, `session-end`, `post-migration`,
   `pre-publish`, `post-rotation`, `cortex-rebuild-full`, …) are routed through `dzp.py event` and
   may fire advisory Cortex recall. Advisory steps are always fail-soft and never block the workflow.
+- **`post-rotation`** (`FEAT-RECORDROTATION-9.13.0-001`) fires automatically from
+  `scripts/dzp-rotate.py rotate`/`genesis` after a successful protected-record rotation (pass
+  `--no-post-rotation` to skip it) — see `docs/guides/RECORD_ROTATION.md`. The legacy
+  `scripts/file-rotate.py` / `scripts/domain-record-rotate.py` are now non-executing shims (v9.13.0
+  A9.14) and never fire this event themselves.
 
 ---
 
@@ -259,6 +370,7 @@ Use the root wrappers (`scripts/brain.ps1` on Windows, `scripts/brain.sh` on POS
 | `brain status` shows `degraded`/`unavailable` | Inspect `backup_info` + `integrity-fail.flag`; restore via `brain restore --from <backup> --verify`. |
 | Memories seem to "vanish" pre-v9.7.2 | The SEC-CORTEX-MEM-001 keying bug — upgrade to v9.7.2, re-run `brain seed` (§5). |
 | `database is locked` / silent hang on Windows+OneDrive | See §10.1 below. |
+| Cortex UI's `GET /api/v1/health` returns `internal_failure` | See §10.2 below — set `DZP_CORTEX_UI_DIAG_LOG=1` and re-launch to capture the real exception to stderr. |
 
 ### 10.1 Windows + OneDrive: database lock during index / migration
 
@@ -282,6 +394,39 @@ short-lived and rarely conflict with OneDrive sync.
 > OneDrive-managed folder on most systems, so this issue arises only if you have
 > customized `data_dir:` in `brain.config.yaml` to a OneDrive-synced path.
 
+### 10.2 Cortex UI: `GET /api/v1/health` returns `internal_failure`
+
+The Cortex UI service (`python dzp.py cortex-ui`) exposes an authenticated
+`/api/v1/health` route (`cortex_ui/service/app.py::_health()`) whose failures are, by
+design, never disclosed to the browser beyond a stable error code (Sec11.2) — the
+underlying exception is never in the HTTP response. This is correct for a browser
+client but leaves a real operator with no local signal to diagnose an unexpected
+`internal_failure` (500).
+
+A permanent, **default-off** diagnostic lever exists for exactly this
+(`BUG-CORTEXUIHEALTH-9.13.0-001`, A7.1): set the environment variable
+`DZP_CORTEX_UI_DIAG_LOG=1` before launching `python dzp.py cortex-ui`. When set, any
+exception the health route's own `status_factory()` call raises is written as ONE line
+— `type(exc).__name__` plus the exception's own message (redacted for session
+cookies/CSRF tokens/passwords/keyring secrets, then truncated to 200 characters) — to
+this process's **stderr only**. It is never written to a file, and it never appears in
+the HTTP response body. The lever is OFF by default (no output, no behavior change)
+unless this variable is explicitly set.
+
+```powershell
+# Windows PowerShell
+$env:DZP_CORTEX_UI_DIAG_LOG = "1"
+python dzp.py cortex-ui
+```
+
+```bash
+# macOS/Linux
+DZP_CORTEX_UI_DIAG_LOG=1 python dzp.py cortex-ui
+```
+
+This is a permanent, documented troubleshooting capability, not a temporary debug patch
+— its prior absence was itself a disclosed logging/monitoring gap (OWASP A09:2021).
+
 ---
 
 ## 11. Boundaries recap (for agents)
@@ -299,4 +444,4 @@ short-lived and rarely conflict with OneDrive sync.
 [`.protocol-state/brain/README.md`](../../.protocol-state/brain/README.md) (engine README) ·
 [`VERSION.md`](../../VERSION.md) / [`CHANGELOG.md`](../../CHANGELOG.md) (release history).
 
-**Domain Zero Protocol v9.12.1 — DZP Cortex**
+**Domain Zero Protocol v9.13.0 — DZP Cortex**
