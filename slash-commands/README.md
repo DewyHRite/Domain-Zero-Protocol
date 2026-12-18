@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.12.1 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 # Slash Commands
 
 Ready-to-use slash command files for Claude Code CLI.
@@ -43,6 +43,10 @@ cp -r slash-commands/* .claude/commands/
 | `/ts-tier1`..`/ts-tier4`, `/ts-codered` | Tiered troubleshooting sessions |
 | `/ts-status`, `/ts-escalate`, `/ts-complete`, `/ts-history` | Troubleshooting session management |
 | `/sys-update` | System update framework entry |
+| `/dzp-rotate` | Hardened protected-record rotation engine (USER-run; check/status/verify/rotate/genesis) |
+| `/dzp-train` | Bounded Auto-mode mission ceremony with durable resume (Gojo) |
+
+> Toji (the external auditor) has no slash command by design: invoke it with `Read protocol/toji.agent.md and audit [target]`.
 
 ## Usage
 

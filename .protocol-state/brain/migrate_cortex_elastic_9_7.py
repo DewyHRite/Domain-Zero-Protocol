@@ -39,6 +39,7 @@ References:
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import sqlite3
@@ -51,9 +52,24 @@ from typing import Any
 # Bootstrap: locate the cortex package relative to this file.
 # ---------------------------------------------------------------------------
 
+# CODE-PSMBOOT-9.13.0-001: this script (unlike its two siblings
+# migrate_cortex_storage_9_4.py / migrate_cortex_graph_9_6.py, which live one
+# level up in .protocol-state/) already lives INSIDE .protocol-state/brain/,
+# so the `cortex` package it imports below is a SIBLING of this file, not a
+# "brain" subdirectory of it. The inherited `_PROTO_STATE / "brain"` formula
+# (copied from those two siblings) therefore computed a nonexistent, dead
+# path (.protocol-state/brain/brain) that never appeared on sys.path with any
+# effect -- this script's `from cortex... import ...` only ever worked
+# because some OTHER already-collected module (e.g. tests/conftest.py)
+# happened to have already put the real .protocol-state/brain on sys.path
+# first. Fixed to reference this file's own directory directly.
 _PROTO_STATE = Path(__file__).resolve().parent
-_BRAIN_DIR = _PROTO_STATE / "brain"
-if str(_BRAIN_DIR) not in sys.path:
+_BRAIN_DIR = _PROTO_STATE
+# BUG-TESTORDER-9.13.0-002 (P2, proven -- disclosed but not fixed by
+# BUG-TESTORDER-9.13.0-001/commit c23d2272): position check, not bare
+# membership -- see .protocol-state/script_coordinator.py's identical fix
+# for the full mechanism this closes.
+if not sys.path or sys.path[0] != str(_BRAIN_DIR):
     sys.path.insert(0, str(_BRAIN_DIR))
 
 from cortex.store import (  # noqa: E402
@@ -201,6 +217,14 @@ def _resolve_db(args_db: str | None, args_repo: str | None) -> Path:
         return _validate_db_path(args_db)
     from cortex import paths as _paths
     repo = Path(args_repo).resolve() if args_repo else Path.cwd()
+    # Does not read the git-ignored local config layer; refuse rather than resolve a wrong
+    # (and possibly newly created) data directory. SystemExit escapes the fallbacks below.
+    if os.path.lexists(repo / ".protocol-state" / "brain" / "brain.config.local.yaml"):
+        raise SystemExit(
+            "REFUSING: .protocol-state/brain/brain.config.local.yaml exists. This migration "
+            "utility does not read the local config layer and would resolve the wrong data "
+            "directory. Pass --db with the explicit brain.db path, or remove the layer file."
+        )
     try:
         config: dict[str, Any] = {}
         cfg_file = repo / ".protocol-state" / "brain" / "brain.config.yaml"

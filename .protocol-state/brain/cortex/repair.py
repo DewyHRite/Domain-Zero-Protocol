@@ -139,7 +139,12 @@ from . import recovery
 #   - model-cache           : paths.model_cache()
 #   - backups               : store.py Store.backup_db() (brain.db copies + .manifest.json siblings)
 #   - recovery-exports      : brain.py _do_memory_export()'s default out_dir (escrow-wrapped snapshots)
-_FIXED_DIR_NAMES = ("memories", "model-cache", "backups", "recovery-exports")
+# ISS-REPAIRPERMSREACH-9.13.0-001: "control" (control.db owner identity + SIEM, and
+# its -wal/-shm/pre-reset .bak siblings) and "launcher" (Cortex UI launcher state
+# and secret-delivery files) hold the MOST sensitive Cortex UI material and were
+# outside this tool's reach; both are now fixed dirs with dynamic file contents.
+_FIXED_DIR_NAMES = ("memories", "model-cache", "backups", "recovery-exports", "control", "launcher")
+_DYNAMIC_DIR_NAMES = ("backups", "recovery-exports", "control", "launcher")
 
 # Fixed-name files this tool hardens, directly under data_dir. Sourced from:
 #   - brain.db               : store.py primary DB (SEC-CORTEXSTOR-9.12.0-001 residual (b))
@@ -222,7 +227,7 @@ def inventory(data_dir: "str | Path") -> list[tuple[Path, str]]:
     entries += [(d / name, "dir") for name in _FIXED_DIR_NAMES]
     entries += [(d / name, "file") for name in _FIXED_FILE_NAMES]
 
-    for dyn_dir_name in ("backups", "recovery-exports"):
+    for dyn_dir_name in _DYNAMIC_DIR_NAMES:
         dyn_dir = d / dyn_dir_name
         if _is_link_or_reparse(dyn_dir):
             continue
@@ -781,10 +786,13 @@ def apply_repairs(
 _MANIFEST_RETENTION_COUNT = 10
 
 
-def _prune_old_repair_manifests(data_dir: "str | Path", *, retention_count: int = _MANIFEST_RETENTION_COUNT) -> None:
+def _prune_old_repair_manifests(
+    data_dir: "str | Path", *, retention_count: int = _MANIFEST_RETENTION_COUNT,
+    keep: "Path | None" = None,
+) -> None:
     """Keep at most `retention_count` `repair-perms-*.manifest.json` files in
     `data_dir`, deleting the oldest first. The timestamped filename format
-    (`%Y%m%dT%H%M%SZ`) sorts lexicographically = chronologically, exactly
+    (UTC second, optional subsecond and collision sequence) sorts chronologically, exactly
     like `Store.backup_db()`'s `brain-*.db` pruning. Fail-soft: a prune
     failure (e.g. a permissions race) must never fail the repair run that
     triggered it -- only the accumulation cleanup is skipped, loudly."""
@@ -794,7 +802,8 @@ def _prune_old_repair_manifests(data_dir: "str | Path", *, retention_count: int 
     excess = len(all_manifests) - retention_count
     if excess <= 0:
         return
-    for old in all_manifests[:excess]:
+    candidates = [path for path in all_manifests if path != keep]
+    for old in candidates[:excess]:
         try:
             old.unlink()
         except OSError as e:
@@ -808,8 +817,8 @@ def _prune_old_repair_manifests(data_dir: "str | Path", *, retention_count: int 
 def write_repair_manifest(data_dir: "str | Path", results: list[PathResult]) -> Path:
     """Write the full PRE-repair snapshot (prior mode/ACL state) to a
     timestamped report inside data_dir, itself owner-only via
-    `recovery.write_owner_only` (O_EXCL -- the timestamped filename already
-    guarantees no collision). This is the rollback knowledge: once a path is
+    `recovery.write_owner_only`. The exclusive create preserves earlier
+    manifests even if the clock repeats a reading. Once a path is
     chmod'd, its prior mode is not otherwise recoverable.
 
     Only entries with `existed=True` are included (an absent path has no
@@ -823,12 +832,13 @@ def write_repair_manifest(data_dir: "str | Path", results: list[PathResult]) -> 
     run's own manifest (the rollback knowledge for THIS repair) from being
     written first.
     """
-    ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    manifest_path = Path(data_dir) / f"repair-perms-{ts}.manifest.json"
+    seconds, nanoseconds = divmod(time.time_ns(), 1_000_000_000)
+    utc = time.gmtime(seconds)
+    stem = f"repair-perms-{time.strftime('%Y%m%dT%H%M%SZ', utc)}_{nanoseconds:09d}"
     present = [r for r in results if r.existed]
     payload = json.dumps(
         {
-            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", utc),
             "data_dir": str(data_dir),
             "issue": "SEC-CORTEXSTOR-9.12.0-001",
             "paths": [
@@ -843,9 +853,17 @@ def write_repair_manifest(data_dir: "str | Path", results: list[PathResult]) -> 
         },
         indent=2,
     ).encode("utf-8")
-    recovery.write_owner_only(manifest_path, payload)
-    _prune_old_repair_manifests(data_dir)
-    return manifest_path
+    root = Path(data_dir)
+    for sequence in range(1_000):
+        suffix = f"_{sequence:03d}" if sequence else ""
+        manifest_path = root / f"{stem}{suffix}.manifest.json"
+        try:
+            recovery.write_owner_only(manifest_path, payload)
+        except FileExistsError:
+            continue
+        _prune_old_repair_manifests(data_dir, keep=manifest_path)
+        return manifest_path
+    raise FileExistsError(f"No unused repair manifest name for {stem} in {root}")
 
 
 # ---------------------------------------------------------------------------
@@ -869,3 +887,64 @@ def run_repair(data_dir: "str | Path", *, dry_run: bool = False) -> tuple[list[P
     # call site that can state the root directly, with no ambiguity.
     final = apply_repairs(pre, dry_run=dry_run, data_dir=data_dir)
     return final, manifest_path
+
+
+# ---------------------------------------------------------------------------
+# v9.13.0 UI-01f (Cortex-UI engineering plan Phase 1 domain extraction,
+# tranche 6/8, "Recovery cluster"): compute-side relocations for brain.py's
+# `_repair_perms_cmd`. This handler was already close to a pure wrapper over
+# `run_repair()` above (same shape as the Release domain's `_gnogo`, which
+# already delegated its core computation to `store.go_no_go_pack()` before
+# UI-01d touched it) -- the two remaining pieces of real (non-presentation)
+# logic are relocated here per the controller's "extract COMPUTE, retain
+# RENDER" ruling. brain.py keeps the same-name, same-signature CLI wrapper,
+# doing all the print formatting itself.
+# ---------------------------------------------------------------------------
+
+
+def resolve_dry_run(requested_dry_run: bool, confirmed: bool) -> bool:
+    """CodeRabbit round-1 (PR #116) gating decision, relocated verbatim from
+    brain.py's `_repair_perms_cmd`: every OTHER mutating subcommand in this
+    CLI gates itself explicitly (`reset` requires `--yes`, `encrypt` requires
+    `--execute`) -- `--yes` is required here too to actually APPLY changes;
+    its absence (with no `--dry-run` either) degrades to a dry run rather
+    than mutating permissions unannounced. Pure boolean computation, no I/O.
+    """
+    return requested_dry_run or not confirmed
+
+
+@dataclass
+class RepairSummary:
+    """Pure aggregation result for `summarize_repair_results` below."""
+    present: list  # list[PathResult] with existed=True
+    failed: int
+    link_rejected: int
+    would: int
+    already_ok: int
+    repaired: int
+    exit_code: int
+
+
+def summarize_repair_results(results: list, *, dry_run: bool) -> RepairSummary:
+    """Pure aggregation over `run_repair()`'s results, relocated verbatim
+    from brain.py's `_repair_perms_cmd` print-formatting loop's underlying
+    counts. The fail-closed exit-code decision (any FAILED-* outcome, when
+    NOT a dry run, means exit 1 -- the v9.9.x `write_owner_only` precedent:
+    a partial failure must be loud and reflected in the exit code, never
+    silently continued past) is genuine business logic, not presentation, so
+    it is computed here rather than left to the CLI wrapper's formatting
+    layer. A dry run NEVER produces a non-zero exit code, matching the
+    original's control flow (the `if failed:` check only ever ran in the
+    non-dry-run branch).
+    """
+    present = [r for r in results if r.existed]
+    failed = sum(1 for r in present if r.outcome.startswith("FAILED"))
+    link_rejected = sum(1 for r in present if r.outcome == "FAILED-link-rejected")
+    would = sum(1 for r in present if r.outcome == "WOULD-REPAIR")
+    already_ok = sum(1 for r in present if r.outcome == "ALREADY-OK")
+    repaired = sum(1 for r in present if r.outcome == "REPAIRED")
+    exit_code = 0 if dry_run else (1 if failed else 0)
+    return RepairSummary(
+        present=present, failed=failed, link_rejected=link_rejected,
+        would=would, already_ok=already_ok, repaired=repaired, exit_code=exit_code,
+    )
