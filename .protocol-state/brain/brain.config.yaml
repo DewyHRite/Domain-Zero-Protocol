@@ -24,7 +24,13 @@ include_protected:
   - .protocol-state/dev-notes.md
   - .protocol-state/security-review.md
   - .dzp-domain/domain.record.md
-include_reports: []
+# USER directive 2026-08-11: full audit reports (Toji/Sukuna) must be Cortex-searchable,
+# not just their protected-record stubs. Classification: trust='semi' (default-deny,
+# SEC-CORTEX-001 — audit reports are cited evidence, included in --trust trusted,semi
+# decision-grade queries), source_type='doc' (path-based; a dedicated 'report' mapping
+# for audits/ is an optional engine follow-up). Folder absent on an install => skipped.
+include_reports:
+  - audits
 include_code:
   - scripts
 exclude_tokens:

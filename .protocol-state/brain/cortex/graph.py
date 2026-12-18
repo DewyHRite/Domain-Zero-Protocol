@@ -264,6 +264,53 @@ def query_open_by_type(
     return [dict(zip(cols, r)) for r in rows]
 
 
+def count_open_by_type(
+    conn,
+    *,
+    trust: list[str],
+    install_id: str | None = None,  # None = all installs (federation mode)
+) -> dict[str, int]:
+    """Return {entity_type: count} for ALL entity types in ONE query -- never
+    one call per type. Zero-filled for types with no open, trust-matching
+    entities (ISS-WORKSPACECOLLECTIONS-9.13.0-001, design Sec3.1).
+
+    SEC-GRAPH-001: trust filter applied directly on cortex_entities.trust
+    (no edge traversal here, so single-table filter is sufficient, mirroring
+    query_open_by_type's own single-table posture).
+    SEC-GRAPH-004: parameterized placeholders for trust values and install_id.
+
+    Covered by idx_entities_type_status_install(entity_type, status,
+    install_id) (.protocol-state/brain/cortex/store.py) -- the same index
+    query_open_by_type's own WHERE clause already relies on.
+    """
+    trust_placeholders = ",".join("?" for _ in trust)
+    if install_id is not None:
+        rows = conn.execute(
+            f"""
+            SELECT entity_type, COUNT(*) FROM cortex_entities
+            WHERE status = 'open'
+              AND trust IN ({trust_placeholders})
+              AND install_id = ?
+            GROUP BY entity_type
+            """,
+            (*trust, install_id),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            f"""
+            SELECT entity_type, COUNT(*) FROM cortex_entities
+            WHERE status = 'open'
+              AND trust IN ({trust_placeholders})
+            GROUP BY entity_type
+            """,
+            (*trust,),
+        ).fetchall()
+    counts = {t: 0 for t in ENTITY_TYPES}  # reuse the canonical closed-set constant
+    for entity_type, n in rows:
+        counts[entity_type] = n
+    return counts
+
+
 def query_blockers_for(
     conn,
     entity_id: str,
