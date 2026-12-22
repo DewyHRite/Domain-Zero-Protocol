@@ -344,15 +344,8 @@ def main(argv: list[str] | None = None) -> int:
                          help="Force full re-index bypassing source-freshness checks")
     p_index.add_argument("--dry-run", action="store_true")
     p_index.add_argument("--quiet", action="store_true")
-    # ISS-HOOKNOENFORCE-9.13.0-P2-001: opt-in, hidden flag. When set, THIS
-    # invocation owns <data_dir>/index.lock end-to-end (acquire, staleness
-    # reap, release) inside its own process, independent of whatever
-    # launched it -- see cortex/index_lock.py's module docstring. Default
-    # OFF, so `brain.py index` invoked directly/interactively keeps its
-    # exact pre-existing behavior (no lock semantics change, per the
-    # explicit constraint that this fix must not change Cortex index
-    # semantics). The SessionEnd hook scripts pass this flag so lock
-    # cleanup no longer depends on the hook's own host process surviving.
+    # All writing index invocations own index.lock. This compatibility flag
+    # preserves the hooks' fail-soft exit when a caller omits --report-lock-held.
     p_index.add_argument("--own-lock", action="store_true", help=argparse.SUPPRESS)
     # AMD10-102a1 (SEC-GATECOMMIT-9.13.0-P1-002, Megumi change 1 / Maki 3): with --own-lock, report a
     # HELD lock as exit 76 (`cortex.index_lock.INDEX_EXIT_LOCK_HELD`) instead of the hooks' historical
@@ -581,6 +574,15 @@ def main(argv: list[str] | None = None) -> int:
             "content-orphan compact (SEC-CORTEXBM25ORPHAN-9.13.0-P3-001); "
             "requires a successful pre-op backup on a live (non-dry-run) run"
         ),
+    )
+
+    p_upgrade = sub.add_parser(
+        "upgrade-schema", help="Check or explicitly upgrade an existing Cortex database schema"
+    )
+    p_upgrade.add_argument(
+        "--i-have-upgraded-all-installs",
+        action="store_true",
+        help="Back up and migrate after every installation using this store has been updated.",
     )
 
     # SEC-CORTEX-ACCESS-009 (v9.7.1): brain restore — copy a backup over brain.db
@@ -956,7 +958,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
-    # AMD10-102a1: the index lock (when --own-lock) is entered into this stack BEFORE admission and
+    # The index lock is entered into this stack before admission and
     # before any model is built, and released by the `finally` at the end of this function.
     _own_lock_stack = contextlib.ExitStack()
     try:
@@ -969,8 +971,8 @@ def main(argv: list[str] | None = None) -> int:
         # hundreds of MB) before it learned it was skipping. The cheap lock decision (one exclusive
         # create) now precedes the admission block and the Embedder build, and the lock is held through
         # the run; a skip costs no gate measurement, no model and no subprocess.
-        _lock_handle = None  # the LockHandle this process owns when --own-lock took the lock (AMD10-102a2)
-        if args.cmd == "index" and getattr(args, "own_lock", False) and not getattr(args, "dry_run", False):
+        _lock_handle = None
+        if args.cmd == "index" and not args.dry_run:
             from cortex.index_lock import INDEX_EXIT_LOCK_HELD as _EXIT_LOCK_HELD
             from cortex.index_lock import acquire_index_lock as _acquire_index_lock
 
@@ -979,7 +981,7 @@ def main(argv: list[str] | None = None) -> int:
                 _acquire_index_lock(_lock_data_dir, log=lambda m: _hook_style_log(_lock_data_dir, m))
             )
             if not _lock_handle:
-                if getattr(args, "report_lock_held", False):
+                if args.report_lock_held or not args.own_lock:
                     _holder = _lock_handle.holder or {}
                     print(
                         f"[CORTEX:index-lock] SKIPPED lock held by {_holder.get('kind', 'unknown')} "
@@ -1093,6 +1095,9 @@ def main(argv: list[str] | None = None) -> int:
             out = _do_memory_export(repo, cfg, data_dir, getattr(args, "out_dir", None), allow_prompt=True)
             print("exported:", out if out else "skipped (no escrow passphrase)")
             return 0
+
+        if args.cmd == "upgrade-schema":
+            return _upgrade_schema_cmd(repo, cfg, args, allow_unsafe=allow_unsafe)
 
         # Task 8 (R1b §17.0): recover — diagnostics + guided ladder + journaled repair.
         # Dispatch early — opens brain.db directly (no Store construction).
@@ -1221,10 +1226,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "index":
             # WI-10/WI-11: --full wins if both flags passed; maps to force=True in ingest.
             full = getattr(args, "full", False)
-            # ISS-HOOKNOENFORCE-9.13.0-P2-001: with --own-lock this process owns index.lock for the
-            # duration of _index() below. AMD10-102a1: it was acquired at the TOP of main() (lock first),
-            # and is released by the `finally` at the end of main() regardless of what happens to any
-            # launcher; a --dry-run never took it (it embeds nothing and writes nothing).
+            # A writing index holds index.lock through _index() and releases it
+            # in main()'s finally block. A dry run embeds and writes nothing.
             return _index(repo, cfg, store, emb, dry_run=args.dry_run, quiet=args.quiet,
                           full=full, allow_unsafe=allow_unsafe, grant=_index_grant,
                           lock_handle=_lock_handle,
@@ -1870,6 +1873,50 @@ def _escrow_passphrase(*, allow_prompt: bool = True) -> "str | None":
     return None
 
 
+def _upgrade_schema_cmd(repo, cfg, args, *, allow_unsafe: bool) -> int:
+    from cortex import crypto, recover, service_lock
+    from cortex.errors import SchemaMismatchError
+    from cortex.index_lock import acquire_index_lock
+    from cortex.store import upgrade_schema
+
+    data_dir = paths.data_dir(repo, cfg, allow_unsafe=allow_unsafe)
+    db = data_dir / "brain.db"
+    if not db.is_file() or db.is_symlink():
+        raise RuntimeError(f"Expected an existing brain.db file at {db}.")
+    apply = args.i_have_upgraded_all_installs
+    service = service_lock.ServiceLock(data_dir)
+    try:
+        service.acquire()
+    except service_lock.ServiceLockHeld as exc:
+        raise RuntimeError("Stop Cortex UI for this store before checking or upgrading its schema.") from exc
+    try:
+        with acquire_index_lock(data_dir, kind="restore") as lock:
+            if not lock:
+                raise RuntimeError("Another Cortex operation is running. Wait for it to finish and retry.")
+            blocker = recover.restore_marker_blocks(data_dir)
+            if blocker:
+                raise RuntimeError(blocker)
+            key = crypto.resolve_key(data_dir, allow_prompt=False) if _candidate_is_encrypted(db) else None
+            try:
+                current, target = upgrade_schema(
+                    db, encryption_key=key, apply=apply,
+                    install_id=paths.resolve_install_segment(repo, cfg),
+                    check_lock=lock.check,
+                )
+            except SchemaMismatchError as exc:
+                raise RuntimeError(str(exc)) from exc
+    finally:
+        service.release()
+    if current == target:
+        print(f"{db}: schema v{current} is current.")
+    elif apply:
+        print(f"{db}: upgraded schema v{current} to v{target}.")
+    else:
+        print(f"{db}: schema v{current} can be upgraded to v{target}.")
+        print("Once all installations sharing this store are updated, rerun with --i-have-upgraded-all-installs.")
+    return 0
+
+
 def _open_brain_db(data_dir):
     """Open brain.db with the encryption key if encrypted, otherwise plaintext sqlite3.
     Returns a DB connection. Caller is responsible for closing it.
@@ -1999,6 +2046,7 @@ def _reset_orphans(
     execute: bool,
     older_than_days: int = 30,
     hard_delete: bool = False,
+    protected_dirs: "tuple[Path, ...]" = (),
 ) -> int:
     """BUG-CORTEX-PROLIF: GC of orphaned install dirs in the Cortex data root.
 
@@ -2028,6 +2076,7 @@ def _reset_orphans(
         execute=execute,
         older_than_days=older_than_days,
         hard_delete=hard_delete,
+        protected_dirs=protected_dirs,
     )
 
     # Always print skipped dirs so the operator can audit the logic
@@ -2197,6 +2246,8 @@ def _recover_cmd(repo: Path, cfg: dict, args, *, allow_unsafe: bool = False) -> 
                 "allow-cross-install override used",
                 file=sys.stderr,
             )
+        for note in result.get("notes", []):
+            print(f"mirror restore: {note}", file=sys.stderr)
         print(f"recovered {data_dir_path} from mirror {mirror_dir_path}:")
         for item in result["restored"]:
             print(f"  - {item}")
@@ -2872,7 +2923,8 @@ def _reset(repo: Path, cfg: dict, args, *, allow_unsafe: bool = False) -> int:
     # Handled BEFORE the full-reset path so it never touches the current brain.db.
     scope_arg: str = getattr(args, "scope", "all")
     if scope_arg == "orphans":
-        data_root = paths.data_dir(repo, cfg, allow_unsafe=allow_unsafe).parent
+        active_dir = paths.data_dir(repo, cfg, allow_unsafe=allow_unsafe)
+        data_root = active_dir.parent
         current_id = paths.resolve_install_segment(repo, cfg)
         execute: bool = getattr(args, "execute", False)
         older_than_days: int = getattr(args, "older_than_days", 30)
@@ -2883,6 +2935,7 @@ def _reset(repo: Path, cfg: dict, args, *, allow_unsafe: bool = False) -> int:
             execute=execute,
             older_than_days=older_than_days,
             hard_delete=hard_delete,
+            protected_dirs=(active_dir,),
         )
 
     # §17.4 (R1b Task 7): preserving/unrecoverable split for self/all scopes.

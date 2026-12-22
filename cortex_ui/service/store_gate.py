@@ -690,11 +690,16 @@ class StoreGate:
     def classify(self, method: str, path_template: str) -> "Mode | str | None":
         """The manifest class for a route: a `Mode`, `"exempt"`, or `None` when
         the route is in neither table (a completeness-test failure)."""
-        key = (method.upper(), path_template)
-        found = self._route_classes.get(key)
+        method = method.upper()
+        found = self._route_classes.get((method, path_template))
         if found is not None:
             return found
-        return exempt_reason(method, path_template) and "exempt" or None
+        if exempt_reason(method, path_template):
+            return "exempt"
+        # Starlette dispatches implicit HEAD requests to the GET handler.
+        if method == "HEAD":
+            return self.classify("GET", path_template)
+        return None
 
     def _template_for(self, request: Any) -> "str | None":
         scope = request.scope

@@ -253,7 +253,9 @@ if ($status) {
             '.protocol-state/script_dependencies.yaml',
             '.protocol-state/brain/cortex_trigger.py',
             '.protocol-state/brain/brain.py',
-            '.protocol-state/brain/cortex/ingest.py'
+            '.protocol-state/brain/cortex/ingest.py',
+            '.protocol-state/rotation.py',
+            'scripts/check_agents_md_sync.py'
         )
 
         function Get-ProtectedPaths {

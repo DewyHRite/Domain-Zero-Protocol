@@ -306,8 +306,15 @@ def _tokenize(fragment: str) -> "list[str]":
     return [_strip_matching_quotes(t) for t in _TOKEN_RE.findall(fragment)]
 
 
-def _non_flag_tokens(tokens: "list[str]") -> "list[str]":
-    return [t for t in tokens if t and not t.startswith("-") and not t.startswith("/")]
+def _non_flag_tokens(tokens: "list[str]", *, keep_absolute: bool = False) -> "list[str]":
+    """The tokens that are not option flags. A token starting with `/` is a Windows switch (`/s`, `/q`, `/MIR`) for
+    the cmd.exe verbs and robocopy, so those callers leave it out (the default); for `rm`, `find`, `git clean` and
+    PowerShell's Remove-Item it is an absolute POSIX path and must be kept, or `rm -rf /abs/protected ./build` is
+    checked as `./build` alone (Megumi PR #121 finding 89)."""
+    return [
+        t for t in tokens
+        if t and not t.startswith("-") and (keep_absolute or not t.startswith("/"))
+    ]
 
 
 def _extract_literal_or_none(raw: str) -> "str | None":
@@ -354,7 +361,7 @@ def _detect_verbs(fragment: str) -> "list[_VerbMatch]":
             for f in flags
         )
         if recursive:
-            matches.append(_VerbMatch("rm -r", _non_flag_tokens(tokens[1:]), fragment))
+            matches.append(_VerbMatch("rm -r", _non_flag_tokens(tokens[1:], keep_absolute=True), fragment))
 
     # --- rmdir /s  and  rd /s (cmd.exe) ---
     if tokens[0].lower() in ("rmdir", "rd") and any(t.lower() in ("/s", "-s") for t in tokens[1:]):
@@ -376,7 +383,7 @@ def _detect_verbs(fragment: str) -> "list[_VerbMatch]":
         for i, t in enumerate(tokens[1:], start=1):
             if t.lower() in ("-path", "-literalpath") and i + 1 < len(tokens):
                 targets.append(tokens[i + 1])
-        targets.extend(_non_flag_tokens(tokens[1:]))
+        targets.extend(_non_flag_tokens(tokens[1:], keep_absolute=True))
         if targets:
             matches.append(_VerbMatch("Remove-Item -Recurse", targets, fragment))
 
@@ -392,12 +399,12 @@ def _detect_verbs(fragment: str) -> "list[_VerbMatch]":
     if len(tokens) >= 2 and tokens[0].lower() == "git" and tokens[1].lower() == "clean":
         flags_joined = "".join(t for t in tokens[2:] if t.startswith("-"))
         if "x" in flags_joined:
-            positionals = _non_flag_tokens(tokens[2:])
+            positionals = _non_flag_tokens(tokens[2:], keep_absolute=True)
             matches.append(_VerbMatch("git clean -x", positionals or ["."], fragment))
 
     # --- find ... -delete (target = first positional after `find`) ---
     if tokens[0].lower() == "find" and any(t.lower() == "-delete" for t in tokens[1:]):
-        positionals = _non_flag_tokens(tokens[1:])
+        positionals = _non_flag_tokens(tokens[1:], keep_absolute=True)
         matches.append(_VerbMatch("find -delete", positionals[:1] if positionals else [], fragment))
 
     # --- shutil.rmtree(...) (Python) ---
@@ -501,7 +508,9 @@ def _expand(raw: str, cwd: Path, env: "dict[str, str]") -> "tuple[str, bool]":
 
 
 def _resolve_candidate(raw: str, cwd: Path, env: "dict[str, str]") -> "Path | None":
-    if not raw or raw in (".", "..", "-"):
+    # `.` and `..` are real targets (`git clean -fdx` defaults to `.`; `find . -delete`): they resolve against the
+    # command's own cwd below. Only an empty token and a bare `-` (stdin, not a path) are skipped.
+    if not raw or raw == "-":
         return None
     expanded, had_unresolved = _expand(raw, cwd, env)
     if had_unresolved:
@@ -735,12 +744,62 @@ def _evaluate(command_text: str, cwd: Path, env: "dict[str, str]", roots: Protec
     return out
 
 
-def main(argv: "list[str] | None" = None) -> int:
-    raw_stdin = sys.stdin.read() if not sys.stdin.isatty() else ""
+# A byte-order mark in front of the JSON, in the forms it takes when a Windows host (PowerShell 5.1 with a UTF-8
+# console writes one to a child's stdin) or a decoder in between got the bytes wrong: the real U+FEFF, and the
+# three bytes EF BB BF read as cp1252/latin-1 or as cp437.
+_BOM_PREFIXES = ("\ufeff", "\u00ef\u00bb\u00bf", "\u2229\u2557\u2510")
+
+
+def _strip_leading_bom(text: str) -> str:
+    changed = True
+    while changed:
+        changed = False
+        for prefix in _BOM_PREFIXES:
+            if text.startswith(prefix):
+                text = text[len(prefix):]
+                changed = True
+    return text
+
+
+def _decode_stdin_bytes(data: bytes) -> str:
+    """UTF-8 (BOM stripped) by default; UTF-16 when it announces itself; an invalid UTF-8 body is read as cp1252
+    with replacement so a stray byte can never make the guard crash (it would then fail open silently)."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return _strip_leading_bom(data.decode("utf-16", errors="replace"))
     try:
-        payload = json.loads(raw_stdin) if raw_stdin.strip() else {}
-    except json.JSONDecodeError:
-        payload = {}
+        return _strip_leading_bom(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        return _strip_leading_bom(data.decode("cp1252", errors="replace"))
+
+
+def _read_stdin_text() -> str:
+    stream = sys.stdin
+    if stream.isatty():
+        return ""
+    raw = getattr(stream, "buffer", None)
+    if raw is not None:
+        return _decode_stdin_bytes(raw.read())
+    return _strip_leading_bom(stream.read())
+
+
+def main(argv: "list[str] | None" = None) -> int:
+    raw_stdin = _read_stdin_text()
+    payload: "dict" = {}
+    if raw_stdin.strip():
+        try:
+            parsed = json.loads(raw_stdin)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            payload = parsed
+        else:
+            # Still fail open (this hook is a tripwire), but never silently: a payload nobody can read is a guard
+            # that is not guarding, and the owner should be able to see that in the hook output.
+            print(
+                "DZP delete guard (G5): stdin was not a valid JSON object -- ALLOWING this command "
+                "(fail-open); the hook payload could not be read.",
+                file=sys.stderr,
+            )
 
     tool_name = str(payload.get("tool_name") or "")
     if tool_name not in ("Bash", "PowerShell"):

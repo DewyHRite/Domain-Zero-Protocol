@@ -338,19 +338,33 @@ def is_backup_current(
     is an AVAILABILITY cost only -- bounded (finite retries, finite backup
     file size), never unbounded -- and every failure mode this digest check
     can hit still resolves to `False` (never a false "current" verdict)."""
+    return not Path(db).exists() or current_backup_identity(
+        db, data_dir, cfg, verify_digest=verify_digest, encryption_key=encryption_key,
+    ) is not None
+
+
+def current_backup_identity(
+    db: Path,
+    data_dir: Path,
+    cfg: "dict | None" = None,
+    *,
+    verify_digest: bool = True,
+    encryption_key: Any = _RESOLVE_KEY,
+) -> "tuple[int, str] | None":
+    """Return the verified snapshot's generation and restore epoch if it matches the live store."""
     db_path = Path(db)
     if not db_path.exists():
-        return True
+        return None
     backups_dir = Path(data_dir) / "backups"
     if not backups_dir.is_dir():
-        return False
+        return None
     candidates = list(backups_dir.glob(f"{_BACKUP_FILENAME_PREFIX}*{_BACKUP_FILENAME_SUFFIX}"))
     if not candidates:
-        return False
+        return None
     try:
         latest_backup = max(candidates, key=lambda candidate: candidate.stat().st_mtime)
     except OSError:
-        return False
+        return None
 
     from cortex import recovery as _recovery
 
@@ -371,19 +385,19 @@ def is_backup_current(
         # unresolvable key, unopenable live db) -- never propagate through
         # authorize()'s Gate 4, which every route handler using this
         # checker calls OUTSIDE its own try/except CortexUIError block.
-        return False
+        return None
     if manifest is None or not manifest.content_generation:
         # No manifest at all, OR the additive-field default ("") from a
         # backup taken before this field existed (or whose live read failed
         # at backup time) -- unknown, never silently trusted as current.
-        return False
+        return None
     if getattr(manifest, "method", "") != "snapshot":
         # AMD10-102a1 (SEC-GATECOMMIT-9.13.0-P1-004, Megumi condition 6b): a backup made by
         # the pre-102a1 byte copy may be torn under a concurrent writer, and neither the
         # digest below nor `PRAGMA integrity_check` can tell (spike T5). Only a
         # snapshot-method backup is ever "current"; after the upgrade the first Forget or
         # reset therefore asks for a fresh snapshot backup (the safe direction).
-        return False
+        return None
 
     # A18-5 (SEC-BACKUPFRESH-9.13.0-P3-001): every check above only ever
     # trusts the SIDECAR manifest JSON -- until now this function never
@@ -407,17 +421,17 @@ def is_backup_current(
         # already proven the bytes (the restore's REPLACE hold, after staging hashed the candidate twice
         # and compared it with this very manifest digest; a backup this call just created and hashed).
         if verify_digest and _recovery.sha256_digest(latest_backup) != manifest.integrity_digest:
-            return False
+            return None
     except OSError:
         # Vanished/unreadable between the earlier glob()/stat() and this
         # read (e.g. a concurrent retention prune) -- not current, never
         # raise through authorize()'s Gate 4.
-        return False
+        return None
 
     try:
         backup_generation = int(manifest.content_generation)
     except (TypeError, ValueError):
-        return False
+        return None
 
     try:
         if encryption_key is _RESOLVE_KEY:
@@ -426,7 +440,7 @@ def is_backup_current(
         # CortexKeyUnavailableError (or any other resolution failure) folds
         # into "not current" -- never propagates, never silently treated as
         # "no encryption" / "current".
-        return False
+        return None
 
     from cortex.store import is_valid_restore_epoch as _is_valid_epoch
     from cortex.store import read_content_generation as _read_content_generation
@@ -434,7 +448,7 @@ def is_backup_current(
 
     live_generation = _read_content_generation(db_path, encryption_key)
     if live_generation is None:
-        return False
+        return None
 
     # AMD10-102a1 (SEC-GATECOMMIT-9.13.0-P2-005): the generation integer alone can be REWOUND by a
     # restore to a value an older backup already carries. Require the restore epoch to match too.
@@ -444,13 +458,13 @@ def is_backup_current(
     live_epoch = _read_restore_epoch(db_path, encryption_key)
     manifest_epoch = getattr(manifest, "restore_epoch", "")
     if live_epoch is None:
-        return False
+        return None
     for epoch_value in (live_epoch, manifest_epoch):
         if epoch_value != "" and not _is_valid_epoch(epoch_value):
-            return False
+            return None
     if live_epoch != manifest_epoch:
-        return False
-    return backup_generation == live_generation
+        return None
+    return (backup_generation, manifest_epoch) if backup_generation == live_generation else None
 
 
 def default_backup_status_checker(repo_root: "str | Path", config: "dict | None") -> "Callable[[], bool]":

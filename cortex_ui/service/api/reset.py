@@ -88,22 +88,15 @@ mapping choice, since `hard_delete` is the one axis
 own Sec10 row lists "orphan handling ... quarantine, hard delete" as one
 domain-row phrase, not three distinct primitives.
 
-SHARED-BRAIN GUARD (`Store.check_reset_safety`) IS DELIBERATELY NOT WIRED
-HERE (disclosed narrowing): `brain.py`'s own CLI `_reset` command runs
-`store.check_reset_safety(...)` before `self`/`all` scope actions, as a
-heuristic guard against one install ACCIDENTALLY wiping a brain another,
-DIFFERENT install shares (`SharedBrainError`/`ForeignInstallError`). That
-threat model does not map cleanly onto an authenticated single-owner
-browser session, which has already passed the full four-gate destructive/
-break_glass authorization model (fresh password, terminal step-up, typed
-consequence, current-backup acknowledgement) -- a strictly STRONGER
-authorization posture than the CLI's own bare `--yes` flag. Wiring the
-heuristic guard on top would additionally require constructing a full
-`Store` (with its own `dim`/`vector_backend`/`install_id` resolution) for
-`scope=all`, which today performs the wipe via the existing `wipe_store`
-facade primitive with NO `Store` construction at all -- see that route's
-own docstring. Flagged here explicitly for Megumi/USER review, not
-silently omitted.
+SHARED-BRAIN GUARD: a browser full wipe (`all` and `unrecoverable`) requires an
+unshared store with exactly the invoking install in its ledger. It is checked
+BEFORE the backup, so it also covers a damaged store: a store whose ledger cannot
+be read is refused (`cortex_degraded`, sub-reason `reset_needs_terminal_unreadable`),
+and a store whose ledger lists another install, no install, or that is a shared
+install group is refused (`operation_conflict`, sub-reason
+`reset_needs_terminal_shared`). Both refusals leave the file untouched and tell the
+owner to use the terminal `brain reset` command with `--scope all`, which is the
+route for every case the browser cannot prove is safe.
 
 `self` scope (NEW, `destructive`): `cortex_ui.facade.reset.reset_scope_self`
 -- deletes only the invoking install's own namespaced rows. This route
@@ -125,15 +118,13 @@ which this route treats as a bug to prevent, not a caller error to surface.
 
 `all` scope (NEW, `break_glass`): reuses the EXISTING `wipe_store` facade
 primitive (`cortex_ui.facade.reset.wipe_store`, already `break_glass`) --
-NO new facade function. `cortex.recover.backup_live_db` runs first,
-fail-soft (never raises, matching that function's own documented contract,
-duplicated from `backup.py`'s/`brain.py`'s own SEC-CORTEX-ACCESS-009
-fail-soft-backup-before-wipe precedent) -- belt-and-suspenders on top of
-the four-gate model's own Gate 4 `backup_status_checker` requirement, which
-already refuses the request outright if no CURRENT backup exists.
+NO new facade function. This scope and `self` require a current backup
+taken under the final store hold. An unreadable ledger, an unreadable
+freshness counter or a failed backup leaves the live store in place.
 
-`unrecoverable` scope (NEW, `break_glass`): the SAME full wipe as `all`,
-gated by one ADDITIONAL server-side check --
+`unrecoverable` scope (NEW, `break_glass`): the SAME full wipe as `all` (same
+shared-store guard, same refusal of a damaged store; it does NOT wipe an
+unreadable store), gated by one ADDITIONAL server-side check --
 `cortex_ui.facade.reset.check_unrecoverable_ack` against a REQUIRED
 `acknowledge_permanent_memory_loss` body field -- mirroring the CLI's own
 `--unrecoverable --acknowledge-permanent-memory-loss` pairing
@@ -178,9 +169,11 @@ from cortex_ui.facade.reset import (
     FactoryResetRequest,
     ResetOrphansRequest,
     ResetSelfRequest,
+    ResetSelfResult,
     ResolveInstallIdRequest,
     UnrecoverableAckRequest,
     WipeStoreRequest,
+    WipeStoreResult,
     check_unrecoverable_ack,
     factory_reset,
     resolve_install_id,
@@ -280,22 +273,23 @@ def _recover_backup_live_db(*args, **kwargs):
     return _recover.backup_live_db(*args, **kwargs)
 
 
-def _backup_under_hold(db, data_dir, cfg, retention, encryption_key, backup_live_db):
-    """Megumi finding 6 (AMD10-102a1 round 1): the backup taken UNDER the COPY hold must succeed and be
-    current before anything is deleted. `backup_live_db` is fail-soft (a failed snapshot, a full disk, returns
-    None); for a store that can be READ a None means the wipe would run against a stale backup, so it refuses
-    with `cortex_degraded` and nothing is deleted. A store that cannot be read at all (the damaged-store case
-    that reset-all and reset-unrecoverable exist for) keeps the old behaviour: best effort, then proceed.
-    Returns the backup path (or None for an unreadable store)."""
+def _backup_under_hold(db, data_dir, cfg, retention, encryption_key, backup_live_db, *, allow_unreadable=False):
+    """Take a new backup and verify its currency while holding the store gate.
+
+    `allow_unreadable` (used only by the `unrecoverable` scope) lets the wipe proceed when the freshness counter
+    cannot be read from a store whose install ledger WAS readable (the ledger check runs first, in
+    `_require_unshared_store`, and refuses a store whose ledger cannot be read). It does not make a damaged store
+    wipeable from the browser; the terminal `brain reset` command does that."""
     from cortex.store import read_content_generation
 
-    try:
-        readable = Path(db).exists() and read_content_generation(Path(db), encryption_key) is not None
-    except Exception:  # noqa: BLE001 - an unreadable store is the damaged-store case
-        readable = False
+    if read_content_generation(db, encryption_key) is None:
+        if allow_unreadable:
+            return backup_live_db(db, data_dir, retention_count=retention, encryption_key=encryption_key)
+        raise CortexUIError(
+            ErrorCode.CORTEX_DEGRADED,
+            detail="the store's backup currency could not be verified; nothing was deleted",
+        )
     path = backup_live_db(db, data_dir, retention_count=retention, encryption_key=encryption_key)
-    if not readable:
-        return path
     if path is None:
         from cortex_ui.service.api.backup import _raise_if_backup_space_short
 
@@ -363,22 +357,58 @@ def _wipe_releasing_handles(db, lock_handle):
             attempt += 1
 
 
-def _wipe_under_hold(request, db, data_dir, cfg, retention, encryption_key, *, label, backup_live_db):
-    """The pre-wipe backup under COPY, an ATOMIC upgrade to REPLACE (no release in between, so the
-    backup stays current at the wipe), a currency re-check under the hold, the resource invalidation,
-    then the wipe (`_wipe_releasing_handles`: no forced collection unless the delete is refused).
-    Runs in the mutate-lane worker (permit first, then the gate, then index.lock)."""
+def _require_unshared_store(repo, db, cfg, encryption_key):
+    """Refuse a browser full wipe unless the ledger shows this installation as the store's only owner.
+
+    Two different refusals, each naming the terminal `brain reset` command to the owner (a stable sub-reason,
+    never a path or a number): a ledger that cannot be read at all is `cortex_degraded`
+    (`reset_needs_terminal_unreadable`); a ledger that lists another install, no install, or a shared
+    (`install_group`) store is `operation_conflict` (`reset_needs_terminal_shared`). The file is not touched."""
+    from cortex import paths
+    from cortex.store import Store
+
+    if paths.index_scope(repo, cfg):
+        raise CortexUIError(
+            ErrorCode.OPERATION_CONFLICT,
+            detail="browser reset cannot wipe a shared Cortex store",
+            reason="reset_needs_terminal_shared",
+        )
+    expected = resolve_install_id(ResolveInstallIdRequest(repo=repo, cfg=cfg, allow_unsafe=False)).install_id
+    try:
+        if not Path(db).is_file():
+            raise FileNotFoundError(db)
+        # Read the existing ledger without calling init_schema(), which can stamp
+        # an install and would turn unknown ownership into apparent ownership.
+        with Store(db, vector_backend="stub", encryption_key=encryption_key).connect() as conn:
+            owners = [row[0] for row in conn.execute("SELECT install_id FROM cortex_installs LIMIT 2")]
+    except Exception:
+        raise CortexUIError(
+            ErrorCode.CORTEX_DEGRADED,
+            detail="the store's install ledger could not be read; nothing was deleted",
+            reason="reset_needs_terminal_unreadable",
+        ) from None
+    if owners != [expected]:
+        raise CortexUIError(
+            ErrorCode.OPERATION_CONFLICT,
+            detail="browser reset can wipe only a store registered solely to this installation",
+            reason="reset_needs_terminal_shared",
+        )
+
+
+def _wipe_under_hold(request, db, data_dir, cfg, retention, encryption_key, *, repo, label, backup_live_db,
+                     allow_unreadable=False):
+    """Verify scope and backup under COPY, upgrade to REPLACE, then wipe."""
     gate = gate_of(request)
     with hold_for(request, COPY, label) as token, held_index_lock(data_dir, "reset") as lock_handle:
-        # SEC-CORTEX-ACCESS-009 fail-soft backup precedent, hardened (Megumi finding 6): for a readable
-        # store a failed or non-current backup REFUSES the wipe.
-        _backup_under_hold(db, data_dir, cfg, retention, encryption_key, backup_live_db)
+        if not db.exists():
+            return WipeStoreResult(wiped=False)
+        _require_unshared_store(repo, db, cfg, encryption_key)
+        _backup_under_hold(
+            db, data_dir, cfg, retention, encryption_key, backup_live_db,
+            allow_unreadable=allow_unreadable,
+        )
         if gate is not None and token is not None:
             gate.upgrade_to_replace(token)
-        # Nothing more to check here: `_backup_under_hold` above already refused the wipe for a readable
-        # store whose backup failed or is not current. Only a store too damaged to read at all (the case
-        # reset-all exists for) proceeds on a best-effort or legacy-method backup, which `is_backup_current`
-        # never accepts; refusing then would lock the owner out of the very recovery this scope is for.
         # Drop every store-bearing resource, then wipe (collecting only if the delete is refused).
         invalidate = getattr(request.app.state, "invalidate_store_state", None)
         if invalidate is not None:
@@ -446,11 +476,14 @@ async def _reset_orphans(request: Request) -> JSONResponse:
                     orphan_key = _resolve_encryption_key_for_freshness(data_dir, cfg)
                 except Exception:  # noqa: BLE001
                     orphan_key = None
-                _backup_under_hold(
-                    _paths.db_path(repo, cfg, allow_unsafe=False), data_dir, cfg,
-                    int(cfg.get("backup_retention_count", _DEFAULT_BACKUP_RETENTION_COUNT)),
-                    orphan_key, _recover_backup_live_db,
-                )
+                live_db = _paths.db_path(repo, cfg, allow_unsafe=False)
+                # This scope never touches the live store, so an install without one has nothing to back up.
+                if live_db.exists():
+                    _backup_under_hold(
+                        live_db, data_dir, cfg,
+                        int(cfg.get("backup_retention_count", _DEFAULT_BACKUP_RETENTION_COUNT)),
+                        orphan_key, _recover_backup_live_db,
+                    )
                 check_lock(lock_handle)
                 return reset_orphans(
                     ResetOrphansRequest(
@@ -459,6 +492,7 @@ async def _reset_orphans(request: Request) -> JSONResponse:
                         execute=True,
                         older_than_days=older_than_days,
                         hard_delete=hard_delete,
+                        protected_dirs=(data_dir,),
                     )
                 ).result
 
@@ -574,6 +608,8 @@ async def _reset_self(request: Request) -> JSONResponse:
             # regenerated afterwards (SEC-GATECOMMIT-9.13.0-P2-005: every reset scope), so a backup made
             # before this reset can never read as current, even at an equal generation.
             with hold_for(request, COPY, "reset-self"), held_index_lock(data_dir_for_lock, "reset") as lock_handle:
+                if not db.exists():
+                    return ResetSelfResult(report={"deleted_refs": 0, "deleted_sources": 0})
                 _backup_under_hold(
                     db, data_dir_for_lock, cfg,
                     int(cfg.get("backup_retention_count", _DEFAULT_BACKUP_RETENTION_COUNT)),
@@ -650,7 +686,8 @@ async def _reset_all(request: Request) -> JSONResponse:
 
         def _work():
             return _wipe_under_hold(
-                request, db, data_dir, cfg, retention, encryption_key, label="reset-all", backup_live_db=_recover.backup_live_db
+                request, db, data_dir, cfg, retention, encryption_key, repo=repo,
+                label="reset-all", backup_live_db=_recover.backup_live_db
             )
 
         result = await offload_blocking(
@@ -725,7 +762,8 @@ async def _reset_unrecoverable(request: Request) -> JSONResponse:
         def _work():
             return _wipe_under_hold(
                 request, db, data_dir, cfg, retention, encryption_key,
-                label="reset-unrecoverable", backup_live_db=_recover.backup_live_db,
+                repo=repo,
+                label="reset-unrecoverable", backup_live_db=_recover.backup_live_db, allow_unreadable=True,
             )
 
         result = await offload_blocking(

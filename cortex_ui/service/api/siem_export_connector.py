@@ -354,8 +354,11 @@ async def _require_fresh_password(
         # record_password_reverify_failure already ran inside
         # verify_fresh_password_locked.
         raise CortexUIError(ErrorCode.AUTHENTICATION_FAILED)
-    # record_password_reverify_success already ran inside
-    # verify_fresh_password_locked.
+    # Recheck the original session after the awaited verification, as the
+    # shared freshness check does. No egress mutation has run yet.
+    session = auth.get_session(session_id)
+    if session is None or session.stage != "authenticated":
+        raise CortexUIError(ErrorCode.SESSION_EXPIRED)
 
 
 def _build_step_up(install_id: str) -> StepUpConfirmationToken:

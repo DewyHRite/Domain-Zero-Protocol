@@ -189,6 +189,7 @@ class ForgetSourceRequest:
     # SEC-CORTEXFORGETSCOPE-9.13.0-P1-001: see PreviewForgetSourceRequest.scope
     # docstring -- same contract, same default.
     scope: str = ""
+    expected_restore_epoch: "str | None" = None
 
 
 @dataclass(frozen=True)
@@ -228,6 +229,7 @@ def forget_source(request: ForgetSourceRequest) -> ForgetSourceResult:
         scoped_key,
         reason=request.reason,
         expected_content_generation=request.expected_content_generation,
+        expected_restore_epoch=request.expected_restore_epoch,
     )
     return ForgetSourceResult(
         source_path=source_path,

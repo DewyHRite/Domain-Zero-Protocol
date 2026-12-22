@@ -1355,6 +1355,10 @@ def genesis(repo_root, key: str, *, accept_disk_hash: bool = False, install_id: 
                 continue
             target = f.name if m.group(2) else f"{key}-{m.group(1)}Z.md"
             candidates.append((f, target, f.name))
+        for f, target, _ in candidates:
+            destination = adir / target
+            if f.name != target and (destination.exists() or destination.is_symlink()):
+                raise RotationRefused(f"genesis archive filename collision: {f.name} and {target}")
         chain_bytes, links = read_chain(root, key)
         already = {l.archive_file for l in links}
         # Decide EVERYTHING before writing anything (refuse = nothing written).

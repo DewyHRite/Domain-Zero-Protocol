@@ -26,9 +26,10 @@ Contract rule 1 for the full two-tier model (every OTHER Cortex integration rema
 # Standard full sync (recommended) — v9.5.0+ routes through coordinator (WI-29)
 python dzp.py event session-update
 
-# Full sync without git operations — pass env so session_monitor skips git
-# NOTE: git-skip is handled by session_monitor.py sync --no-git inside the coordinator step;
-# until a --no-git flag is added to `dzp.py event`, set NO_GIT=1 env or run session_monitor directly:
+# Full sync without git operations: the coordinator event has no --no-git form (its git step only reports
+# that approval is needed and commits nothing). `sync --no-git` below syncs the documents only. It does
+# NOT run the resource gate or the Cortex index, so index separately afterwards
+# (check `python scripts/resource_gate.py` first, then `scripts/brain.ps1 index --incremental`).
 DZP_AGENT=gojo python .protocol-state/session_monitor.py sync --no-git
 
 # Timestamp-only fast path (internal callers only — skips document sync and Cortex)
@@ -57,9 +58,10 @@ Routed through the coordinator (WI-29 / Phase 5b). The coordinator fires the Cor
 python dzp.py event session-update
 ```
 The `session-update` coordinator event chains:
-1. `session_monitor.py sync` (DZP_AGENT=gojo) — document sync, timestamp, secret scan, git prompt
-2. `cortex-medium` — `cortex_trigger.py --level medium --reason session-update --strict` (**required: true** as of A14-1/D83, incremental, no longer detached, `timeout_seconds: 180`)
-3. `custom-agent-list` + `tier-status` + `tier-statistics` (all still fail-soft, unchanged)
+1. `session_monitor.py update` (DZP_AGENT=gojo, no `--time-only`) - timestamp, document sync, secret scan, git prompt (required, inline)
+2. `resource-gate-wait` (**required**, never overridable) - waits for machine headroom before indexing
+3. `cortex-medium` - `cortex_trigger.py --level medium --reason session-update --strict` (**required: true** as of A14-1/D83, incremental, inline, not detached, `timeout_seconds: 600`)
+4. `custom-agent-list` + `tier-status` + `tier-statistics` (all still fail-soft, unchanged)
 
 - **Required (A14-1/D83)**: a Cortex indexing error now fails this event; break-glass `DZP_ALLOW_CORTEX_SKIP=1`
 - Single-trigger: no direct `brain.ps1/sh` index call; coordinator owns the one Cortex path

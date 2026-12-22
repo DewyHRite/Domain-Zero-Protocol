@@ -406,6 +406,18 @@ ERROR_REASON_MESSAGE: Final["dict[str, str]"] = {
         "Cancel this dialog, wait a minute, then look at the list to see whether this record is gone "
         "before you start Forget again."
     ),
+    # Lane 2 item B (Megumi D-1, 2026-12-18): why a browser full reset refused, and the one thing the owner can do. The
+    # store is left exactly as it was. No digit, path or other environment value may ride in these lines (a test pins that).
+    "reset_needs_terminal_unreadable": (
+        "Cortex could not read this store's record of which installation owns it, so a browser reset was not "
+        "attempted and nothing was deleted. To wipe it anyway, use the terminal: run the brain reset command "
+        "with --scope all."
+    ),
+    "reset_needs_terminal_shared": (
+        "This store is shared with another installation, or is not registered only to this one, so a browser "
+        "reset will not wipe it and nothing was deleted. To wipe it, use the terminal: run the brain reset "
+        "command with --scope all."
+    ),
     # AMD10-152 (`ISS-RESEARCHSCHEMAV4-9.13.0-001`): a research route on a brain whose schema is BEHIND (the research tables
     # do not exist yet and the engine never upgrades a brain silently). DRAFT owner copy by Yuuji, for Nobara to confirm: it
     # states the cause and that memory is unaffected, and promises no command because the upgrade is not offered by the app

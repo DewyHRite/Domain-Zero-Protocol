@@ -342,6 +342,29 @@ def _rotation_module():
     return rotation
 
 
+def changed_historical_archives(repo_root: Path) -> list[str]:
+    """Return previously chained archives whose index blob or mode changed."""
+    manifests = {
+        directory: head_blob(repo_root, f"{directory}/chain.jsonl")
+        for directory in (".protocol-state/archive/dev-notes", ".protocol-state/archive/security-review")
+    }
+    manifests = {directory: blob for directory, blob in manifests.items() if blob is not None}
+    if not manifests:
+        # No record was ever rotated here, so an install without the rotation engine can still commit.
+        return []
+    rot = _rotation_module()
+    archived = {
+        f"{directory}/{link.archive_file}" for directory, blob in manifests.items() for link in rot.parse_chain(blob)
+    }
+    if not archived:
+        return []
+    changed = subprocess.run(
+        ["git", "diff", "--cached", "--no-renames", "--name-only", "-z", "--"],
+        cwd=repo_root, capture_output=True, check=True,
+    ).stdout.split(b"\0")
+    return sorted(path for path in archived if path.encode("utf-8") in changed)
+
+
 def _legal_rotation(repo_root: Path, path: str, head: bytes, staged: bytes) -> Optional["RotationAccepted"]:
     """FEAT-RECORDROTATION-9.13.0-001 (spec s7): a shrink is legal iff it is a
     verified chain link. Reads ONLY the git index (staged_blob), never the
@@ -1063,6 +1086,16 @@ def main(
         "ON DISK by validate-protocol.py (validate_rotation_chains), not from git",
         file=sys.stderr,
     )
+
+    try:
+        changed_archives = changed_historical_archives(repo_root)
+    except Exception as exc:
+        print(f"[protected-guard] COMMIT BLOCKED - cannot verify historical archive retention: {exc}", file=sys.stderr)
+        return 1
+    if changed_archives:
+        for path in changed_archives:
+            print(f"[protected-guard] COMMIT BLOCKED - historical archive changed in the index: {path}", file=sys.stderr)
+        exit_code = 1
 
     # --- Check 1: append-only byte-prefix invariant ------------------------
     violations, rotations = find_violations_detailed(repo_root, protected=protected)

@@ -1,7 +1,7 @@
 # Domain Zero Protocol
 <!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
 
-**Version**: 9.13.0 | **Last Updated**: 2026-12-18
+**Version**: 9.13.0 | **Last Updated**: 2026-12-22
 
 A nine-agent AI development system plus one external auditor inspired by Jujutsu Kaisen (an independent project — not affiliated with the Jujutsu Kaisen franchise; see [NOTICE.md](NOTICE.md)), designed for Claude, GitHub Copilot, and any AI assistant.
 
@@ -170,7 +170,7 @@ dependencies required to run the verifier):
 # 2. Bootstrap the verifier itself. At this point you have only the zip + manifest --
 #    the verifier (scripts/verify-payload.py) lives INSIDE that unverified zip, so you
 #    cannot run it from there yet. Fetch it separately, pinned to the SAME release
-#    branch as the version you downloaded above, before running anything:
+#    release (tag from v9.13.0 on, branch before that) as the version you downloaded above, before running anything:
 curl -fsSL -o verify-payload.py \
   https://raw.githubusercontent.com/DewyHRite/Domain-Zero-Protocol/DZP-vX.Y.Z/scripts/verify-payload.py
 # PowerShell: Invoke-WebRequest -Uri "https://raw.githubusercontent.com/DewyHRite/Domain-Zero-Protocol/DZP-vX.Y.Z/scripts/verify-payload.py" -OutFile verify-payload.py
@@ -221,8 +221,9 @@ you have already independently verified the source.
 > `audits/2026-07-27-toji-public-posture-supply-chain.md`, open/unmitigated — distinct from the
 > unrelated, same-numbered `DESIGN-001` closed in the 2026-08-06 v9.12.0 audit; per-audit finding
 > IDs are not globally unique):** DZP releases are
-> currently promoted by repointing the canonical repository's default branch to the new release
-> branch, not by publishing an immutable, cryptographically signed tag. A plain `git clone`
+> promoted by moving the canonical repository's `main` branch to the new release (before v9.13.0, by
+> repointing the default branch to a release branch) and, from v9.13.0 on, tagging it `DZP-vX.Y.Z`. The tag
+> is not cryptographically signed. A plain `git clone`
 > therefore carries **no cryptographic provenance guarantee whatsoever** — there is currently no
 > signed anchor for it to verify against, even in principle. This is a genuine, open gap, not a
 > theoretical one. If provenance matters for your use case, use the verified-payload flow above
@@ -234,6 +235,8 @@ you have already independently verified the source.
 # Clone or download release
 git clone https://github.com/DewyHRite/Domain-Zero-Protocol.git
 cd Domain-Zero-Protocol
+# From v9.13.0 on the default branch is `main` and each release is a tag. To pin a release:
+#   git checkout DZP-vX.Y.Z
 
 # Verify installation (LOCAL file completeness only -- this performs NO provenance,
 # signature, or origin verification; it is not a substitute for the payload flow above)

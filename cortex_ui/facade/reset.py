@@ -246,6 +246,9 @@ class ResetOrphansRequest:
     execute: bool  # False = dry run (observation), True = act
     older_than_days: int = 30
     hard_delete: bool = False  # False = quarantine, True = hard delete
+    #: The ACTIVE data directory(ies) by real path. Never a candidate, whatever the folder is named
+    #: (a data-dir override or DZP_CORTEX_INSTALL_ID can make it differ from `current_install_id`).
+    protected_dirs: "tuple[Path, ...]" = ()
 
 
 @dataclass(frozen=True)
@@ -264,6 +267,7 @@ def reset_orphans(request: ResetOrphansRequest) -> ResetOrphansFacadeResult:
             execute=request.execute,
             older_than_days=request.older_than_days,
             hard_delete=request.hard_delete,
+            protected_dirs=request.protected_dirs,
         )
     )
 

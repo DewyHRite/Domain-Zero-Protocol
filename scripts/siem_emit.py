@@ -652,7 +652,11 @@ class _StagingLock:
                             self._lock_path.unlink()
                         except OSError:
                             pass
-                    continue
+                        else:
+                            continue  # reclaimed: try to take it straight away
+                    # The lock could not be read, was replaced under us, or could not be removed: fall through
+                    # to the deadline check and the sleep below. A bare `continue` here skipped both and spun
+                    # for ever (Megumi PR #121 finding 94), which hung every emitter, pre-commit included.
                 if time.monotonic() >= deadline:
                     raise _StagingLockTimeout(str(self._lock_path))
                 time.sleep(_LOCK_RETRY_SLEEP_S)
@@ -700,7 +704,9 @@ def _atomic_write_lines(path: Path, lines: "list[str]") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp{os.getpid()}.{time.time_ns()}")
     content = ("\n".join(lines) + "\n") if lines else ""
-    tmp.write_text(content, encoding="utf-8", newline="\n")
+    # `Path.write_text(newline=)` exists only from Python 3.10 (macOS's system Python is 3.9): open() takes it everywhere.
+    with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(content)
     os.replace(str(tmp), str(path))
 
 

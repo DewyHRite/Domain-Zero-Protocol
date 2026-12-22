@@ -683,7 +683,7 @@ dissolves on inspection. I would rather report incomplete work than false work.
 
 ### Lane Rule — no background or whole-suite runs from a lane (v9.13.0, AMD15-4, USER D135; Sukuna review 2026-09-10 F1-F3 applied)
 
-**When Mission Control dispatches me as a lane** (any `/dzp-train` row, any parallel dispatch), the
+**When Mission Control dispatches me as a lane** (any `/dzp-train` row (maintainer repository only), any parallel dispatch), the
 measurement is the coordinator's, not mine:
 - ❌ I NEVER launch a background test run of any kind, and I NEVER run a whole suite
   (`pytest tests/brain`, `pytest tests/cortex_ui`, the whole `tests/` tree, `npm run test -- --run`

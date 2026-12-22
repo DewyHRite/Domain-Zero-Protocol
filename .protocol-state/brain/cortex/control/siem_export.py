@@ -593,37 +593,39 @@ def create_destination(
         raise SiemExportValidationError("enabled must be a bool")
 
     dest_id = destination_id or str(uuid.uuid4())
-    credential_ref = None
-    if credential_secret is not None:
-        credential_ref = store_credential(install_id, dest_id, credential_secret)
+    credential_ref = (
+        credential_account(install_id, dest_id) if credential_secret is not None else None
+    )
 
     now = _utc_now_iso()
-    conn.execute(
-        "INSERT INTO siem_export_destinations "
-        "(destination_id, type, endpoint, credential_ref, tls_verify, "
-        " min_severity, event_classes, enabled, created_at, last_used_at, "
-        " last_error) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
-        (
-            dest_id,
-            type,
-            endpoint,
-            credential_ref,
-            1 if tls_verify else 0,
-            min_severity,
-            event_classes_text,
-            1 if enabled else 0,
-            now,
-        ),
-    )
-    conn.execute(
-        "INSERT INTO siem_export_state "
-        "(destination_id, last_exported_event_id, last_attempt_at, "
-        " last_success_at, consecutive_failures) "
-        "VALUES (?, NULL, NULL, NULL, 0)",
-        (dest_id,),
-    )
-    conn.commit()
+    with conn:
+        conn.execute(
+            "INSERT INTO siem_export_destinations "
+            "(destination_id, type, endpoint, credential_ref, tls_verify, "
+            " min_severity, event_classes, enabled, created_at, last_used_at, "
+            " last_error) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+            (
+                dest_id,
+                type,
+                endpoint,
+                credential_ref,
+                1 if tls_verify else 0,
+                min_severity,
+                event_classes_text,
+                1 if enabled else 0,
+                now,
+            ),
+        )
+        conn.execute(
+            "INSERT INTO siem_export_state "
+            "(destination_id, last_exported_event_id, last_attempt_at, "
+            " last_success_at, consecutive_failures) "
+            "VALUES (?, NULL, NULL, NULL, 0)",
+            (dest_id,),
+        )
+        if credential_secret is not None:
+            store_credential(install_id, dest_id, credential_secret)
     return DestinationMutationResult(ok=True, destination_id=dest_id, refusal_reason=None)
 
 
@@ -694,7 +696,7 @@ def update_destination(
     `credential_secret`/`tls_verify` have no legitimate "clear to nothing"
     meaning, so `None` (their own default) already means "unchanged" for
     those three."""
-    dest = _require_existing(conn, destination_id)
+    _require_existing(conn, destination_id)
 
     changing_egress = endpoint is not None or credential_secret is not None
     if changing_egress:
@@ -708,8 +710,6 @@ def update_destination(
     if endpoint is not None:
         _parse_endpoint(endpoint)
         fields["endpoint"] = endpoint
-    if credential_secret is not None:
-        fields["credential_ref"] = store_credential(install_id, destination_id, credential_secret)
     if tls_verify is not None:
         if not isinstance(tls_verify, bool):
             raise SiemExportValidationError("tls_verify must be a bool")
@@ -718,16 +718,22 @@ def update_destination(
         fields["min_severity"] = _validate_min_severity(min_severity)
     if event_classes is not ...:
         fields["event_classes"] = _validate_event_classes(event_classes)
+    if credential_secret is not None:
+        fields["credential_ref"] = credential_account(install_id, destination_id)
 
     if not fields:
         return DestinationMutationResult(ok=True, destination_id=destination_id, refusal_reason=None)
 
     set_clause = ", ".join(f"{k} = ?" for k in fields)
-    conn.execute(
-        f"UPDATE siem_export_destinations SET {set_clause} WHERE destination_id = ?",
-        (*fields.values(), destination_id),
-    )
-    conn.commit()
+    # The keyring write cannot be rolled back by SQLite. Stage the validated
+    # settings first, and roll them back if the keyring refuses the credential.
+    with conn:
+        conn.execute(
+            f"UPDATE siem_export_destinations SET {set_clause} WHERE destination_id = ?",
+            (*fields.values(), destination_id),
+        )
+        if credential_secret is not None:
+            store_credential(install_id, destination_id, credential_secret)
     return DestinationMutationResult(ok=True, destination_id=destination_id, refusal_reason=None)
 
 

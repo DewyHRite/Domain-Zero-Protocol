@@ -700,6 +700,10 @@ def run_query(
     stdout/JSON and appends post-result state notices (see
     `query_state_notices` below).
     """
+    # An explicitly empty trust filter permits no matches. The store's
+    # legacy default treats empty and unspecified filters alike.
+    if trust == []:
+        return []
     vector = embedder.embed(text)
     if hybrid:
         use_cache = (not no_cache) and (cache_ttl_seconds > 0)

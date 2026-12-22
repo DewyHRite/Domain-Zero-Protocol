@@ -112,12 +112,11 @@ class RecoveryService:
 def _open_brain_db(data_dir: Path) -> Any:
     """Duplicated from `brain.py::_open_brain_db` (per-module self-contained-
     helper convention): opens `brain.db` with the encryption key if
-    encrypted, otherwise plaintext `sqlite3`. Raises `FileNotFoundError` if
+    encrypted, otherwise opens plaintext with sqlite-vec. Raises `FileNotFoundError` if
     absent (never silently creates an empty file) -- caller closes the
     returned connection."""
-    import sqlite3
-
     from cortex import crypto as _crypto
+    from cortex.store import Store
 
     db = data_dir / "brain.db"
     if not db.exists():
@@ -129,7 +128,7 @@ def _open_brain_db(data_dir: Path) -> Any:
         is_encrypted = False
     if is_encrypted:
         return _crypto.open_encrypted_connection(db, _crypto.resolve_key(data_dir, allow_prompt=False))
-    return sqlite3.connect(str(db))
+    return Store(db).connect()
 
 
 async def _read_json_body(request: Request) -> dict:

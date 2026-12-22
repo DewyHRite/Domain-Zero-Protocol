@@ -44,6 +44,7 @@ __all__ = [
     "ServiceLockWatch",
     "UNSET",
     "acquire_for_launch",
+    "release_service_lock",
     "resolve_for_app",
 ]
 
@@ -90,12 +91,20 @@ def _unregister(lock: ServiceLock) -> None:
     _LIVE_LOCKS.discard(lock)
 
 
+def release_service_lock(lock: ServiceLock) -> None:
+    try:
+        lock.release()
+    finally:
+        _unregister(lock)
+
+
 class ServiceLockState:
     """What `app.state.service_lock_state` holds."""
 
-    def __init__(self, mode: str, lock: "ServiceLock | None") -> None:
+    def __init__(self, mode: str, lock: "ServiceLock | None", *, owns_lock: bool = True) -> None:
         # mode: "held" | "deferred" (acquire in the first startup handler) | "disabled"
         self.mode = mode
+        self.owns_lock = owns_lock
         self.lock = lock
         self.watch: "ServiceLockWatch | None" = None
         self.lost_reason: "str | None" = None
@@ -110,9 +119,8 @@ class ServiceLockState:
             self.watch.stop()
             self.watch = None
         lock, self.lock = self.lock, None
-        if lock is not None:
-            lock.release()
-            _unregister(lock)
+        if lock is not None and self.owns_lock:
+            release_service_lock(lock)
 
 
 def _effective_config(repo_root: Any, config: "dict | None") -> dict:
@@ -171,8 +179,9 @@ def resolve_for_app(
     already-held `ServiceLock` (the launcher's). Raises `ServiceLockHeld` when a live process owns the
     install (fail closed)."""
     if isinstance(requested, ServiceLock):
+        owns_lock = requested not in _LIVE_LOCKS
         _register(requested)
-        return ServiceLockState("held", requested)
+        return ServiceLockState("held", requested, owns_lock=owns_lock)
     effective = DEFAULT_SERVICE_LOCK_MODE if requested is UNSET else requested
     if effective is NO_SERVICE_LOCK:
         return ServiceLockState("disabled", None)

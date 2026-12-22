@@ -123,12 +123,14 @@ unchanged and fail-soft).
 # session - but no
 # archived brief exists) or "incomplete_transfer" (a transfer began and never
 # finished), SURFACE that to the USER as a warning BEFORE relying on
-# session-handoff.md: name the state and last_session_id, read `read_first` (the
-# staged notes) when present, and offer `retry_command` - never run it unasked.
+# session-handoff.md: name the state and the affected session (`marker_session_id` for
+# "incomplete_transfer", `last_session_id` for "stale"), read `read_first` (the
+# staged notes) when present, and offer `retry_command` - never run it unasked (if the failed step was the resource gate or a Cortex step, that retry does not redo it; see the M4 caution under /session transfer).
 # "fresh", "none", "not_transferred" (a session ended with no transfer and
 # nothing stale to trust) and "unknown" need no warning.
 
-# Step 0b (v9.13.0, FEAT-DZPTRAINPARK-9.13.0-001, train Amendment 16): if
+# Step 0b (v9.13.0, FEAT-DZPTRAINPARK-9.13.0-001, train Amendment 16; maintainer repository only,
+# `/dzp-train` refuses on a consumer install, where no park exists): if
 # train_tracking.active_train.park exists with closed_utc null, print
 # dzp_train.park_status_line(active_train, now_utc=<measured>) VERBATIM.
 #   OPEN    -> report the resume instant and continue; the wake-up (if its
@@ -270,15 +272,17 @@ is never a real interactive terminal. `_post_ready()` therefore withholds BOTH t
 code (always generated) and, on a headless browser-open failure, the full bootstrap URL, from that
 log — printing either there would persist a TTY-only/never-logged secret into a plain,
 default-permission file, defeating the governing spec's Sec6.3/Sec18.3 invariants. Instead, both are
-written to an owner-only-permissioned, single-read sibling file
+written to an owner-only-permissioned sibling file
 (`.protocol-state/cortex-ui-launcher.secret.json`, gitignored). **To retrieve them**, run, from your
 own interactive terminal:
 ```bash
 python dzp.py cortex-ui --show-stepup
 ```
-This prints the pending step-up code (and the bootstrap URL, only if the browser did not open) once
-and deletes the delivery file — if nothing is pending (already retrieved, or the browser opened
-successfully and no headless fallback was needed), it reports that and exits non-zero. The
+This prints the pending step-up code (and the bootstrap URL, only if the browser did not open). Showing
+the step-up code does not consume or delete it: it can be shown again until it is redeemed in the UI or
+expires. The bootstrap URL is different: it is cleared the moment it is shown. The command also refuses
+when no instance is running for this install. If nothing is pending (the code was redeemed or expired,
+or the browser opened and no headless fallback was needed), it reports that and exits non-zero. The
 **foreground** path (a human running `python dzp.py cortex-ui` directly, no `--auto`) is unaffected —
 its stdout is a real TTY, so the step-up code / fallback URL print exactly as before.
 
@@ -334,10 +338,14 @@ python .protocol-state/session_monitor.py status
 
 **Implementation**:
 ```bash
-# Standard full sync (recommended — runs all steps below)
-DZP_AGENT=gojo python .protocol-state/session_monitor.py sync
+# Standard full sync (recommended): the coordinator runs the document sync, then the resource gate,
+# then the REQUIRED Cortex index. `session_monitor.py sync` alone does none of the gate or index.
+python dzp.py event session-update
 
-# Sync without git operations
+# Sync without git operations: the coordinator event has no --no-git form (its git step only reports
+# that approval is needed and commits nothing). `sync --no-git` syncs documents only; it skips the resource gate and the
+# Cortex index, so run those yourself afterwards (`python scripts/resource_gate.py`, then
+# `scripts/brain.ps1 index --incremental`).
 DZP_AGENT=gojo python .protocol-state/session_monitor.py sync --no-git
 
 # Fast path: timestamp-only (for internal callers; skips document sync + Cortex)
@@ -349,7 +357,7 @@ DZP_AGENT=gojo python .protocol-state/session_monitor.py update --time-only
 2. **Full project-document sync** — sync all protected docs (see below)
 3. **Secret scan** — scan in-memory content before any write (prepare-scan-write pipeline)
 4. **Backups** — timestamped backups created before writes (Protection Rule 4)
-5. **Cortex incremental re-index** — mandatory-attempt, fail-soft (see below)
+5. **Cortex incremental re-index** - REQUIRED and blocking since A14-1 (see below)
 6. **Git commit/push** — APPROVAL-GATED: prompted, never automatic
 
 **Project Documents Synced** (ALL CONTENT, NOT JUST METADATA):
@@ -367,7 +375,7 @@ Per Phase 5b (WI-29), `/session update` now routes its Cortex step through the c
 python dzp.py event session-update
 ```
 
-The coordinator chains: `session_monitor.py sync` (DZP_AGENT=gojo) → `resource-gate-wait`
+The coordinator chains: `session_monitor.py update` (DZP_AGENT=gojo, full document sync plus timestamp; not `--time-only`) → `resource-gate-wait`
 (**required: true**, AMD10-74 Part B, `ISS-CORTEXINDEXNOTHROTTLE-9.13.0-001` — retries
 `scripts/resource_gate.py` roughly every 30s for up to roughly 10 minutes before the index step
 below starts; **never overridable** (AMD10-123, `ISS-CORTEXSKIPGATEBYPASS-9.13.0-001`): `DZP_ALLOW_CORTEX_SKIP` does not apply to this step, and `cortex-medium` declares `requires: [resource-gate-wait]`, so a failed gate means `cortex-medium` is skipped, not launched; `DZP_ALLOW_CORTEX_SKIP=1` still downgrades a FAILED Cortex step, recorded in `overrides_used`) → `cortex-medium` (`cortex_trigger.py --level
@@ -724,6 +732,7 @@ internal retry deadline cannot drift out of sync.
 - **M4 — retry paths, keyed to marker state**: the marker's `steps_completed` list tells you exactly what to retry — never a one-size-fits-all command (see `session_monitor.py`'s `_warn_if_transfer_incomplete()`, which implements exactly this matrix):
   - **Neither `handoff-write` nor `end-snapshot` recorded** (or no marker-derivable progress at all): `python .protocol-state/session_monitor.py handoff --session-id <id>` regenerates the brief from the archived history record for that id. Idempotent, keyed to the id — the correct response to "session-end succeeded but handoff-write failed."
   - **`handoff-write` recorded, `end-snapshot` is not**: the brief already exists; only the mandatory snapshot is missing. Retry with `python .protocol-state/create-snapshot.py --auto --tier 2 --trigger session-transfer` followed by `python .protocol-state/session_monitor.py transfer-finalize`. Re-running `handoff` alone here is a no-op that can never complete the transfer.
+    **Caution:** this state also results when the resource gate, `cortex-medium` or `cortex-distill` failed, because `end-snapshot` is only recorded in the marker by `transfer-finalize`. The snapshot-then-finalize retry above does NOT run the gate or the Cortex steps, so used alone it clears the marker with the required Cortex work undone. When one of those steps was the failure (read the event result, or `overrides_used`/`skipped_reason` in it), run them first, in this order, and only then `transfer-finalize`: `python scripts/resource_gate_wait.py --reason session-transfer`, then `python .protocol-state/brain/cortex_trigger.py --level medium --reason session-transfer --strict --export --repo .`, then `python .protocol-state/brain/brain.py distill --window 8 --max 5`. These are the same commands the event runs. Omit a Cortex command only if you are knowingly using `DZP_ALLOW_CORTEX_SKIP=1` on a Cortex-unavailable install.
   - **Both `handoff-write` and `end-snapshot` recorded but the marker was never cleared** (e.g. a crash between marking `end-snapshot` complete and clearing the marker): every required step is already done — finish directly with `python .protocol-state/session_monitor.py transfer-finalize` (no `--session-id` needed; it reads the marker's own session id).
 
 **If the transfer is interrupted**: `/session start` checks for the `.INCOMPLETE` marker and warns loudly — before anything else — naming the exact retry command for whichever of the three states above applies (see `_warn_if_transfer_incomplete()`). If `session-handoff.md` exists and postdates the last recorded session start, `/session start` also points to it first (cheapest high-value context in the tree).

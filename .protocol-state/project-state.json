@@ -184,7 +184,7 @@
   "troubleshooting_statistics": {},
   "tier_tracking": {
     "_comment": "Unified tier statistics - replaces tier_usage_statistics and tier_statistics",
-    "last_updated": "2026-12-18T16:18:46.143797+00:00",
+    "last_updated": "2026-12-22T11:23:26.338110+00:00",
     "total_features": 0,
     "tier_distribution": {
       "tier_1": 0,

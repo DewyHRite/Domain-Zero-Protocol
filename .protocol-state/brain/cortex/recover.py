@@ -1909,6 +1909,25 @@ def attest_throwaway_and_remove(
 # ===========================================================================
 
 
+def _copy_atomically(src: Path, dst: Path) -> None:
+    """Copy `src` to `dst` through a temp name in the SAME directory, flush it to disk, then `os.replace` it into
+    place, so `dst` is always either the old complete file or the new complete file, never a partial one. The temp
+    name starts with a dot and ends in `.tmp`, so it can never match the `brain-*.db` glob a restore reads. A
+    failed copy removes its temp (best effort) and re-raises."""
+    tmp = dst.with_name(f".{dst.name}.{_secrets.token_hex(6)}.tmp")
+    try:
+        shutil.copy2(str(src), str(tmp))
+        with open(tmp, "r+b") as handle:
+            os.fsync(handle.fileno())
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def mirror_backup(data_dir: "str | Path", mirror_dir: "str | Path") -> dict:
     """Best-effort, fail-soft mirror of one data directory's recoverable
     content into `mirror_dir` (a caller-resolved, already containment-checked
@@ -1935,12 +1954,14 @@ def mirror_backup(data_dir: "str | Path", mirror_dir: "str | Path") -> dict:
             if candidates:
                 latest = candidates[-1]
                 dst = mirror_dir / latest.name
-                shutil.copy2(str(latest), str(dst))
-                copied.append(dst.name)
+                # The manifest goes first, so a database in the mirror always has its manifest beside it
+                # (a manifest whose database never arrived is harmless: restore is driven by the database).
                 manifest_src = Path(str(latest) + ".manifest.json")
                 if manifest_src.is_file():
-                    shutil.copy2(str(manifest_src), str(mirror_dir / manifest_src.name))
+                    _copy_atomically(manifest_src, mirror_dir / manifest_src.name)
                     copied.append(manifest_src.name)
+                _copy_atomically(latest, dst)
+                copied.append(dst.name)
 
         salt_src = data_dir / "brain.db.salt"
         if salt_src.is_file():
@@ -1970,6 +1991,47 @@ def mirror_backup(data_dir: "str | Path", mirror_dir: "str | Path") -> dict:
         return {"ok": True, "copied": copied}
     except Exception as exc:
         return {"ok": False, "reason": str(exc)}
+
+
+def _choose_mirror_copy(backups: "list[Path]", notes: "list[str]") -> "tuple[Path | None, str | None]":
+    """Pick the mirrored `brain-*.db` to restore: the newest one whose bytes match the digest in its manifest.
+    A newer copy that fails is skipped (and named in `notes`) in favour of an older one that verifies. When no copy
+    has a usable manifest the newest is used, with a warning note (the old behaviour: nothing can be checked). When
+    copies have manifests and every one fails, nothing is restored: returns `(None, reason)`. Never prints (this
+    module computes, `brain.py` renders `notes`)."""
+    unverifiable: "list[Path]" = []
+    mismatched = 0
+    for candidate in reversed(backups):
+        try:
+            manifest = recovery.read_manifest(candidate)
+        except Exception:
+            manifest = None
+        if manifest is None:
+            unverifiable.append(candidate)
+            continue
+        try:
+            matches = recovery.sha256_digest(candidate) == manifest.integrity_digest
+        except OSError:
+            matches = False
+        if matches:
+            if candidate is not backups[-1]:
+                notes.append(
+                    f"newer mirrored copies were skipped because they did not match their manifest or had none; "
+                    f"restored the newest copy that verifies ({candidate.name})"
+                )
+            return candidate, None
+        mismatched += 1
+        notes.append(f"mirrored copy {candidate.name} does not match its manifest digest; skipped")
+    if unverifiable:
+        notes.append(
+            f"WARNING: no mirrored copy could be checked against a manifest; restored the newest "
+            f"({unverifiable[0].name}) unverified"
+        )
+        return unverifiable[0], None
+    return None, (
+        "every mirrored backup fails the digest in its manifest, so none was restored; "
+        f"{mismatched} copy(ies) were checked"
+    )
 
 
 def recover_from_mirror(
@@ -2087,9 +2149,12 @@ def recover_from_mirror(
             recovery.ensure_owner_only_dir(data_dir)
             restored: "list[str]" = []
 
+            notes: "list[str]" = []
             backups = sorted(mirror_dir.glob("brain-*.db"))
-            if backups:
-                latest = backups[-1]
+            latest, refusal = _choose_mirror_copy(backups, notes) if backups else (None, None)
+            if refusal is not None:
+                return {"ok": False, "reason": refusal, "cross_install_override_used": cross_install_override_used}
+            if latest is not None:
                 shutil.copy2(str(latest), str(data_dir / "brain.db"))
                 restored.append("brain.db")
                 manifest_src = Path(str(latest) + ".manifest.json")
@@ -2137,6 +2202,7 @@ def recover_from_mirror(
         return {
             "ok": True,
             "restored": restored,
+            "notes": notes,
             "cross_install_override_used": cross_install_override_used,
             **epoch_result,
         }

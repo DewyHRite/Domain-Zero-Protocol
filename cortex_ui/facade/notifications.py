@@ -144,6 +144,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from cortex.control import notifications as _notifications
@@ -153,17 +154,59 @@ from cortex.errors import ProfileValidationError
 from . import capability
 
 
-def _joined_event(conn: Any, event: dict) -> dict:
+_INSTANT_PATTERN = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$", re.ASCII
+)
+
+
+def _parse_instant(value: Any) -> "datetime | None":
+    """An RFC 3339 instant to an aware UTC datetime, or None when it is not one. Written by hand rather than with
+    `datetime.fromisoformat` because the supported floor (Python 3.9) does not read a trailing `Z`; accepts a
+    fraction of any length (kept to microseconds) and a numeric offset, so two spellings of one instant compare equal."""
+    if not isinstance(value, str):
+        return None
+    match = _INSTANT_PATTERN.match(value)
+    if match is None:
+        return None
+    base, fraction, zone = match.groups()
+    try:
+        moment = datetime.strptime(base, "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return None
+    moment = moment.replace(microsecond=int((fraction or "0")[:6].ljust(6, "0")))
+    if zone == "Z":
+        return moment.replace(tzinfo=timezone.utc)
+    sign = 1 if zone[0] == "+" else -1
+    offset = timedelta(hours=int(zone[1:3]), minutes=int(zone[4:6]))
+    if offset >= timedelta(hours=24):
+        return None
+    return (moment - sign * offset).replace(tzinfo=timezone.utc)
+
+
+def _covered_by_watermark(occurred_at: Any, seen_through: Any) -> bool:
+    """True iff the event happened at or before the owner's "Mark all as read" mark. Compared as instants, not
+    as text. When either side cannot be read as an instant the answer is False (never read), so a value this
+    code cannot interpret can never hide an unread event."""
+    moment, mark = _parse_instant(occurred_at), _parse_instant(seen_through)
+    return moment is not None and mark is not None and moment <= mark
+
+
+def _joined_event(conn: Any, event: dict, seen_through: "str | None" = None) -> dict:
     """Merges one ledger row with its (possibly absent) read-state row --
     `read`/`dismissed` are NOT ledger columns (A§3.3's `notification_read_
     state` is a separate table; `cortex/control/notifications.py`'s own
     module docstring/`NotificationRow.tsx`'s own wire-type docstring both
     state this explicitly) -- absence of any read-state row means unread
     and not-dismissed, mirrored here rather than left for every caller to
-    re-derive."""
+    re-derive.
+
+    `read` has two independent sources: the event's own read-state row, and the "Mark all as read" high-water
+    mark (`seen_through`, one `schema_meta` value; marking all never writes a row per event). An event is read
+    if either says so; an event newer than the mark and without its own row stays unread."""
     read_state = _notifications.get_read_state(conn, event["event_id"])
     merged = dict(event)
-    merged["read"] = read_state is not None and read_state["read_at_utc"] is not None
+    row_read = read_state is not None and read_state["read_at_utc"] is not None
+    merged["read"] = row_read or _covered_by_watermark(event.get("occurred_at"), seen_through)
     merged["dismissed"] = bool(read_state["dismissed"]) if read_state is not None else False
     return merged
 
@@ -186,9 +229,10 @@ def list_notifications(request: ListNotificationsRequest) -> ListNotificationsRe
     read-state -- cortex.control.notifications.list_events + get_read_state
     + get_seen_through."""
     events = _notifications.list_events(request.conn, limit=request.limit)
+    seen_through = _notifications.get_seen_through(request.conn)
     return ListNotificationsResult(
-        events=[_joined_event(request.conn, event) for event in events],
-        seen_through=_notifications.get_seen_through(request.conn),
+        events=[_joined_event(request.conn, event, seen_through) for event in events],
+        seen_through=seen_through,
     )
 
 

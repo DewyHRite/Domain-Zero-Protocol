@@ -15,11 +15,10 @@ independent of its parent's lifecycle (an orphaned child process keeps
 running on both Windows and POSIX), so lock ownership living OUTSIDE the
 child is the single point of failure.
 
-This module lets `brain.py index --own-lock` (an explicit, opt-in flag --
-see brain.py's `index` subcommand) own the SAME lock file, SAME path
-(`<data_dir>/index.lock`), end-to-end, in the SAME process that does the
-indexing. Without `--own-lock`, `brain.py index`'s behavior is completely
-unchanged (no lock semantics for direct/interactive invocations).
+Every writing `brain.py index` invocation holds `<data_dir>/index.lock`
+inside the process doing the indexing. The same lock coordinates with
+Forget and other store operations. The legacy `--own-lock` flag preserves
+the hooks' historical fail-soft exit on contention.
 
 LOCK IDENTITY (AMD10-102a1; revision 1 section 4.6, Megumi conditions 1-2 and 5):
   * The file holds JSON `{pid, token, kind, started_utc, host, create_time}`.

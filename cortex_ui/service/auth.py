@@ -3108,13 +3108,21 @@ async def _reauthenticate(request: Request) -> JSONResponse:
         # record_reauth_failure already ran inside verify_reauth_password_locked.
         raise CortexUIError(ErrorCode.AUTHENTICATION_FAILED)
 
-    # record_reauth_success already ran inside verify_reauth_password_locked.
+    # Finish the status read before consuming the one-time grant, so a
+    # transient failure leaves the same cookie eligible for retry.
+    pepper_state: dict[str, object] = {}
+    await _apply_owner_pepper_state(pepper_state, auth)
+
+    # Password verification and the status read yield to the event loop.
+    # In one synchronous step, require and consume the same live tombstone.
+    if auth.get_reauth_tombstone(old_session_id) is not tombstone:
+        raise CortexUIError(ErrorCode.AUTHENTICATION_REQUIRED)
     auth.consume_reauth_tombstone(old_session_id)
     new_session = auth._mint_authenticated_session()
     csrf_token = authz.issue_csrf_token(new_session.session_id)
     payload = {"authenticated": True, "csrf_token": csrf_token}
     payload.update(auth.session_status_fields(new_session))
-    await _apply_owner_pepper_state(payload, auth)
+    payload.update(pepper_state)
     response = JSONResponse(payload)
     _set_session_cookie(response, new_session.session_id, secure=_cookie_secure_for_request(request))
     return response

@@ -23,8 +23,8 @@ skill: "dzp-rotate"
 ---
 
 **Convention**: this command is intended to be Gojo/USER-invoked — agents never rotate on their
-own initiative (the CLI prints this reminder to stderr on every run). `rotate`/`genesis` stage
-changes and never commit or push (REQ-12) — review `git diff --cached --stat` and commit
+own initiative (the CLI prints this reminder to stderr on every run). `rotate` stages
+changes, `genesis` does not (stage `.protocol-state/archive` and `.protocol-state/rotation-anchors.json` yourself), and neither commits or pushes (REQ-12). `--repo` goes before the subcommand. Review `git diff --cached --stat` and commit
 separately. Full contract: `protocol/skills/dzp-rotate.md`. Migration guide:
 `docs/guides/RECORD_ROTATION.md`.
 

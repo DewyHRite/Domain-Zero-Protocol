@@ -4050,6 +4050,58 @@ Template file not found at: {self.template_file}
         except (IOError, OSError, json.JSONDecodeError) as e:
             print(f"[ERROR] Failed to update project-state.json: {e}")
 
+    #: How long an append waits for a rotation that holds the record lock before it gives up (seconds). Rotation
+    #: holds the lock across its git-add and replace retries, so a session end during a rotation needs more than
+    #: the engine's own ~0.4 s of retries to avoid dropping its entry.
+    _RECORD_LOCK_WAIT_S = 5.0
+
+    class _RecordLockContention(OSError):
+        """Real contention (rotation holds the lock past the wait): the one case that refuses the append."""
+
+    @contextlib.contextmanager
+    def _record_append_lock(self, filepath: Path):
+        """Serialize supported record appends with protected-record rotation.
+
+        Refuses (OSError) ONLY on real lock contention that outlasts `_RECORD_LOCK_WAIT_S`. Any other failure to set
+        the lock up (the rotation module cannot be imported, its config is broken) appends WITHOUT the lock and
+        prints a warning to stderr: losing the append (and, at session end, the state save that follows it) would
+        be worse than the unlocked append this code did before the lock existed. An error raised by the BODY of the
+        `with` always propagates untouched."""
+        import time as _time
+
+        stack = contextlib.ExitStack()
+        try:
+            rotation = self._rotation_module()
+            target = filepath.absolute()
+            key = None
+            for candidate_key, record in rotation.load_rotation_config(self.protocol_root).records.items():
+                if (self.protocol_root / record["path"]).absolute() == target:
+                    key = candidate_key
+                    break
+            if key is not None:
+                deadline = _time.monotonic() + self._RECORD_LOCK_WAIT_S
+                while True:
+                    try:
+                        stack.enter_context(rotation.record_lock(self.protocol_root, key))
+                        break
+                    except rotation.RotationRefused as exc:
+                        if _time.monotonic() >= deadline:
+                            raise self._RecordLockContention(str(exc)) from exc
+        except self._RecordLockContention:
+            stack.close()
+            raise
+        except Exception as exc:  # noqa: BLE001 -- infrastructure failure, not contention: degrade, never drop the append
+            stack.close()
+            print(
+                f"[WARN] could not take the record rotation lock ({type(exc).__name__}: {exc}); "
+                f"appending to {Path(filepath).name} without the rotation lock",
+                file=sys.stderr,
+            )
+        try:
+            yield
+        finally:
+            stack.close()
+
     def _log_session_end_to_dev_notes(self, session_data: Dict):
         """
         Log session end to dev-notes.md.
@@ -4081,7 +4133,7 @@ Template file not found at: {self.template_file}
             # staged index blob (always LF under core.autocrlf=true) matches
             # the working-tree file.  Eliminates CRLF churn warnings and removes
             # any residual excuse for the DZP_ALLOW_PROTECTED_REWRITE override.
-            with open(dev_notes_file, 'a', encoding='utf-8', newline="\n") as f:
+            with self._record_append_lock(dev_notes_file), open(dev_notes_file, 'a', encoding='utf-8', newline="\n") as f:
                 f.write(entry)
 
             print(f"[OK] Logged session end to dev-notes.md")
@@ -4121,7 +4173,7 @@ Template file not found at: {self.template_file}
 
 """
             # BUG-SESSION-003: newline="\n" — see _log_session_end_to_dev_notes.
-            with open(domain_record_file, 'a', encoding='utf-8', newline="\n") as f:
+            with self._record_append_lock(domain_record_file), open(domain_record_file, 'a', encoding='utf-8', newline="\n") as f:
                 f.write(entry)
 
             print(f"[OK] Logged session end to domain.record.md (Gojo permission)")
@@ -4173,7 +4225,7 @@ Template file not found at: {self.template_file}
                 return
 
             # BUG-SESSION-003: newline="\n" — see _log_session_end_to_dev_notes.
-            with open(security_review_file, 'a', encoding='utf-8', newline="\n") as f:
+            with self._record_append_lock(security_review_file), open(security_review_file, 'a', encoding='utf-8', newline="\n") as f:
                 f.write(entry)
 
             print(f"[OK] Logged {event_type} to security review")
@@ -4651,13 +4703,12 @@ Template file not found at: {self.template_file}
             filepath: Target file path
             content: Checkpoint content string to append
         """
-        # SEC-SU-003: Create timestamped backup before append
-        self._backup_before_append(filepath)
-
         try:
-            # BUG-SESSION-003: newline="\n" forces LF on Windows.
-            with open(filepath, 'a', encoding='utf-8', newline="\n") as f:
-                f.write(content)
+            with self._record_append_lock(filepath):
+                self._backup_before_append(filepath)
+                # BUG-SESSION-003: newline="\n" forces LF on Windows.
+                with open(filepath, 'a', encoding='utf-8', newline="\n") as f:
+                    f.write(content)
         except (IOError, OSError) as e:
             raise Exception(f"Failed to write to {filepath.name}: {e}")
 

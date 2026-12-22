@@ -758,8 +758,8 @@ async def _generate(
     `wait_for()` directly against an async generator's own `__anext__()`,
     which asyncio does not guarantee is safe to call again after a prior
     call was cancelled mid-await). Every loop iteration re-checks session
-    liveness FIRST (see module docstring's SESSION-EXPIRY-CLOSES-THE-STREAM
-    section) -- this is the sole closing condition this module implements.
+    liveness before waiting, then again before sending each frame. Replay
+    checks liveness before sending each frame as well.
 
     UI-64 additions:
 
@@ -786,45 +786,47 @@ async def _generate(
       SEC-CORTEXUI-9.13.0-017): called exactly once, unconditionally, in the
       `finally` block below, regardless of how the stream ends.
     """
-    if last_event_id:
-        replay = replay_buffers.replay(session_id, last_event_id, now=time.monotonic())
-        if replay.status == "ok":
-            for envelope in replay.events:
-                yield format_sse_event(envelope)
-        # replay.status == "partial": deliberately no branch here -- falls
-        # straight through to the live loop below, exactly as if
-        # `last_event_id` had never been presented at all.
+    def session_is_live() -> bool:
+        session = auth.get_session(session_id)
+        if session is not None and session.stage == "authenticated":
+            return True
+        replay_buffers.clear_session(session_id)
+        return False
 
-    # SEC-002 fix: bounded (`NOTIFICATION_QUEUE_MAXSIZE`) -- see that
-    # constant's own note for why this layer's overflow policy is real
-    # backpressure (a blocking `await queue.put()` in
-    # `_bridge_source_to_queue()`) rather than coalescing.
-    queue: "asyncio.Queue" = asyncio.Queue(maxsize=NOTIFICATION_QUEUE_MAXSIZE)
-    bridge_task = asyncio.ensure_future(_bridge_source_to_queue(source.subscribe(session_id), queue))
+    bridge_task = None
     try:
-        while True:
-            if auth.get_session(session_id) is None:
-                replay_buffers.clear_session(session_id)
-                return
+        if last_event_id:
+            replay = replay_buffers.replay(session_id, last_event_id, now=time.monotonic())
+            if replay.status == "ok":
+                for envelope in replay.events:
+                    if not session_is_live():
+                        return
+                    yield format_sse_event(envelope)
+
+        # This queue bounds pending notifications and applies backpressure.
+        queue: "asyncio.Queue" = asyncio.Queue(maxsize=NOTIFICATION_QUEUE_MAXSIZE)
+        bridge_task = asyncio.ensure_future(_bridge_source_to_queue(source.subscribe(session_id), queue))
+        while session_is_live():
             try:
                 envelope = await asyncio.wait_for(queue.get(), timeout=heartbeat_seconds)
             except asyncio.TimeoutError:
+                if not session_is_live():
+                    return
                 yield _HEARTBEAT_COMMENT
                 continue
+            if not session_is_live():
+                return
             replay_buffers.record(session_id, envelope, now=time.monotonic())
             yield format_sse_event(envelope)
     finally:
         release_stream_slot()
-        bridge_task.cancel()
-        try:
-            await bridge_task
-        except (asyncio.CancelledError, Exception):
-            # A cancelled bridge task, or one that had already raised on its
-            # own (already handled -- an error envelope was queued, not
-            # re-raised, by _bridge_source_to_queue itself), is never this
-            # generator's problem to surface further; the connection is
-            # closing either way.
-            pass
+        if bridge_task is not None:
+            bridge_task.cancel()
+            try:
+                await bridge_task
+            except (asyncio.CancelledError, Exception):
+                # Bridge errors are reported through the event queue.
+                pass
 
 
 # ---------------------------------------------------------------------------

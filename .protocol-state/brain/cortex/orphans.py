@@ -226,6 +226,7 @@ def classify_orphans(
     current_install_id: str,
     *,
     older_than_days: int = 30,
+    protected_dirs: "tuple[Path, ...] | list[Path]" = (),
 ) -> list[dict]:
     """Classify all candidate dirs under *data_root* and return a list of dicts.
 
@@ -243,6 +244,7 @@ def classify_orphans(
     result list at all — only hash-named dirs are returned (is_orphan=True or False).
     """
     results: list[dict] = []
+    protected = _protected_keys(protected_dirs)
 
     try:
         children = list(data_root.iterdir())
@@ -268,6 +270,12 @@ def classify_orphans(
 
         # INV-3: skip current install
         if name == current_install_id:
+            continue
+
+        # L10: the ACTIVE directory by its real path/name. The live data dir can come from a data-dir
+        # override or DZP_CORTEX_INSTALL_ID, so its folder name need not equal the id the caller derived;
+        # without this an empty live store with a 12-hex name classifies as an orphan.
+        if _path_key(child) in protected or name in {p.name for p in protected_dirs}:
             continue
 
         size_bytes = _dir_size_bytes(child)
@@ -399,7 +407,20 @@ def _is_reparse_point(p: Path) -> bool:
     return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
-def _is_plain_child(p: Path, *, data_root: Path, current_install_id: str) -> tuple[bool, str]:
+def _path_key(p: Path) -> str:
+    try:
+        return os.path.normcase(str(p.resolve()))
+    except OSError:
+        return os.path.normcase(os.path.abspath(str(p)))
+
+
+def _protected_keys(protected_dirs) -> "set[str]":
+    return {_path_key(Path(p)) for p in (protected_dirs or ())}
+
+
+def _is_plain_child(
+    p: Path, *, data_root: Path, current_install_id: str, protected_dirs=(),
+) -> tuple[bool, str]:
     try:
         if not p.is_dir() or p.is_symlink():
             return False, "not a plain directory"
@@ -416,6 +437,8 @@ def _is_plain_child(p: Path, *, data_root: Path, current_install_id: str) -> tup
             return False, "target resolves to data root"
         if p_resolved == current_resolved:
             return False, "target resolves to current install"
+        if _path_key(p) in _protected_keys(protected_dirs):
+            return False, "target resolves to the active data directory"
         if os.path.normcase(os.path.realpath(p)) != os.path.normcase(os.path.abspath(p)):
             return False, "realpath mismatch (possible junction/symlink)"
         return True, ""
@@ -430,6 +453,7 @@ def reset_orphans(
     execute: bool,
     older_than_days: int = 30,
     hard_delete: bool = False,
+    protected_dirs: "tuple[Path, ...] | list[Path]" = (),
 ) -> ResetOrphansResult:
     """BUG-CORTEX-PROLIF: GC of orphaned install dirs in the Cortex data root.
 
@@ -459,7 +483,9 @@ def reset_orphans(
     if older_than_days < 0:
         raise ValueError("--older-than-days must be >= 0")
 
-    results = classify_orphans(data_root, current_install_id, older_than_days=older_than_days)
+    results = classify_orphans(
+        data_root, current_install_id, older_than_days=older_than_days, protected_dirs=protected_dirs
+    )
     orphans = [r for r in results if r["is_orphan"]]
     non_orphans = [r for r in results if not r["is_orphan"]]
     total_reclaimable = sum(r["size_bytes"] for r in orphans)
@@ -480,7 +506,9 @@ def reset_orphans(
         )
 
     def _still_orphan(name: str) -> tuple[bool, str]:
-        fresh = classify_orphans(data_root, current_install_id, older_than_days=older_than_days)
+        fresh = classify_orphans(
+            data_root, current_install_id, older_than_days=older_than_days, protected_dirs=protected_dirs
+        )
         for item in fresh:
             if item["name"] == name:
                 if item["is_orphan"]:
@@ -529,7 +557,9 @@ def reset_orphans(
                 skipped += 1
                 continue
 
-            ok, reason = _is_plain_child(dirpath, data_root=data_root, current_install_id=current_install_id)
+            ok, reason = _is_plain_child(
+                dirpath, data_root=data_root, current_install_id=current_install_id, protected_dirs=protected_dirs
+            )
             if not ok:
                 actions.append(OrphanAction(name=r["name"], outcome="skipped", reason=reason))
                 skipped += 1

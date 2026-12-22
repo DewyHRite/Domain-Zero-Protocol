@@ -4,8 +4,8 @@
 
 **Version**: 9.13.0
 **Status**: Production-ready protocol core. The Cortex UI release scope is documented below.
-**Last Updated**: 2026-12-18
-**Major Enhancements**: v9.13.0 (MINOR) includes the packaged Cortex UI, a local-only browser control plane for DZP Cortex. It includes authentication, Mission Control, Daily Workspace, Research Studio, Knowledge Graph, and the local SIEM. The release also includes Cortex indexing and memory-pressure fixes, the bounded `/dzp-train` workflow, and session lifecycle improvements. **Cortex UI status**: This version indexes configured sources. Whole-codebase indexing and Collections filters are deferred. Publication requires successful verification of the packaged UI, the three-browser matrix, and the release gates on the final candidate. See `CHANGELOG.md` for release details and follow-ups.
+**Last Updated**: 2026-12-22
+**Major Enhancements**: v9.13.0 (MINOR) includes the packaged Cortex UI, a local-only browser control plane for DZP Cortex. It includes authentication, Mission Control, Daily Workspace, Research Studio, Knowledge Graph, and the local SIEM. The release also includes Cortex indexing and memory-pressure fixes, the bounded `/dzp-train` workflow (maintainer repository only; it refuses on a consumer install), and session lifecycle improvements. **Cortex UI status**: This version indexes configured sources. Whole-codebase indexing and Collections filters are deferred. Publication requires successful verification of the packaged UI, the three-browser matrix, and the release gates on the final candidate. See `CHANGELOG.md` for release details and follow-ups.
 
 > **Changelog retention policy (v9.10.2+, USER-approved)**: this header carries ONLY the current release's summary. The complete release narrative lives in `CHANGELOG.md` (canonical) and `VERSION.md`; the section "Recent Version History" below carries a hard cap of the 5 most recent releases.
 
@@ -1688,8 +1688,8 @@ Domain_Zero/
 **System Name**: Domain Protocol (Domain Zero)
 **Current Version**: 9.13.0
 **Protocol Version**: 9.13.0
-**Release Date**: 2026-12-18
-**Last Updated**: 2026-12-18
+**Release Date**: 2026-12-22
+**Last Updated**: 2026-12-22
 
 **Recent Version History** (hard cap: 5 most recent, 1-3 lines each; full history in `CHANGELOG.md` + `VERSION.md`):
 - v9.13.0 - **MINOR**: Packaged local Cortex UI, configured-source indexing and resource-pressure fixes, and protocol and session tooling updates. Whole-codebase indexing and Collections filters are deferred. See `CHANGELOG.md` for release details and follow-ups.

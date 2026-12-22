@@ -126,6 +126,16 @@ python .protocol-state/brain/migrate_cortex_elastic_9_7.py --execute --i-have-up
 Verify `PRAGMA user_version` advances `1 → 2 → 3 → 4`, and run `brain status` + a `brain query`
 afterward.
 
+### Upgrading a v4 store to the current schema (v9.13.0)
+
+A v4 store stays at its old schema when the new engine opens it. Saved investigations and Forget need
+newer tables, so upgrade it explicitly with `brain upgrade-schema` (check only), then
+`brain upgrade-schema --i-have-upgraded-all-installs` (apply). The command takes a verified backup
+first and applies the change in one transaction. It refuses while Cortex UI is running for the store,
+and it refuses a store below v4 (use the scripts above first). The full procedure, including what to do
+when another registered installation blocks the upgrade, is in
+[Upgrade an existing Cortex database](MIGRATION_v9.13.0.md#upgrade-an-existing-cortex-database).
+
 ### Real-vector requirement (v9.7.2)
 
 The v1→v2 storage migration reads the source `chunk_vectors` (a `vec0` virtual table) and writes a
@@ -244,6 +254,7 @@ Use the root wrappers (`scripts/brain.ps1` on Windows, `scripts/brain.sh` on POS
 | `compact` | Orphan-sweep + `VACUUM` (v4) |
 | `dedup [--report]` / `doctor` | Read-only diagnostics |
 | `restore --from <bak> [--verify]` | Restore a pre-op backup |
+| `upgrade-schema [--i-have-upgraded-all-installs]` | Check, or with the flag apply, the upgrade of an existing v4+ store to the current schema (see §4) |
 | `export --snapshot [--plaintext-ok]` | Write a shareable `cortex-snapshot.md` (plaintext; `--plaintext-ok` required when `encryption.enabled: true` — see `protocol/skills/brain.md`) |
 | `reset --scope self\|all [flags]` | Destroy data (guarded — see §6) |
 

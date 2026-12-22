@@ -28,6 +28,7 @@ scripts/brain.ps1 query "prior decision"
 scripts/brain.ps1 remember "distilled fact" --type decision --refs README.md --agent gojo
 scripts/brain.ps1 index --incremental
 scripts/brain.ps1 export --snapshot
+scripts/brain.ps1 upgrade-schema   # check an existing v4+ store; add --i-have-upgraded-all-installs to apply
 ```
 
 POSIX:

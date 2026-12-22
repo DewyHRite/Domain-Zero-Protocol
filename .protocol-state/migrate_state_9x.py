@@ -35,6 +35,8 @@ Safety:
     - --check makes no changes.
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import os

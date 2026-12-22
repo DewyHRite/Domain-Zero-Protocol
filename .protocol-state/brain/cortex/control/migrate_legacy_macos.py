@@ -832,7 +832,6 @@ def _atomic_directory_move(src: Path, dst: Path) -> str:
             f"{len(src_manifest)}); aborting without touching {dst}"
         )
     os.replace(str(tmp), str(dst))
-    shutil.rmtree(str(src), ignore_errors=True)
     return "copy-verify-swap"
 
 
@@ -917,8 +916,8 @@ def execute_cutover(
     `CutoverResult.hardening_applied`/`repair_decision` are populated
     regardless of whether an emitter is supplied.
     """
-    with _target_install_lock(target_root):
-        result = _cutover_core(legacy_root, target_root, backup_parent)
+    with _target_install_lock(target_root) as held:
+        result = _cutover_core(legacy_root, target_root, backup_parent, lock_held=held)
     _emit_hardening_event(result, audit_emitter)
     return result
 
@@ -928,8 +927,7 @@ def _target_install_lock(target_root: Path):
     """ISS-MACOSMIGRATELOCK-9.13.0-001: the sibling install lock of `target_root` (the one `paths.data_dir()` and
     `recover.safe_remove_data_dir()` hold) across the whole decide-and-act span of a cutover, so an opener or a
     purge of the same segment cannot interleave with the conflict check, the move-aside, the move, the
-    verification or the hardening. A lock that cannot be taken proceeds unlocked (availability over
-    strictness, the posture `data_dir()` takes; `install_lock` prints its own one-time stderr line). The lock
+    verification or the hardening. A cutover requires this lock. The lock
     is NOT re-entrant: nothing inside the span may call `paths.data_dir()` for the same segment, which is why
     the audit emitter (a SIEM write through the control store) runs AFTER the lock is released."""
     with _install_lock.acquire_install_guard_lock(
@@ -940,8 +938,20 @@ def _target_install_lock(target_root: Path):
         yield held
 
 
-def _cutover_core(legacy_root: Path, target_root: Path, backup_parent: Path) -> CutoverResult:
-    """Every stage of `execute_cutover` except the audit emitter; the caller holds the target install lock."""
+def _cutover_core(
+    legacy_root: Path, target_root: Path, backup_parent: Path, *, lock_held: bool
+) -> CutoverResult:
+    """Verify and move the legacy store while holding the target install lock."""
+    if not lock_held:
+        return CutoverResult(
+            ok=False,
+            outcome="failed",
+            legacy_root=legacy_root,
+            target_root=target_root,
+            backup_path=None,
+            moved_files=0,
+            message="Could not lock the target Cortex store. Wait for other operations to finish and retry.",
+        )
     status = detect(legacy_root, target_root)
 
     if not status.legacy_has_data:
@@ -1048,7 +1058,7 @@ def _cutover_core(legacy_root: Path, target_root: Path, backup_parent: Path) -> 
             rb = execute_rollback(target_root, backup_path)
             outcome = "rolled_back" if rb.ok else "failed"
             message = (
-                f"cutover failed ({exc}); rolled back to the pre-cutover backup"
+                f"cutover failed ({exc}); {rb.message}"
                 if rb.ok
                 else f"cutover failed ({exc}); ROLLBACK ALSO FAILED -- manual intervention required ({rb.message})"
             )
@@ -1065,6 +1075,10 @@ def _cutover_core(legacy_root: Path, target_root: Path, backup_parent: Path) -> 
             message=message,
             error=str(exc),
         )
+
+    if strategy == "copy-verify-swap":
+        # Keep the original until the published destination passes verification.
+        shutil.rmtree(str(legacy_root), ignore_errors=True)
 
     # Finding 1 (SEC-CORTEXUI-9.13.0-004, P2): post-move owner-only hardening
     # pass over target_root -- see _harden_target_root_post_move()'s own
@@ -1214,8 +1228,8 @@ def run_cutover(
         backup_parent = target_root.parent / "dzp-cortex-legacy-migration-backups"
     # ISS-MACOSMIGRATELOCK-9.13.0-001: the lock spans the cutover AND the marker write (a migrated install is
     # never visible to a `data_dir()` opener without its marker); the audit emitter runs after it is released.
-    with _target_install_lock(target_root):
-        result = _cutover_core(legacy_root, target_root, backup_parent)
+    with _target_install_lock(target_root) as held:
+        result = _cutover_core(legacy_root, target_root, backup_parent, lock_held=held)
         if result.outcome == "migrated":
             # ISS-MARKERMIGRATECONFLICT-9.13.0-001: `execute_cutover()`'s Stage 2
             # backs target_root's pre-existing marker away with the rest of the

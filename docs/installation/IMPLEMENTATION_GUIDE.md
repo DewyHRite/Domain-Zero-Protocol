@@ -62,7 +62,7 @@ run against a file you just downloaded from the internet:
 # 2. Bootstrap the verifier itself. At this point you have only the zip + manifest --
 #    the verifier (scripts/verify-payload.py) lives INSIDE that unverified zip, so you
 #    cannot run it from there yet. Fetch it separately, pinned to the SAME release
-#    branch as the version you downloaded above, before running anything:
+#    (a tag from v9.13.0 on, a branch before that; the URL form is the same) as the version you downloaded above, before running anything:
 # Replace X.Y.Z with the version of both downloaded assets.
 curl -fsSL -o verify-payload.py \
   https://raw.githubusercontent.com/DewyHRite/Domain-Zero-Protocol/DZP-vX.Y.Z/scripts/verify-payload.py
@@ -76,7 +76,7 @@ What this checks, in order, before it will extract anything: the zip's own hash 
 manifest; the manifest bundled inside the zip matches the one you downloaded; the shipped verifier
 script inside the zip matches its own recorded hash; every file the manifest declares is present
 with a matching hash (and the zip contains nothing UNDECLARED); and — the step that distinguishes
-this from a plain checksum file — that the manifest's recorded release branch genuinely resolves,
+this from a plain checksum file - that the manifest's recorded release (a tag, or a branch for releases before v9.13.0) genuinely resolves,
 on this project's **canonical public GitHub repository**, to the manifest's recorded commit
 (`git ls-remote`, using your local `git`). That last check requires a working internet connection
 and a `git` binary on `PATH`; if you are genuinely offline, `--skip-origin-check` will proceed
@@ -124,8 +124,12 @@ then complete the **[DZP Cortex Setup](#dzp-cortex-setup-9x)** step below.
 BACKUP_DIR="backup/dzp-pre-upgrade-$(date +%Y%m%d)"
 mkdir -p "$BACKUP_DIR"
 cp -r protocol/ "$BACKUP_DIR/"
-cp -r .protocol-state/ "$BACKUP_DIR/"
-cp protocol.config.yaml "$BACKUP_DIR/"
+cp -r .protocol-state/ "$BACKUP_DIR/"      # includes the Cortex engine under .protocol-state/brain/
+cp -r scripts/ "$BACKUP_DIR/"
+cp -r cortex_ui/ "$BACKUP_DIR/"           # skip if your install has no cortex_ui/ yet
+cp dzp.py requirements*.txt protocol.config.yaml "$BACKUP_DIR/"
+cp CLAUDE.md AGENTS.md NOTICE.md "$BACKUP_DIR/" 2>/dev/null
+cp -r .claude/commands "$BACKUP_DIR/claude-commands" 2>/dev/null
 echo "✅ Backup created in: $BACKUP_DIR"
 ```
 
@@ -230,7 +234,7 @@ python dzp.py cortex-ui
 
 #### Cortex Schema Migrations (v1 → v4)
 
-Check the current Cortex schema first. A v4 store needs none of the steps below.
+Check the current Cortex schema first. A v4 store needs none of the steps below to open, but a store the new engine opens stays at its old schema. Saved investigations and Forget need the newer tables, so upgrade an existing v4 store with `upgrade-schema`; follow "Upgrade an existing Cortex database" in the [v9.13.0 migration guide](../guides/MIGRATION_v9.13.0.md#upgrade-an-existing-cortex-database), which covers the shared-store precautions.
 For a v1, v2, or v3 store, apply the missing migrations in order. Run `--check`
 before each `--execute`.
 

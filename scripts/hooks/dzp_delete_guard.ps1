@@ -25,13 +25,28 @@ $ErrorActionPreference = 'SilentlyContinue'
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $GuardPy = Join-Path $ScriptDir 'dzp_delete_guard.py'
 
+function Set-DzpProcessArguments {
+    param([System.Diagnostics.ProcessStartInfo]$StartInfo, [string[]]$Arguments)
+    if ($null -ne $StartInfo.ArgumentList) {
+        foreach ($argument in $Arguments) { $StartInfo.ArgumentList.Add($argument) }
+    } else {
+        # Windows PowerShell 5.1 uses .NET Framework, which only has the single Arguments string. Quote an argument
+        # ONLY when it needs it (space, tab or a double quote, or empty): py.exe rejects a quoted "-3" with
+        # "Unknown option: -3". The inputs are fixed flags, fixed Python source with no double quotes, or a file path.
+        $StartInfo.Arguments = ($Arguments | ForEach-Object {
+            if ($_ -eq '' -or $_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+        }) -join ' '
+    }
+}
+
 function Test-DzpPython {
-    param([string]$Candidate, [string[]]$Args = @())
+    param([string]$Candidate, [string[]]$LauncherArguments = @())
     if (-not $Candidate) { return $false }
     try {
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $Candidate
-        $psi.Arguments = ($Args + @('-c', 'import sys; sys.exit(0 if sys.version_info[:2] >= (3,9) else 1)')) -join ' '
+        $program = 'import sys; sys.exit(0 if sys.version_info[:2] >= (3,9) else 1)'
+        Set-DzpProcessArguments -StartInfo $psi -Arguments ($LauncherArguments + @('-c', $program))
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
         $psi.UseShellExecute = $false
@@ -49,7 +64,7 @@ $PythonArgs = @()
 
 if ($env:DZP_PYTHON_EXE -and (Test-DzpPython -Candidate $env:DZP_PYTHON_EXE)) {
     $PythonExe = $env:DZP_PYTHON_EXE
-} elseif (Test-DzpPython -Candidate 'py' -Args @('-3')) {
+} elseif (Test-DzpPython -Candidate 'py' -LauncherArguments @('-3')) {
     $PythonExe = 'py'
     $PythonArgs = @('-3')
 } elseif (Test-DzpPython -Candidate 'python3') {
@@ -64,16 +79,27 @@ if (-not $PythonExe) {
 }
 
 $allArgs = $PythonArgs + @($GuardPy)
-$stdinText = [Console]::In.ReadToEnd()
+# Forward the payload as BYTES. Reading it as text and writing it through StandardInput.Write() would re-encode it
+# with the console code page and, on Windows PowerShell 5.1 with a UTF-8 console, put a byte-order mark in front of
+# the JSON (which made the guard allow a command it should block). Bytes in, the same bytes out, BOM removed, so
+# non-ASCII paths survive exactly as they were sent.
+$inputStream = [Console]::OpenStandardInput()
+$buffer = New-Object System.IO.MemoryStream
+$inputStream.CopyTo($buffer)
+$payloadBytes = $buffer.ToArray()
+if ($payloadBytes.Length -ge 3 -and $payloadBytes[0] -eq 0xEF -and $payloadBytes[1] -eq 0xBB -and $payloadBytes[2] -eq 0xBF) {
+    if ($payloadBytes.Length -eq 3) { $payloadBytes = New-Object byte[] 0 } else { $payloadBytes = $payloadBytes[3..($payloadBytes.Length - 1)] }
+}
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $PythonExe
-$psi.Arguments = ($allArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
+Set-DzpProcessArguments -StartInfo $psi -Arguments $allArgs
 $psi.RedirectStandardInput = $true
 $psi.RedirectStandardOutput = $true
 $psi.RedirectStandardError = $true
 $psi.UseShellExecute = $false
 $proc = [System.Diagnostics.Process]::Start($psi)
-$proc.StandardInput.Write($stdinText)
+$proc.StandardInput.BaseStream.Write($payloadBytes, 0, $payloadBytes.Length)
+$proc.StandardInput.BaseStream.Flush()
 $proc.StandardInput.Close()
 $stdout = $proc.StandardOutput.ReadToEnd()
 $stderr = $proc.StandardError.ReadToEnd()

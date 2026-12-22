@@ -670,7 +670,8 @@ class ContentGenerationRaceError(CortexError):
     `BEGIN IMMEDIATE` transaction the delete itself runs in, immediately
     after the lock is acquired and before any `DELETE` -- finds the LIVE
     `content_generation` no longer matches the value the caller's
-    just-taken (or just-confirmed-current) inline backup reflects.
+    just-taken (or just-confirmed-current) inline backup reflects. The same
+    transaction also rejects a changed restore epoch at an equal generation.
 
     This is the structural closure of Variant B's residual TOCTOU window
     (Todo's design record §3.1, Megumi's review §1.1): a concurrent writer

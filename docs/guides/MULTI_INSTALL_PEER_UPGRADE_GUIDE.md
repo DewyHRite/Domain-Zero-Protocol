@@ -101,7 +101,7 @@ If you can't or don't want to copy the script, apply the same rule yourself befo
 heavy:
 
 - **Free RAM must be at least your configured `safety.resource_gate.min_free_ram_gb` (built-in default 6 GB).**
-- **CPU must be under 60%**, measured as `% Processor Time` (Windows) or the idle-derived busy
+- **CPU must be under your configured `safety.resource_gate.max_cpu_percent` (built-in default 60%)**, measured as `% Processor Time` (Windows) or the idle-derived busy
   percentage from `/proc/stat` (POSIX) — **never** a frequency-scaled metric like Windows'
   `LoadPercentage` or "Processor Utility," which read materially higher than true load and will make
   you wait on a machine that's actually fine.

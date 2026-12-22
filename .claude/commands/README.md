@@ -35,7 +35,7 @@ cp -r slash-commands/* .claude/commands/
 | `/session-status` | Display current session summary |
 | `/session-update` | Core full sync: project documents + Cortex re-index + timestamp |
 | `/session-break` / `/session-continue` | Record a break / resume after break |
-| `/session-end` | End session (coordinator event; incremental Cortex re-index, detached) |
+| `/session-end` | End session (coordinator event; incremental Cortex re-index, inline and required) |
 | `/session-transfer` | Update + end + durable handoff brief in one fail-closed event (v9.11.0) |
 | `/session-check` | Auto-invoked session monitoring enforcement (4h/6h/8h alerts) |
 | `/dzp-roe` | Restore agent context after compaction |
@@ -44,7 +44,7 @@ cp -r slash-commands/* .claude/commands/
 | `/ts-status`, `/ts-escalate`, `/ts-complete`, `/ts-history` | Troubleshooting session management |
 | `/sys-update` | System update framework entry |
 | `/dzp-rotate` | Hardened protected-record rotation engine (USER-run; check/status/verify/rotate/genesis) |
-| `/dzp-train` | Bounded Auto-mode mission ceremony with durable resume (Gojo) |
+| `/dzp-train` | Bounded Auto-mode mission ceremony with durable resume (Gojo). Maintainer repository only: it refuses on a consumer install |
 
 > Toji (the external auditor) has no slash command by design: invoke it with `Read protocol/toji.agent.md and audit [target]`.
 

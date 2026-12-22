@@ -20,8 +20,9 @@ history has not been tampered with — all without ever committing or pushing on
 
 ## 1. Core principles (non-negotiable)
 
-1. **Never commits or pushes.** `scripts/dzp-rotate.py` stages its changes and stops (REQ-12); the
-   actual `git commit` is a separate, USER-gated step.
+1. **Never commits or pushes.** `scripts/dzp-rotate.py rotate` stages its changes and stops (REQ-12); `genesis`
+   writes its outputs but does not stage them (see "Genesis staging" below). The actual `git commit` is
+   a separate, USER-gated step.
 2. **`check`/`status`/`verify` are provably read-only** (REQ-13) — they never touch mtimes or file
    contents, only read.
 3. **Output never contains record body text** (REQ-14) — safe to paste anywhere.
@@ -46,7 +47,7 @@ Three layers, one file (`.protocol-state/rotation.py`):
 |---|---|
 | **Verifier** (`# --- verifier`) | Pure, bytes-in → verdict-out chain/marker validation. No I/O. |
 | **Advisory** (`# --- advisory`) | Byte-count vs. threshold (threshold derived from Cortex's `max_file_bytes`, `protocol.config.yaml::record_rotation`). |
-| **Engine** (`# --- engine`) | Atomic rotate / genesis / on-disk verify. Stages, never commits. |
+| **Engine** (`# --- engine`) | Atomic rotate / genesis / on-disk verify. `rotate` stages; `genesis` does not; neither commits. |
 
 `scripts/dzp-rotate.py` is the CLI over this module — the same shared verifier used by
 `scripts/check_protected_append_only.py` (the pre-commit append-only guard) for rotation-marker
@@ -70,7 +71,7 @@ python scripts/dzp-rotate.py rotate <record> --force --confirm-irreversible
 python scripts/dzp-rotate.py genesis [--accept-disk-hash]
 ```
 
-All subcommands accept `--repo <path>` (default: cwd). See `protocol/skills/dzp-rotate.md` for
+`--repo <path>` (default: cwd) is an option of the command itself, so it goes BEFORE the subcommand, for example `python scripts/dzp-rotate.py --repo /path/to/repo status`. After the subcommand it is rejected as an argument error. See `protocol/skills/dzp-rotate.md` for
 the full subcommand reference table and exit-code contract.
 
 ### Typical flow
@@ -88,6 +89,20 @@ git diff --cached --stat
 # 4. Commit (USER-gated — dzp-rotate never does this for you)
 git commit -m "chore: rotate dev-notes.md (dzp-rotate)"
 ```
+
+### Genesis staging
+
+`genesis` back-fills chain links for existing archives and updates `.protocol-state/rotation-anchors.json`,
+but it does not stage anything. Stage the outputs yourself before reviewing and committing:
+
+```powershell
+python scripts/dzp-rotate.py genesis
+git add .protocol-state/archive .protocol-state/rotation-anchors.json
+git diff --cached --stat
+```
+
+`domain-record` is gitignored, so its genesis output has nothing to stage. `genesis` does not fire the
+`post-rotation` event; run `python dzp.py event post-rotation` yourself if you want Cortex to re-index.
 
 ---
 

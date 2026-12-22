@@ -51,7 +51,7 @@ creates a fresh one (`cortex_ui.facade.backup.create_backup`, the exact
 same facade call `POST /api/v1/backup/create` already wires) and only
 THEN answers truthfully. A backup-creation failure folds into `False`
 (Gate 4 raises `BACKUP_REQUIRED` as it always would) BUT `_forget()`
-distinguishes this specific failure via `race_state["backup_failed"]` and
+distinguishes this specific failure via `backup_failed` and
 remaps it to `ErrorCode.CORTEX_DEGRADED` before it reaches the client --
 mirroring `_create_backup`'s own existing `CORTEX_DEGRADED` contract for
 an identical class of failure (module docstring below, CREATE-BACKUP
@@ -62,24 +62,12 @@ scoping, Todo's design record §6 T2): `restore`/`reset`/`encryption`
 continue to share the SAME passive `app.state.backup_status_checker`
 instance, completely unchanged by this task.
 
-RESIDUAL TOCTOU WINDOW -- CLOSED STRUCTURALLY, NOT MERELY DISCLOSED
-(Megumi's ISS-BACKUPFRESHRACE plan-review §1.1, M-cond 9): a window
-remains between "inline backup taken" and "`forget_source()`'s own
-`BEGIN IMMEDIATE` acquires its lock", during which a concurrent writer (a
-second Forget request, a separate `brain index` OS process) could mutate
-`brain.db`. `_forget_backup_status_checker` captures the
-`content_generation` value its (now-current) backup reflects into
-`race_state["content_generation"]`; `_forget()` passes this to
-`Store.forget_source()`'s new `expected_content_generation` parameter,
-which re-reads the LIVE value INSIDE its own already-held lock, before any
-`DELETE`, and raises `ContentGenerationRaceError` on a mismatch --
-`cortex.errors.ContentGenerationRaceError`'s own docstring has the full
-mechanism. `_forget_with_retry` below catches this, takes a FRESH inline
-backup (via the SAME `_ensure_fresh_backup` helper the Gate-4 checker
-uses), and retries, bounded at `_MAX_FORGET_ATTEMPTS` attempts before
-failing closed with `CORTEX_DEGRADED` -- never looping forever under
-sustained contention, never silently deleting against a backup that no
-longer describes the live state.
+BACKUP CURRENCY AT DELETE: Gate 4 captures the validated backup manifest's
+content generation and restore epoch. The delete rechecks both through its own
+SQLite write transaction before any changes. A writer may advance the generation
+between the two steps, and a restore can replace the database with a different
+epoch at the same generation. On either mismatch the route checks or creates a
+fresh backup under its COPY hold before retrying, with a bounded attempt count.
 
 RESOURCE CONSTRUCTION: mirrors `cortex_ui/service/api/reset.py`'s own
 `_reset_self` route -- this module constructs a `Store` directly. UNLIKE
@@ -362,89 +350,32 @@ def _build_store(repo: Path, cfg: dict, *, install_id: "str | None" = None):
 # INLINE BACKUP-IF-STALE section for the full rationale.
 # ---------------------------------------------------------------------------
 
-# Bounded retry count for the content_generation race (M-cond 9): a stale
-# expected_content_generation can never match on retry without a FRESH
-# backup, so each attempt after the first re-runs _ensure_fresh_backup.
+# A changed generation or restore epoch requires a fresh backup before retrying.
 # 3 mirrors the bounded-retry example in the governing plan row and
 # Megumi's own review text ("e.g. 3 attempts, then fail closed").
 _MAX_FORGET_ATTEMPTS = 3
 
 
-def _ensure_fresh_backup(repo: Path, cfg: dict) -> "int | None":
-    """AMD10-102a1 (Megumi change 12): this helper must run UNDER a COPY hold its CALLER took; it never
-    acquires one itself, so the whole Forget sequence (the Gate 4 backup, the delete transaction and a
-    retry backup after a generation race) runs under ONE hold. The two call sites below
-    (`_forget_backup_status_checker`, `_forget_with_retry`) each `gate.require(token, ...)` first: a
-    missing token is a hard `MissingStoreToken` raised at the call site, OUTSIDE this fail-soft body,
-    so it can never be folded into `None`.
-
-    Ensures a CURRENT backup exists and returns the `content_generation`
-    value that backup reflects -- or `None` on ANY failure (encryption-key
-    resolution, DB-open, `shutil.copy2` I/O), NEVER raises. Mirrors
-    `cortex_ui.service.api.backup.is_backup_current()`'s own fail-closed
-    discipline exactly: every failure mode folds to `None`, never a
-    fabricated generation value.
-
-    When the existing backup is ALREADY current, no new backup is created
-    -- the existing one's generation (by definition of "current", equal to
-    the live generation at read time) is returned directly, so a Forget
-    attempt against an already-fresh backup pays no extra `shutil.copy2`
-    cost, only the same live-DB read `is_backup_current()` already performs.
-
-    Called from BOTH `_forget_backup_status_checker` (the Gate-4 check,
-    first attempt) and `_forget_with_retry` (each retry after a
-    `ContentGenerationRaceError`) -- a fresh call therefore always means a
-    FRESH freshness determination (and, if needed, a FRESH backup), never a
-    cached/stale value reused across attempts.
-
-    COST DISCLOSURE (extends `is_backup_current()`'s own COST DISCLOSURE in
-    `cortex_ui/service/api/backup.py`): a stale-backup call path here opens
-    UP TO three live-DB connections and may resolve the encryption key up
-    to three times (one direct resolve for `create_backup`/
-    `read_content_generation`, plus one internal resolve inside EACH of the
-    two `is_backup_current()` calls) -- `is_backup_current()`'s own
-    signature does not accept a precomputed key (it is shared, unmodified,
-    by `restore`/`reset`/`encryption`, whose call sites resolve their own
-    keys independently), and widening it to avoid this duplication is
-    OUT of this Forget-only task's scope. Bounded, local-only, and
-    accepted at A18-3 time (Megumi's plan-review note 2: "not necessarily
-    one indexed point read... a real round-trip with its own
-    locking/latency characteristics").
-    """
+def _ensure_fresh_backup(repo: Path, cfg: dict) -> "tuple[int, str] | None":
+    """Return the verified backup's generation and epoch under the caller's COPY hold."""
     from cortex import paths as _paths
-    from cortex.store import read_content_generation as _read_content_generation
     from cortex_ui.facade.backup import CreateBackupRequest, create_backup
     from cortex_ui.service.api.backup import (
         _resolve_encryption_key_for_freshness,
-        is_backup_current,
+        current_backup_identity,
     )
 
     try:
         db = _paths.db_path(repo, cfg, allow_unsafe=False)
         data_dir = _paths.data_dir(repo, cfg, allow_unsafe=False)
-        try:
-            encryption_key = _resolve_encryption_key_for_freshness(data_dir, cfg)
-        except Exception:
-            # Key resolution failure is DELIBERATELY fail-soft here, matching
-            # _create_backup's own posture (backup CREATION needs no key --
-            # only the manifest's content_generation degrades to "unknown",
-            # which is caught by the re-verify step below).
-            encryption_key = None
-        if not is_backup_current(db, data_dir, cfg):
-            result = create_backup(
-                CreateBackupRequest(db=db, data_dir=data_dir, encryption_key=encryption_key)
-            )
-            if result.path is None:
-                # backup_live_db()/Store.backup_db() is fail-soft -- a None
-                # here is a genuine I/O-level failure. Never fabricate a
-                # generation value on this path.
-                return None
-            if not is_backup_current(db, data_dir, cfg):
-                # A concurrent writer landed between the backup we just took
-                # and this re-check -- refuse rather than claim a generation
-                # value for a backup we cannot prove reflects the live state.
-                return None
-        return _read_content_generation(db, encryption_key)
+        encryption_key = _resolve_encryption_key_for_freshness(data_dir, cfg)
+        identity = current_backup_identity(db, data_dir, cfg, encryption_key=encryption_key)
+        if identity is not None:
+            return identity
+        result = create_backup(CreateBackupRequest(db=db, data_dir=data_dir, encryption_key=encryption_key))
+        if result.path is None:
+            return None
+        return current_backup_identity(db, data_dir, cfg, encryption_key=encryption_key)
     except Exception:
         return None
 
@@ -496,12 +427,11 @@ async def _forget_preview(request: Request) -> JSONResponse:
 
 
 def _forget_with_retry(
-    store, source_path: str, reason: "str | None", expected_generation: "int | None",
+    store, source_path: str, reason: "str | None", expected_backup: "tuple[int, str]",
     repo: Path, cfg: dict, *, scope: str = "", token: "object | None" = None, gate: "object | None" = None,
 ):
     """Calls the `forget_source` facade, bounded-retrying on
-    `ContentGenerationRaceError` (M-cond 9) -- see module docstring's
-    RESIDUAL TOCTOU WINDOW section. Raises `CortexUIError(CORTEX_DEGRADED)`
+    `ContentGenerationRaceError` when either backup identity field changes. Raises `CortexUIError(CORTEX_DEGRADED)`
     directly on exhaustion or a failed retry-backup, so `_forget()`'s own
     `except CortexUIError: raise` pass-through delivers it unchanged
     (never re-mapped by the generic `map_cortex_exception_to_error_code`
@@ -514,15 +444,17 @@ def _forget_with_retry(
     re-resolved per attempt."""
     from cortex.errors import ContentGenerationRaceError
 
-    current_generation = expected_generation
+    current_backup = expected_backup
     for attempt in range(1, _MAX_FORGET_ATTEMPTS + 1):
+        generation, epoch = current_backup
         try:
             return forget_source(
                 ForgetSourceRequest(
                     store=store,
                     source_path=source_path,
                     reason=reason,
-                    expected_content_generation=current_generation,
+                    expected_content_generation=generation,
+                    expected_restore_epoch=epoch,
                     scope=scope,
                 )
             )
@@ -531,7 +463,7 @@ def _forget_with_retry(
                 raise CortexUIError(
                     ErrorCode.CORTEX_DEGRADED,
                     detail=(
-                        f"content_generation race detected across "
+                        f"backup currency changed across "
                         f"{_MAX_FORGET_ATTEMPTS} attempts; refusing to delete "
                         "against a backup that may not reflect the live state"
                     ),
@@ -541,11 +473,11 @@ def _forget_with_retry(
             # a missing token is a hard raise here, before the fail-soft helper.
             if gate is not None:
                 gate.require(token, COPY)  # type: ignore[attr-defined]
-            current_generation = _ensure_fresh_backup(repo, cfg)
-            if current_generation is None:
+            current_backup = _ensure_fresh_backup(repo, cfg)
+            if current_backup is None:
                 raise CortexUIError(
                     ErrorCode.CORTEX_DEGRADED,
-                    detail="retry backup (after a content_generation race) failed",
+                    detail="retry backup after a store change failed",
                     reason="forget_retry_backup_failed",  # ISS-FORGETDEGRADEDREASON-9.13.0-001 (AMD10-142)
                 ) from None
     # Unreachable: the loop above always either returns or raises.
@@ -588,22 +520,12 @@ async def _forget(request: Request) -> JSONResponse:
 
     scope = _paths.index_scope(repo, cfg)
 
-    # race_state is populated by _forget_backup_status_checker (called
-    # INSIDE authorize()'s Gate 4) so this function can (a) tell a genuine
-    # backup-creation failure apart from an un-ticked checkbox, both of
-    # which surface from authorize() as the SAME BACKUP_REQUIRED, and
-    # (b) thread the content_generation the checker's backup reflects into
-    # forget_source()'s own M-cond 9 in-transaction re-verification.
-    race_state: dict = {}
+    # Gate 4 runs the backup checker on a worker before returning authorization.
+    expected_backup: "tuple[int, str] | None" = None
+    backup_failed = False
 
     def _forget_backup_status_checker() -> bool:
-        """Gate 4's predicate for THIS route only -- see module docstring's
-        GATE 4 section. NEVER raises: any failure folds into
-        `race_state["backup_failed"] = True` and a `False` return, exactly
-        matching `is_backup_current()`'s own fail-closed discipline (a raw
-        exception escaping here would propagate uncaught out of
-        `authorize()`, which `_forget()` cannot recover a clean error code
-        from)."""
+        nonlocal expected_backup, backup_failed
         # AMD10-102a1 (SEC-GATECOMMIT-9.13.0-P1-004, Megumi change 12): this checker runs on the mutate
         # lane (authz._evaluate_backup_status), AFTER the lane permit, so the COPY hold is taken HERE,
         # inside the worker, and released in the `with` below. It may create a backup inline, which
@@ -617,12 +539,9 @@ async def _forget(request: Request) -> JSONResponse:
             _gate = gate_of(request)
             if _gate is not None:
                 _gate.require(_token, COPY)
-            generation = _ensure_fresh_backup(repo, cfg)
-        if generation is None:
-            race_state["backup_failed"] = True
-            return False
-        race_state["content_generation"] = generation
-        return True
+            expected_backup = _ensure_fresh_backup(repo, cfg)
+        backup_failed = expected_backup is None
+        return not backup_failed
 
     try:
         await authorize(
@@ -633,7 +552,7 @@ async def _forget(request: Request) -> JSONResponse:
             backup_status_checker=_forget_backup_status_checker,
         )
     except CortexUIError as exc:
-        if exc.code is ErrorCode.BACKUP_REQUIRED and race_state.get("backup_failed"):
+        if exc.code is ErrorCode.BACKUP_REQUIRED and backup_failed:
             # authz.py's Gate 4 only ever calls backup_status_checker() AFTER
             # confirming confirmation.backup_acknowledged is True (the client
             # ticked the checkbox) -- so a BACKUP_REQUIRED co-occurring with
@@ -656,7 +575,8 @@ async def _forget(request: Request) -> JSONResponse:
     if reason is not None and not isinstance(reason, str):
         raise CortexUIError(ErrorCode.VALIDATION_FAILED, detail="reason must be a string when present")
 
-    expected_generation = race_state.get("content_generation")
+    if expected_backup is None:
+        raise CortexUIError(ErrorCode.BACKUP_REQUIRED, detail="forget needs a verified backup")
 
     try:
         install_id = resolve_install_id(
@@ -746,7 +666,7 @@ async def _forget(request: Request) -> JSONResponse:
     def _do_backup_and_delete():
         # AMD10-102a1 (SEC-GATECOMMIT-9.13.0-P1-004, Megumi change 12): the COPY hold is taken HERE, inside
         # the single-flight worker (the Forget lane permit came first), and covers the WHOLE sequence:
-        # the backup-if-stale, the delete transaction and a retry backup after a generation race, all
+        # the backup-if-stale, the delete transaction and a retry backup after a store change, all
         # under the same token (the retry receives it; a missing token is a hard raise). A joiner of the
         # same source never enters this worker and coalesces as before, so it is never refused. A running
         # rebuild job refuses Forget up front ("cancel it or wait") instead of failing closed after
@@ -759,7 +679,7 @@ async def _forget(request: Request) -> JSONResponse:
             check_lock(_lock_handle)  # Megumi finding 2: the lock token is re-read before the delete
             store = _build_store(repo, cfg, install_id=install_id)
             result = _forget_with_retry(
-                store, source_path, reason, expected_generation, repo, cfg,
+                store, source_path, reason, expected_backup, repo, cfg,
                 scope=scope, token=_token, gate=gate_of(request),
             )
         _emit_forget_siem_event(result)

@@ -1862,7 +1862,7 @@ async def run_launcher(
                 service_lock.record_holder(port=sock.getsockname()[1])
     except BaseException:
         if service_lock is not None:
-            service_lock.release()
+            _svc_lock.release_service_lock(service_lock)
         raise
 
     resolved_bootstrap_token_ttl_seconds = resolve_bootstrap_token_ttl_seconds(config, stderr=stderr)
@@ -1932,9 +1932,6 @@ async def run_launcher(
             delivery_worker.close(_RUN_BLOCKING_REJOIN_SECONDS)
         with contextlib.suppress(Exception):
             sock.close()
-        if service_lock is not None:
-            with contextlib.suppress(Exception):
-                service_lock.release()
         if state_clearer is not None:
             with contextlib.suppress(Exception):
                 state_clearer()
@@ -1950,6 +1947,9 @@ async def run_launcher(
         # secret above: unconditional, best-effort, after the worker has drained.
         with contextlib.suppress(Exception):
             _clear_secret_delivery(repo_root, config)
+        if service_lock is not None:
+            with contextlib.suppress(Exception):
+                _svc_lock.release_service_lock(service_lock)
         print("[cortex-ui] stopped; loopback socket closed.", file=stdout)
 
     # ISS-CTRLCEXITCODE-9.13.0-001: no readiness handle normally means exit 1 (readiness timeout, startup
@@ -3466,7 +3466,8 @@ def _reopen_request(
     # the sole urllib call site TestReopenRequestIsTheOnlyUrllibCallSite pins
     # against, rather than a separate helper sitting outside this function's
     # line range).
-    opener = urllib.request.build_opener(_RefuseAnyRedirect)
+    # This request carries an owner secret and must go directly to loopback.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RefuseAnyRedirect)
     try:
         with opener.open(  # noqa: S310 - loopback-only, redirect-refused, see above
             request, timeout=timeout

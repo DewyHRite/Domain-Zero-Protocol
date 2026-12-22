@@ -6,7 +6,7 @@ Use this guide for an existing Domain Zero Protocol project. If your project is 
 ## Before upgrading
 
 1. From the project root, run `scripts/brain.ps1 status` on Windows or `bash scripts/brain.sh status` on macOS or Linux. Record the reported Cortex data directory. If several projects intentionally share an install group, identify the other projects before changing that configuration.
-2. Stop Cortex UI and wait for any indexing or backup jobs to finish. Keep a timestamped backup of the project configuration, project state, protected records, and the Cortex store. Keep encrypted backups encrypted and preserve access to their existing key material.
+2. Stop Cortex UI and wait for any indexing or backup jobs to finish. Keep a timestamped backup of the project configuration, project state, protected records, and the Cortex store. Also back up every release-owned part the upgrade replaces, as listed in Step 1 of the [in-place upgrade flow](../installation/IMPLEMENTATION_GUIDE.md#in-place-upgrade-flow-existing-projects): `protocol/`, `scripts/`, `dzp.py`, `cortex_ui/`, the requirements files, and the slash commands. Keep encrypted backups encrypted and preserve access to their existing key material.
 3. When the v9.13.0 assets are available, obtain the payload and its matching manifest from the official Domain Zero Protocol release. Use a trusted copy of the verifier to verify and extract them into a new staging directory in one step.
 
    ```text
@@ -24,6 +24,17 @@ python -m pip install -r requirements-cortex-ui.txt
 ```
 
 If you launch Cortex from a Git worktree or a moved project directory, check the resolved store before using the UI. The default install identity is derived from the repository path. A different path can select a different store. When projects intentionally share a store, use their established install group and follow the [Cortex data-location guidance](DZP_CORTEX.md#7-data-location--safety).
+
+## Upgrade an existing Cortex database
+
+The application leaves an existing database at its current schema until you upgrade it. Saved investigations and Forget require newer tables. New installations already have the current schema.
+
+1. Shut down Cortex UI and wait for indexing, backups and other Cortex jobs to finish. Update every Domain Zero Protocol installation that uses the same store and run its Cortex status command so it registers its current engine version. Use the same OS account, project root, Python environment and Cortex configuration you use for that store. An encrypted store must have its existing key available to that account.
+2. Check which database will be upgraded. Run `scripts/brain.ps1 upgrade-schema` on Windows or `bash scripts/brain.sh upgrade-schema` on macOS or Linux. Confirm that the reported path is your intended store.
+3. Run the same command with `--i-have-upgraded-all-installs` to apply the upgrade. The command takes and reports a verified snapshot before changing the schema, preserves the store's encryption, and upgrades the schema in a single transaction. Keep the reported backup and its manifest until you have verified the upgrade.
+4. Restart Cortex UI. Open Research Studio, select **Saved investigations** and confirm the screen loads.
+
+If the command identifies another installation with older schema support, update it and run that installation's status command before retrying. The command has no option to skip or ignore a registered installation. A project you deleted keeps its registration in the store, so it still blocks the upgrade, and neither step below can run until you have a checkout of it again. Two ways to clear it: bring that installation to the current engine and run its status command (use a checkout that resolves to the same install identity, meaning the same project path or the same install group), or run `brain reset --scope self --yes` from that installation, which removes its registration and also deletes that installation's own indexed data from the shared store. Take a backup first and coordinate with every project that shares the store. If the database upgrade fails after a backup was taken, it prints the backup path and rolls back the schema changes. See [roll back](#roll-back) if you need to return to the prior engine.
 
 ## Verify the upgraded installation
 
@@ -49,4 +60,4 @@ The full statement is in `CHANGELOG.md` under "Release verification and disclose
 
 ## Roll back
 
-Stop the updated UI before restoring anything. Restore the previous protocol files and configuration from your pre-upgrade backup. If the Cortex store also needs recovery, follow the [Cortex backup and migration guidance](DZP_CORTEX.md#4-migrations-v1--v4) and use a backup compatible with the prior engine. If other projects share the store, coordinate recovery with those projects before restoring it.
+Stop the updated UI before restoring anything. Restore every part you backed up before the upgrade, not only the protocol files and configuration: `protocol/`, `scripts/`, `dzp.py`, `.protocol-state/` (this holds the Cortex engine), `cortex_ui/` with its bundled assets, the requirements files, the slash commands, and `protocol.config.yaml`. Restoring only some of them leaves a mix of both releases. Then reinstall the requirements from the restored files. If the Cortex store also needs recovery, follow the [Cortex backup and migration guidance](DZP_CORTEX.md#4-migrations-v1--v4) and use a backup compatible with the prior engine. If other projects share the store, coordinate recovery with those projects before restoring it.

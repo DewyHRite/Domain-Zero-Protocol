@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Released]
 
-## [9.13.0] - 2026-12-18
+## [9.13.0] - 2026-12-22
 
 ### Minor release — Cortex browser UI and indexing resource-pressure fixes
 
@@ -283,6 +283,13 @@ it is reported beside the failed count.
 
 #### Added — Other new capability
 
+- **`brain upgrade-schema` command**: upgrades an existing Cortex database (schema v4 or later) to the current
+  schema. A database stays at its old schema when the new engine opens it, and Saved investigations and Forget need the
+  newer tables, so an existing store must be upgraded with this command. With no flag it only reports what it would do.
+  With `--i-have-upgraded-all-installs` it takes a verified backup first and applies the change in one transaction.
+  It refuses while Cortex UI is running for the store and while another registered installation still reports
+  older schema support. See "Upgrade an existing Cortex database" in `docs/guides/MIGRATION_v9.13.0.md`.
+
 - **Cortex local config layer** (git-ignored `.protocol-state/brain/brain.config.local.yaml`, read by
   `cortex.config.load`): lets a repository whose path changed point at its existing Cortex data
   directory without an environment variable. It accepts only `data_dir` (a literal absolute path to
@@ -317,6 +324,37 @@ it is reported beside the failed count.
   exists to prevent.
 
 #### Fixed
+
+- **CodeRabbit review follow-ups (2026-12-21)**: re-authentication now finishes its status read before it uses up the
+  one-time grant, so a transient failure leaves the session able to retry; the browser full reset (`all` and
+  `unrecoverable`) refuses and deletes nothing when the store's installation record cannot be read or the store is
+  shared with another installation, and names the terminal `brain reset --scope all` instead; Forget rechecks the
+  backup's content generation and restore epoch inside its own database write before deleting, and takes a fresh
+  backup and retries a bounded number of times on a mismatch; every writing `brain index` run now takes the index lock,
+  not only runs started with the lock option; the delete-guard hook launcher now works on Windows PowerShell 5.1 (it
+  passes interpreter arguments correctly and forwards the hook payload as bytes with any byte-order mark removed, so
+  a command it should block is no longer allowed); session record appends take the protected-record rotation lock so an
+  append cannot interleave with a rotation, and the append-only commit guard blocks a commit that changes an archive
+  already in a rotation chain; "Mark all as read" in notifications is a high-water mark compared as instants, so an
+  event at or before the mark reads as read and a newer one stays unread. Documentation corrections in the same pass:
+  the roll-back and in-place backup steps now cover every release-owned part, `--repo` is placed before the rotation
+  subcommand, `genesis` is documented as not staging its outputs and not firing `post-rotation`, `/session update` is
+  documented as the `python dzp.py event session-update` path (the `session_monitor.py sync` command alone skips the
+  resource gate and the Cortex index), the retry for an interrupted `/session transfer` now says when the Cortex steps
+  must be run first, the step-up code is documented as readable until redeemed or expired, `/dzp-train` is labelled
+  maintainer-only, and the release-promotion text now describes `main` plus a `DZP-vX.Y.Z` tag.
+
+- **Further fixes from the same review (2026-12-21)**: `upgrade-schema` also creates the content counter that Forget and
+  reset need, so both work straight after an upgrade; the unused-install clean-up (`brain reset --scope orphans` and the
+  same reset in the UI) never removes the data folder in use, also when its location is overridden; the backup mirror is
+  written under a temporary name first, and recovery from the mirror picks the newest copy that matches its manifest;
+  the resource gate can measure memory and CPU on macOS, where it previously waited until it gave up and so blocked the
+  required session steps (tested with sample command output, not on a real Mac); the delete guard now also checks
+  `.`, `..` and absolute paths, which means a recursive delete aimed at the project root itself is blocked; a stale
+  security-event lock no longer keeps a commit waiting for ever, and trimming that event file works on Python 3.9;
+  a session end or checkpoint is still recorded when the rotation module cannot be loaded; the shared rotation verifier
+  and the AGENTS.md sync check are now protected paths; the UI shows the reason when a reset is refused; and the full
+  license text of the bundled Inter font now ships in `cortex_ui/service/THIRD_PARTY_LICENSES.md`.
 
 - **`ISS-ISOLATION-9.13.0-001` — mechanical public-push guard** (Sukuna, USER-approved): closes
   the prose-only dev/release isolation gap that let the 2026-08-13 mispush incident happen (no
@@ -434,7 +472,7 @@ it is reported beside the failed count.
 
 Full review chain this release: at the August checkpoint **67 registry ids had reached `approved`** across
 Tier-2/Tier-3 cycles for every Cortex UI phase, `/dzp-train`, NOTICE.md, and both Toji remediation waves; as of
-2026-12-18 the registry shows 1,235 approved v9.13.0-scoped ids (see Known Issues; the complete per-id record is
+2026-12-21 the registry shows 1,242 approved v9.13.0-scoped ids (see Known Issues; the complete per-id record is
 `.protocol-state/security-review.md`). Headline items beyond those already covered under Fixed:
 
 - **`SEC-CORTEXUI-9.13.0-007`** (P1) — the Cortex-UI launcher's session-start autolaunch path was
@@ -539,10 +577,14 @@ Regenerated on 2026-12-17 for the release candidate (registry after the 2026-12-
 four consumer-install ids and the ids from Megumi's review of that fix were filed. It replaces the August checkpoint list, which named
 ids that have since closed and described a fixed defect as live.
 
-**Registry position, as of 2026-12-18.** Counts come from `scripts/registry_report.py --version 9.13.0` run on the
-`.protocol-state/issue-registry.jsonl` (no union of registries is involved). 1,631 ids
-are scoped to v9.13.0: 1,235 `approved`, 151 `accepted-p3`, 35 `superseded`, and
-**210 not yet terminal** (196 `open`, 11 `re-review`, 3 `deferred`). Ids without a
+**2026-12-18 CodeRabbit review.** The noncritical findings of that review (264 of them) are not fixed in
+v9.13.0. They are logged and carried to v9.13.x by the owner's decision, under `ISS-CRPARTONECARRY-9.13.0-P3-001`,
+`ISS-CRPARTTWOCARRY-9.13.0-P3-001`, `ISS-CRPARTTHREECARRY-9.13.0-P3-001` and `ISS-CRPARTFOURCARRY-9.13.0-P3-001`.
+
+**Registry position, as of 2026-12-21.** Counts come from `scripts/registry_report.py --version 9.13.0` run on the
+`.protocol-state/issue-registry.jsonl` (no union of registries is involved). 1,645 ids
+are scoped to v9.13.0: 1,242 `approved`, 151 `accepted-p3`, 35 `superseded`, and
+**217 not yet terminal** (203 `open`, 11 `re-review`, 3 `deferred`). Ids without a
 v9.13.0 scope, including historical citations backfilled as legacy occurrences, are outside these counts. Each
 `accepted-p3` id carries its written acceptance reason in the registry; the not-yet-terminal ids are listed here in
 full, none omitted. The three ids that tracked the 2026-12-16 release-note corrections
@@ -564,12 +606,12 @@ full, none omitted. The three ids that tracked the 2026-12-16 release-note corre
 - Every other id named in the August list is now terminal. `approved`: `BUG-ENC-9.13.0-001`, `IMPL-CORTEXUIREAD-9.13.0-001`, `IMPL-CORTEXUISERVE-9.13.0-001`, `IMPL-CORTEXUITABS-9.13.0-001`, `IMPL-NOTICE-9.13.0-001`, `IMPL-SESSIONTIME-9.13.0-001`, `ISS-CORTEXDATA-9.13.0-001`, `ISS-IDGOV-9.13.0-001`, `ISS-LIVEDATADIRDELETE-9.13.0-001`, `SEC-CORTEXUI-9.13.0-001`, `SEC-CORTEXUI-9.13.0-002`, `SEC-CORTEXUI-9.13.0-008`, `SEC-CORTEXUI-9.13.0-012`, `SEC-CORTEXUI-9.13.0-013`, `SEC-CORTEXUI-9.13.0-014`, `SEC-CORTEXUI-9.13.0-015`, `SEC-CORTEXUI-9.13.0-023`, `SEC-CORTEXUI-9.13.0-025`, `SEC-CORTEXUI-9.13.0-028`, `SEC-UIDESIGN-9.13.0-003`, `SEC-UIDESIGN-9.13.0-004`, `SEC-UIDESIGN-9.13.0-005`, `SEC-UIDESIGN-9.13.0-010`, `SEC-UIDESIGN-9.13.0-011`, `SEC-UINOTIF-9.13.0-001`, `SEC-UINOTIF-9.13.0-006`, `SEC-UINOTIF-9.13.0-008`, `SEC-UINOTIF-9.13.0-009`, `SEC-UINOTIF-9.13.0-010`, `SEC-UINOTIF-9.13.0-011`, `SEC-UINOTIF-9.13.0-014`, `SEC-UINOTIF-9.13.0-016`.
   `accepted-p3`: `SEC-CORTEXUI-9.13.0-027`, `SEC-NOTICE-9.13.0-002`, `SEC-NOTICE-9.13.0-003`, `SEC-NOTICE-9.13.0-004`, `SEC-NOTICE-9.13.0-005`, `SEC-SIEM-9.13.0-013`, `SEC-SIEM-9.13.0-016`, `SEC-UIDESIGN-9.13.0-012`, `SEC-UINOTIF-9.13.0-018`. `superseded`: `ISS-SGI-9.13.0-001`, carried to v9.14.0 as `ISS-SGI-9.14.0-001`.
 
-**Not yet terminal (210).** The owner's scope directive of 2026-11-18 (verbatim: "I do order that 9.13.0 ship with
+**Not yet terminal (217).** The owner's scope directive of 2026-11-18 (verbatim: "I do order that 9.13.0 ship with
 browser and current performance bug fix and everything else will be pushed as 9.13.x") moves unfinished development
 outside the browser interface and the indexing resource-pressure fix to v9.13.x. On 2026-12-16 the owner was asked
 whether the not-yet-terminal ids ship as disclosed carries to v9.13.x and chose, verbatim: "Accept as carries
-(Recommended)". That acceptance covers the 203 ids in the lists below, which are the ids that were not yet terminal on
-2026-12-16 and still are. On 2026-12-17 the owner accepted the three ids that remain open from the final verification (listed first below) the same way, and on the same day accepted `ISS-REBUILDLATECADENCE-9.13.0-001` (below) under the ruling quoted there. On 2026-12-18 the owner accepted six ids found by Megumi's review of the consumer-install fix (verbatim, "Approve and keep working"), listed first below; `ISS-FASTEMBEDPY313-9.13.0-P3-001` and `ISS-BALLASTCALIBRATION-9.13.0-P3-001`, opened the same day, were accepted as carries by the owner on 2026-12-18 (verbatim, "yes", to whether each is accepted as a known issue). It is a disposition of the carry, not a claim that any item is fixed, and the eleven deferrals
+(Recommended)". That acceptance covers the 201 ids in the lists below, which are the ids that were not yet terminal on
+2026-12-16 and still are (two more from that day, `ISS-RESEARCHSCHEMAV4-9.13.0-001` and `ISS-SCHEMABEHINDUI-9.13.0-001`, are fixed by `upgrade-schema` and are `approved`). On 2026-12-17 the owner accepted the three ids that remain open from the final verification (listed first below) the same way, and on the same day accepted `ISS-REBUILDLATECADENCE-9.13.0-001` (below) under the ruling quoted there. On 2026-12-18 the owner accepted six ids found by Megumi's review of the consumer-install fix (verbatim, "Approve and keep working"), listed first below; `ISS-FASTEMBEDPY313-9.13.0-P3-001` and `ISS-BALLASTCALIBRATION-9.13.0-P3-001` (since fixed), opened the same day, were accepted as carries by the owner on 2026-12-18 (verbatim, "yes", to whether each is accepted as a known issue). It is a disposition of the carry, not a claim that any item is fixed, and the eleven deferrals
 recorded under "Deferred to v9.13.x" and the named skip dispositions keep their own recorded owner words.
 
 - **Opened after 2026-12-16, now dispositioned (10 ids, plus one found at `172a1259`).** Ten ids were opened during the final verification. On
@@ -630,9 +672,19 @@ recorded under "Deferred to v9.13.x" and the named skip dispositions keep their 
     not change the pin; the range for the protocol tooling that does not need `fastembed` is not narrowed. The Ubuntu proof
     runs in this changelog used Python 3.13.15 for the test suite; they do not show that the documented Cortex install works
     there.
-  - **`ISS-BALLASTCALIBRATION-9.13.0-P3-001` (`open`, P3, owner-accepted disclosed carry to v9.13.x).** A maintainer test fixture refuses to run
-    when the machine is faster than its calibration (0.476 s measured where at least 0.5 s is required), which shows as a test
-    setup error. It is not a product defect and the test does not ship.
+  - **`ISS-BALLASTCALIBRATION-9.13.0-P3-001` is fixed** (2026-12-21, `approved`). A maintainer test fixture refused to run on a
+    machine faster than its calibration. Its size cap was raised inside the unchanged 1 GiB limit. The test does not ship.
+- **From the 2026-12-18 CodeRabbit review (10 ids, all `open`).** The owner ruled, verbatim: "If the code rabbit issues are not
+  critical carry forwards and log". None is fixed.
+  - Four ids hold the 264 noncritical findings, one per reviewed part: `ISS-CRPARTONECARRY-9.13.0-P3-001`,
+    `ISS-CRPARTTWOCARRY-9.13.0-P3-001`, `ISS-CRPARTTHREECARRY-9.13.0-P3-001` and `ISS-CRPARTFOURCARRY-9.13.0-P3-001`.
+  - `ISS-RESEARCHSTOREGATE-9.13.0-P2-001`: a Saved investigations change made during a restore can be refused or lost.
+  - `ISS-ENCGATEFOURKEY-9.13.0-P2-001`: the UI cannot set a lost key for an encrypted store; use the terminal command.
+  - `ISS-RESETMEMEXPORT-9.13.0-P2-001`: a reset in the UI makes a verified database backup but no separate memory export.
+  - `ISS-ENCHOLDCURRENCY-9.13.0-P2-001`: the encryption high-water repair does not recheck the backup just before it runs.
+  - `ISS-UPGRADEDEADPEER-9.13.0-P3-001`: on a shared store, a deleted project's registration blocks `upgrade-schema`.
+  - `ISS-REVIVEFIRSTCALLER-9.13.0-P3-001`: the local revive endpoint gives a pending sign-in grant to the first local caller;
+    an enrolled store still requires the owner password.
 - **Open P2 (3), owner-moved to v9.13.x** (see "Deferred to v9.13.x"): `ISS-M7STARTTIME-9.13.0-P2-001`, `ISS-MSIXAPPDATAVIRT-9.13.0-P2-001`, `SEC-CORTEXRELOCGUARDGAP-9.13.0-P2-001`.
 - **Owner-dispositioned skip carries** (see "Release verification and disclosed carries"):
   `ISS-LEGACYPARITYSKIP-9.13.0-001` and `ISS-SKIPANCHORCONSUMED-9.13.0-001` are `accepted-p3` (not listed below;
@@ -642,7 +694,7 @@ recorded under "Deferred to v9.13.x" and the named skip dispositions keep their 
 - **`deferred` (3)**: `ISS-CORTEXCOSTESTIMATE-9.13.0-P3-001`, `ISS-CORTEXUINAVICONS-9.13.0-001`, `ISS-POSIXCIPROOF-9.13.0-001`.
 - **`re-review` (11, fix delivered, review closure pending)**: `ISS-AUTHBOOTSTRAPLOOP-9.13.0-001`, `ISS-CORTEXINDEXBLOCKSUI-9.13.0-001`, `ISS-E2EDYNIMPORTEXT-9.13.0-001`, `ISS-E2EMODALSPEC-9.13.0-002`, `ISS-INSTALLLOCKRACE-9.13.0-001`, `ISS-LEGACYRESTORECONSENT-9.13.0-001`, `ISS-LONGLINESECRETSCAN-9.13.0-001`, `ISS-POSTREADYACLLOOP-9.13.0-P3-001`, `ISS-STRAYLIVEINSTALL-9.13.0-001`, `ISS-TESTCOLLECTIONGAP-9.13.0-001`, `SEC-CORTEXTHROTTLE-9.13.0-P3-001`.
 - **`open` P3 (84)**: `CODE-CONFIGGROUPLAYER-9.13.0-P3-002`, `CODE-HARNESSLEASECONSUME-9.13.0-P3-001`, `CODE-LANEINSTALLGUARD-9.13.0-P3-001`, `CODE-LANEINSTALLGUARD-9.13.0-P3-003`, `CODE-LANEINSTALLGUARD-9.13.0-P3-005`, `CODE-LOOPGUARDPINSLACK-9.13.0-P3-001`, `CODE-PRESSUREBASELINEZERO-9.13.0-P3-001`, `CODE-PRESSURECOUNTEDWORKLOAD-9.13.0-P3-001`, `CODE-T76STALESPECS-9.13.0-P3-001`, `CODE-T76STALESPECS-9.13.0-P3-002`, `CODE-T76STALESPECS-9.13.0-P3-003`, `CODE-T76STALESPECS-9.13.0-P3-004`, `CODE-T76STALESPECS-9.13.0-P3-005`, `CODE-TERMINALRESETLENGTH-9.13.0-P3-001`, `CODE-VAULTRESTOREFOCUS-9.13.0-P3-001`, `ISS-BALLASTCALIBRATION-9.13.0-P3-001`, `ISS-CANCELNOTDELIVERED-9.13.0-P3-001`, `ISS-CEILINGREASONDROP-9.13.0-P3-001`, `ISS-CONNCLOSECOVER-9.13.0-P3-001`, `ISS-CRASHLEDGERFOLLOWUPS-9.13.0-P3-001`, `ISS-DRAGGINGREFSTUCK-9.13.0-P3-001`, `ISS-ENDWAITFOLLOWUPS-9.13.0-P3-001`, `ISS-FASTEMBEDPY313-9.13.0-P3-001`, `ISS-FLIGHTRECFOLLOWUPS-9.13.0-P3-001`, `ISS-KEEPWARMRESTART-9.13.0-P3-001`, `ISS-LAZYBOUNDARYCOPY-9.13.0-P3-001`, `ISS-LOGINGAPMARGIN-9.13.0-P3-001`, `ISS-M7STARTUPTAIL-9.13.0-P3-001`, `ISS-MACOSCUTOVERUNLOCK-9.13.0-P3-001`, `ISS-MEDIUMSTATUSWALLM2-9.13.0-P3-001`, `ISS-PAUSEDLIMITCOPY-9.13.0-P3-001`, `ISS-PRESSHARNESSFOLLOWUPS-9.13.0-P3-001`, `ISS-PRESSURECRITLASTLEVEL-9.13.0-P3-001`, `ISS-PRESSUREMARGINOBS-9.13.0-P3-001`, `ISS-PRESSUREMEASFOLLOWUPS-9.13.0-P3-001`, `ISS-PRESSUREVIEWPHASEGATE-9.13.0-P3-001`, `ISS-PREWARMLOCKEDVAULT-9.13.0-P3-001`, `ISS-REAUTHSESSIONORDER-9.13.0-P3-001`, `ISS-SINGLEFLIGHTEXITDOC-9.13.0-P3-001`, `ISS-STATUSLANEHYGIENE-9.13.0-P3-001`, `ISS-STOPCAUSECOUPLING-9.13.0-P3-001`, `ISS-STOREONLYDIMRESID-9.13.0-P3-001`, `ISS-VALSTATETRACKED-9.13.0-P3-001`, `ISS-WRITEINTENTREADS-9.13.0-P3-001`, `SEC-ADMISSIONREFUSALAGE-9.13.0-P3-001`, `SEC-AGENTSMD-9.13.0-P3-003`, `SEC-AGENTSMD-9.13.0-P3-007`, `SEC-ARGONNODEADLINE-9.13.0-P3-001`, `SEC-COPYCLIPBOARDGETTHROW-9.13.0-P3-001`, `SEC-COPYCORRIDREFUSE-9.13.0-P3-001`, `SEC-COPYPATHINVISIBLEOTHER-9.13.0-P3-001`, `SEC-CORTEXLAYERMIGRATE-9.13.0-P3-001`, `SEC-CORTEXLAYERPATHHARD-9.13.0-P3-001`, `SEC-CORTEXLAYERTOCTOU-9.13.0-P3-001`, `SEC-CORTEXRELOCIDENTITY-9.13.0-P3-001`, `SEC-CORTEXUI-9.13.0-P3-022`, `SEC-E2ECOPYEVIDENCE-9.13.0-P3-001`, `SEC-FRESHNESSWALKCOST-9.13.0-P3-001`, `SEC-IDGOVWRITERBINDING-9.13.0-P3-001`, `SEC-INDEXADMISSION-9.13.0-P3-003`, `SEC-INDEXADMISSION-9.13.0-P3-006`, `SEC-INDEXADMISSION-9.13.0-P3-007`, `SEC-INDEXLOCKPIDSHAPE-9.13.0-P3-001`, `SEC-INFLIGHTMARKERPIDCOERCE-9.13.0-P3-001`, `SEC-INPUTBOUNDRESID-9.13.0-P3-001`, `SEC-INSTALLLOCKRELEASE-9.13.0-P3-001`, `SEC-INSTALLLOCKRELEASE-9.13.0-P3-002`, `SEC-KEYRINGGUARDCOVER-9.13.0-P3-001`, `SEC-KEYRINGSHAREDSLOT-9.13.0-P3-002`, `SEC-KEYRINGSHAREDSLOT-9.13.0-P3-003`, `SEC-KILLEDSERVICEINDEXLOCK-9.13.0-P3-001`, `SEC-KILLEDSERVICEINDEXLOCK-9.13.0-P3-004`, `SEC-LEASEGUARDFALLBACK-9.13.0-P3-001`, `SEC-LEASEROOTCHECKS-9.13.0-P3-001`, `SEC-LEASEROOTTAGPOLICY-9.13.0-P3-001`, `SEC-LEASEWATCHDOGRACE-9.13.0-P3-001`, `SEC-MACOSROLLBACKLOCK-9.13.0-P3-001`, `SEC-REALSTORETESTPLATFORM-9.13.0-P3-001`, `SEC-REAPRACEREAL-9.13.0-P3-001`, `SEC-REAPSPYPATH-9.13.0-P3-001`, `SEC-REBUILDJOBUI-9.13.0-P3-001`, `SEC-RECORDROTATION-9.13.0-P3-002`, `SEC-RECORDROTATION-9.13.0-P3-003`, `SEC-SEALPACINGGATE-9.13.0-P3-003`.
-- **`open`, no severity tag (104)**: `FEAT-AGENTSMD-9.13.0-001`, `IMPL-CORTEXUICLAIMS-9.13.0-001`, `IMPL-CORTEXUIPUBLISH-9.13.0-001`, `ISS-ADDTOINVESTIGATIONCUE-9.13.0-001`, `ISS-AMBIENTGEN2PAUSE-9.13.0-001`, `ISS-BACKUPBUSYTIMEOUT-9.13.0-001`, `ISS-BELOWNORMALCHILDSTART-9.13.0-001`, `ISS-BRAINLOADONLY-9.13.0-001`, `ISS-CAPACITYLEASE-9.13.0-001`, `ISS-COPYLABELINALERT-9.13.0-001`, `ISS-COPYREANNOUNCETEST-9.13.0-001`, `ISS-CORTEXLAYERDOCS-9.13.0-001`, `ISS-CORTEXMIRROREMPTY-9.13.0-001`, `ISS-CORTEXSTARTUPSTATE-9.13.0-001`, `ISS-CORTEXUIAUDIT-9.13.0-001`, `ISS-CRASHLEDGER-9.13.0-001`, `ISS-DELETEBOUNDARYLIBCALL-9.13.0-001`, `ISS-DOCTORSTRICTCEILING-9.13.0-001`, `ISS-DZPPYUNPROTECTED-9.13.0-001`, `ISS-E2EORPHANPEPPERS-9.13.0-001`, `ISS-E2ESEEDGATE-9.13.0-001`, `ISS-EMBEDDERSHIPMEASURE-9.13.0-001`, `ISS-FASTEMBEDPY313-9.13.0-001`, `ISS-FILEINTEGRITYSTALE-9.13.0-001`, `ISS-FIREFOX1440RESTORE-9.13.0-001`, `ISS-FOLDERMOVE-9.13.0-001`, `ISS-GATE4CEILING-9.13.0-001`, `ISS-GITBASHPATHAUDIT-9.13.0-001`, `ISS-HARNESSSTUBS-9.13.0-001`, `ISS-HEALTHFRESHWALK-9.13.0-001`, `ISS-HEALTHLATENCY-9.13.0-001`, `ISS-HEARTBEATAFTERRELEASE-9.13.0-001`, `ISS-HOOKCOREUTILS-9.13.0-001`, `ISS-INDEXACTIVITYDOC-9.13.0-001`, `ISS-INDEXHOOKGITCONSOLE-9.13.0-001`, `ISS-INSTALLLOCKTWOPROC-9.13.0-001`, `ISS-KEYRINGFLOOD-9.13.0-001`, `ISS-KEYRINGSHAREDWRITERS-9.13.0-001`, `ISS-LAUNCHERMEASURESET-9.13.0-001`, `ISS-LEASECODEUI-9.13.0-001`, `ISS-LEASEINTERRUPTORPHAN-9.13.0-001`, `ISS-LEASETESTISOLATION-9.13.0-001`, `ISS-LEASETICKETNAMEUNIQ-9.13.0-001`, `ISS-LEASETRANSIENTREAD-9.13.0-001`, `ISS-LEASEWAITERUNIONFAIL-9.13.0-001`, `ISS-LEASEWRITEOSERROR-9.13.0-001`, `ISS-LOADDISCSELFMATCH-9.13.0-001`, `ISS-LOADINGANIM-9.13.0-001`, `ISS-LONGCHUNKEMBED-9.13.0-001`, `ISS-LOOPDEBTSWEEP-9.13.0-001`, `ISS-LOOPLAGGUARD-9.13.0-001`, `ISS-MCBANNERCONTRAST-9.13.0-001`, `ISS-OFFLOADCEILINGS-9.13.0-001`, `ISS-PALETTEAXEBACKDROP-9.13.0-001`, `ISS-PENDINGRELEASEDRAIN-9.13.0-001`, `ISS-PERMHEALTHCOST-9.13.0-001`, `ISS-POPOVEREVIDENCE-9.13.0-001`, `ISS-POSIXCLONESTALE-9.13.0-001`, `ISS-POSIXPROOFUNTRACKED-9.13.0-001`, `ISS-POSIXRUNNER-9.13.0-001`, `ISS-POSTURELANE-9.13.0-001`, `ISS-PREFS409STORM-9.13.0-001`, `ISS-PRESSUREBETWEENWINDOWS-9.13.0-001`, `ISS-PRESSUREREALPROBE-9.13.0-001`, `ISS-PRESWAPOUTLIER-9.13.0-001`, `ISS-REBUILDCANCELREFLOW-9.13.0-001`, `ISS-REBUILDCHIPSLOWBAND-9.13.0-001`, `ISS-REBUILDCONFLICTSIGNIN-9.13.0-001`, `ISS-REBUILDITEM11HEALTH-9.13.0-001`, `ISS-REBUILDVISIBILITYCADENCE-9.13.0-001`, `ISS-RECALLRECENCY-9.13.0-001`, `ISS-REFLOWLOADTIMING-9.13.0-001`, `ISS-REMEMBERWRITETIMEOUT-9.13.0-001`, `ISS-RENDERCOSTLONGTASK-9.13.0-001`, `ISS-RESEARCHSCHEMAV4-9.13.0-001`, `ISS-RESOURCEGATEDOCS-9.13.0-001`, `ISS-SCHEMABEHINDUI-9.13.0-001`, `ISS-SEALFALLBACKCOST-9.13.0-001`, `ISS-SESSIONSTARTPARITY-9.13.0-001`, `ISS-SHARINGTESTOSNAME-9.13.0-001`, `ISS-SHELLCONNECTLATENCY-9.13.0-001`, `ISS-SKIPCOUNT-9.13.0-001`, `ISS-STAGEDREVIEWFILING-9.13.0-001`, `ISS-STALEREFINTERRUPT-9.13.0-001`, `ISS-STEADYSTATEWALK-9.13.0-001`, `ISS-SUITEHEAPGROWTH-9.13.0-001`, `ISS-T76THREEBROWSER-9.13.0-001`, `ISS-TOPNAVWEBKIT768-9.13.0-001`, `ISS-TOURRECURRENCE-9.13.0-001`, `ISS-TRANSFEREXPORTSPAWN-9.13.0-001`, `ISS-UNIONBSOD-9.13.0-001`, `ISS-UNIONSTATEWRITE-9.13.0-001`, `ISS-WEBKITCONTINUECLOCK-9.13.0-001`, `ISS-WEBKITENROLLTIME-9.13.0-001`, `ISS-WEBKITMODALFOCUS-9.13.0-001`, `ISS-WEBKITREBUILDCOMPOSITOR-9.13.0-001`, `ISS-WEBKITREBUILDWAIT-9.13.0-001`, `ISS-WORKTREEINSTALLDIR-9.13.0-001`, `ISS-WORKTREEJUNCTION-9.13.0-001`, `ISS-X5HARNESSRATE-9.13.0-001`, `LL-WORKTREEJUNCTION-9.13.0-001`, `SEC-CORTEXUI-9.13.0-029`, `SEC-PUBLICBRANCH-9.13.0-001`, `SEC-UIDESIGN-9.13.0-015`.
+- **`open`, no severity tag (102)**: `FEAT-AGENTSMD-9.13.0-001`, `IMPL-CORTEXUICLAIMS-9.13.0-001`, `IMPL-CORTEXUIPUBLISH-9.13.0-001`, `ISS-ADDTOINVESTIGATIONCUE-9.13.0-001`, `ISS-AMBIENTGEN2PAUSE-9.13.0-001`, `ISS-BACKUPBUSYTIMEOUT-9.13.0-001`, `ISS-BELOWNORMALCHILDSTART-9.13.0-001`, `ISS-BRAINLOADONLY-9.13.0-001`, `ISS-CAPACITYLEASE-9.13.0-001`, `ISS-COPYLABELINALERT-9.13.0-001`, `ISS-COPYREANNOUNCETEST-9.13.0-001`, `ISS-CORTEXLAYERDOCS-9.13.0-001`, `ISS-CORTEXMIRROREMPTY-9.13.0-001`, `ISS-CORTEXSTARTUPSTATE-9.13.0-001`, `ISS-CORTEXUIAUDIT-9.13.0-001`, `ISS-CRASHLEDGER-9.13.0-001`, `ISS-DELETEBOUNDARYLIBCALL-9.13.0-001`, `ISS-DOCTORSTRICTCEILING-9.13.0-001`, `ISS-DZPPYUNPROTECTED-9.13.0-001`, `ISS-E2EORPHANPEPPERS-9.13.0-001`, `ISS-E2ESEEDGATE-9.13.0-001`, `ISS-EMBEDDERSHIPMEASURE-9.13.0-001`, `ISS-FASTEMBEDPY313-9.13.0-001`, `ISS-FILEINTEGRITYSTALE-9.13.0-001`, `ISS-FIREFOX1440RESTORE-9.13.0-001`, `ISS-FOLDERMOVE-9.13.0-001`, `ISS-GATE4CEILING-9.13.0-001`, `ISS-GITBASHPATHAUDIT-9.13.0-001`, `ISS-HARNESSSTUBS-9.13.0-001`, `ISS-HEALTHFRESHWALK-9.13.0-001`, `ISS-HEALTHLATENCY-9.13.0-001`, `ISS-HEARTBEATAFTERRELEASE-9.13.0-001`, `ISS-HOOKCOREUTILS-9.13.0-001`, `ISS-INDEXACTIVITYDOC-9.13.0-001`, `ISS-INDEXHOOKGITCONSOLE-9.13.0-001`, `ISS-INSTALLLOCKTWOPROC-9.13.0-001`, `ISS-KEYRINGFLOOD-9.13.0-001`, `ISS-KEYRINGSHAREDWRITERS-9.13.0-001`, `ISS-LAUNCHERMEASURESET-9.13.0-001`, `ISS-LEASECODEUI-9.13.0-001`, `ISS-LEASEINTERRUPTORPHAN-9.13.0-001`, `ISS-LEASETESTISOLATION-9.13.0-001`, `ISS-LEASETICKETNAMEUNIQ-9.13.0-001`, `ISS-LEASETRANSIENTREAD-9.13.0-001`, `ISS-LEASEWAITERUNIONFAIL-9.13.0-001`, `ISS-LEASEWRITEOSERROR-9.13.0-001`, `ISS-LOADDISCSELFMATCH-9.13.0-001`, `ISS-LOADINGANIM-9.13.0-001`, `ISS-LONGCHUNKEMBED-9.13.0-001`, `ISS-LOOPDEBTSWEEP-9.13.0-001`, `ISS-LOOPLAGGUARD-9.13.0-001`, `ISS-MCBANNERCONTRAST-9.13.0-001`, `ISS-OFFLOADCEILINGS-9.13.0-001`, `ISS-PALETTEAXEBACKDROP-9.13.0-001`, `ISS-PENDINGRELEASEDRAIN-9.13.0-001`, `ISS-PERMHEALTHCOST-9.13.0-001`, `ISS-POPOVEREVIDENCE-9.13.0-001`, `ISS-POSIXCLONESTALE-9.13.0-001`, `ISS-POSIXPROOFUNTRACKED-9.13.0-001`, `ISS-POSIXRUNNER-9.13.0-001`, `ISS-POSTURELANE-9.13.0-001`, `ISS-PREFS409STORM-9.13.0-001`, `ISS-PRESSUREBETWEENWINDOWS-9.13.0-001`, `ISS-PRESSUREREALPROBE-9.13.0-001`, `ISS-PRESWAPOUTLIER-9.13.0-001`, `ISS-REBUILDCANCELREFLOW-9.13.0-001`, `ISS-REBUILDCHIPSLOWBAND-9.13.0-001`, `ISS-REBUILDCONFLICTSIGNIN-9.13.0-001`, `ISS-REBUILDITEM11HEALTH-9.13.0-001`, `ISS-REBUILDVISIBILITYCADENCE-9.13.0-001`, `ISS-RECALLRECENCY-9.13.0-001`, `ISS-REFLOWLOADTIMING-9.13.0-001`, `ISS-REMEMBERWRITETIMEOUT-9.13.0-001`, `ISS-RENDERCOSTLONGTASK-9.13.0-001`, `ISS-RESOURCEGATEDOCS-9.13.0-001`, `ISS-SEALFALLBACKCOST-9.13.0-001`, `ISS-SESSIONSTARTPARITY-9.13.0-001`, `ISS-SHARINGTESTOSNAME-9.13.0-001`, `ISS-SHELLCONNECTLATENCY-9.13.0-001`, `ISS-SKIPCOUNT-9.13.0-001`, `ISS-STAGEDREVIEWFILING-9.13.0-001`, `ISS-STALEREFINTERRUPT-9.13.0-001`, `ISS-STEADYSTATEWALK-9.13.0-001`, `ISS-SUITEHEAPGROWTH-9.13.0-001`, `ISS-T76THREEBROWSER-9.13.0-001`, `ISS-TOPNAVWEBKIT768-9.13.0-001`, `ISS-TOURRECURRENCE-9.13.0-001`, `ISS-TRANSFEREXPORTSPAWN-9.13.0-001`, `ISS-UNIONBSOD-9.13.0-001`, `ISS-UNIONSTATEWRITE-9.13.0-001`, `ISS-WEBKITCONTINUECLOCK-9.13.0-001`, `ISS-WEBKITENROLLTIME-9.13.0-001`, `ISS-WEBKITMODALFOCUS-9.13.0-001`, `ISS-WEBKITREBUILDCOMPOSITOR-9.13.0-001`, `ISS-WEBKITREBUILDWAIT-9.13.0-001`, `ISS-WORKTREEINSTALLDIR-9.13.0-001`, `ISS-WORKTREEJUNCTION-9.13.0-001`, `ISS-X5HARNESSRATE-9.13.0-001`, `LL-WORKTREEJUNCTION-9.13.0-001`, `SEC-CORTEXUI-9.13.0-029`, `SEC-PUBLICBRANCH-9.13.0-001`, `SEC-UIDESIGN-9.13.0-015`.
 
 #### Notes
 
@@ -666,11 +718,13 @@ recorded under "Deferred to v9.13.x" and the named skip dispositions keep their 
   installations should check each item; **every cleanup requires the installation owner's
   authorization**, and nothing here is deleted automatically by any DZP tool:
   1. `.protocol-state/backups/` grows without a retention policy (the canonical repo measured
-     ≥5,700 files / ≥218 MB across ten months). Prune with owner authorization; git and
-     `.protocol-state/snapshots/` are the real restore points.
+     ≥5,700 files / ≥218 MB across ten months). Prune with owner authorization, and only after checking that
+     another restore point holds the same content: git and `.protocol-state/snapshots/` do not cover every
+     backup (database dumps such as `db-snapshot.sql`, for example, are in neither).
   2. Ad-hoc `*.bak*` / `*.backup.*` / `*.pre-*` copies left beside their originals (including
      hand-made copies of the Cortex engine under `.protocol-state/brain/`). Delete only after
-     confirming the original is committed (`git log -1 -- <original>`).
+     confirming that git or another copy holds the content of the backup itself. A commit of the original
+     path (`git log -1 -- <original>`) does not show that: compare the backup with the committed file first.
   3. Older builds may leave `.protocol-state/cortex-ui-launcher.*.json` behind.
      Locate the active install's launcher directory with
      `python dzp.py cortex-ui --print-launcher-dir` and follow the

@@ -15,7 +15,9 @@ and has no locale-dependent name or number format, so it keeps the locale indepe
 SEC-RESOURCEGATE-9.13.0-P1-001 and replaces the earlier CIM/PowerShell sampler whose per-sample
 variance and process spawn SEC-RESOURCEGATE-9.13.0-P2-007 recorded; it is the same "Processor
 Time" metric family as the classic `\\Processor(_Total)\\% Processor Time` PDH path, not the
-forbidden families named below); POSIX: idle-derived from `/proc/stat` -- taken over at least
+forbidden families named below); Linux: idle-derived from `/proc/stat`; macOS (Darwin, which has no `/proc`):
+`/usr/bin/top` for CPU and `/usr/bin/vm_stat` for free RAM (standard library only, not verified on a real Mac in
+this repository's own runs -- see the Darwin section below) -- taken over at least
 3 samples spaced at least 1 second apart, with a REQUIRED QUORUM: every requested sample must
 succeed, or that metric is unmeasurable (SEC-RESOURCEGATE-9.13.0-P2-003 -- a partial success
 is not trusted, since sampler failures are not independent of the load condition this gate
@@ -912,11 +914,123 @@ def _sample_free_ram_gb_posix() -> Optional[float]:
         return None
 
 
+# ---------------------------------------------------------------------------
+# macOS (Darwin) samplers. Darwin has no /proc, so without these the gate could never measure anything on a Mac
+# and answered WAIT for ever, which blocked the required session update, end and transfer steps (Megumi PR #121
+# finding 42). Standard library only: `/usr/bin/vm_stat` for free RAM and `/usr/bin/top` for CPU, both called by
+# absolute path with a timeout and `LC_ALL=C` so the text is not localized. A sample that cannot be taken or parsed
+# is None, so an unmeasurable machine is still WAIT, never PASS.
+#
+# VERIFICATION DISCLOSURE: no real Mac was used. The parsers are tested against captured-format sample output
+# written from the documented `vm_stat` / `top -l` layouts (tests/test_resource_gate_darwin.py).
+# ---------------------------------------------------------------------------
+
+DARWIN_VM_STAT = "/usr/bin/vm_stat"
+DARWIN_TOP = "/usr/bin/top"
+#: `top -l 2 -n 0 -s 1`: two samples one second apart, no process rows. The first sample is the average since boot;
+#: only the LAST "CPU usage" line (the second sample, over that one second) is the live reading.
+DARWIN_CPU_WINDOW_S = 1.0
+_DARWIN_COMMAND_TIMEOUT_S = 15.0
+
+_VM_STAT_PAGE_SIZE_RE = re.compile(r"page size of (\d+) bytes")
+_VM_STAT_PAGES_RE = re.compile(r"^\s*Pages ([A-Za-z ]+?):\s+(\d+)\.?\s*$", re.MULTILINE)
+_TOP_CPU_RE = re.compile(r"CPU usage:.*?(\d+(?:\.\d+)?)%\s*idle", re.IGNORECASE)
+
+
+def _run_darwin_command(argv: list) -> str:
+    """Run one fixed `/usr/bin` tool and return its stdout. Raises OSError on any failure (missing tool, timeout,
+    non-zero exit) so every caller degrades to an unmeasurable sample. Thin and directly patchable in tests."""
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=_DARWIN_COMMAND_TIMEOUT_S,
+            check=False,
+            env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"},
+        )
+    except (subprocess.SubprocessError, ValueError) as exc:
+        raise OSError(f"{argv[0]} failed: {type(exc).__name__}") from None
+    if proc.returncode != 0:
+        raise OSError(f"{argv[0]} exited with status {proc.returncode}")
+    return proc.stdout
+
+
+def _parse_vm_stat_free_gb(text: str) -> Optional[float]:
+    """Free RAM in GiB from `vm_stat` output: (free + inactive + speculative + purgeable pages) x the page size the
+    header line states. Any of the five numbers missing is None (never a guess)."""
+    page = _VM_STAT_PAGE_SIZE_RE.search(text or "")
+    if page is None:
+        return None
+    pages = {name.strip().lower(): int(count) for name, count in _VM_STAT_PAGES_RE.findall(text)}
+    try:
+        total = sum(pages[name] for name in ("free", "inactive", "speculative", "purgeable"))
+    except KeyError:
+        return None
+    gb = total * int(page.group(1)) / (1024.0**3)
+    return gb if _is_valid_ram_reading(gb) else None
+
+
+def _parse_top_cpu_percent(text: str) -> Optional[float]:
+    """Busy CPU percent from `top -l 2` output: 100 minus the idle share on the LAST "CPU usage" line."""
+    matches = _TOP_CPU_RE.findall(text or "")
+    if not matches:
+        return None
+    busy = 100.0 - float(matches[-1])
+    return busy if _is_valid_cpu_reading(busy) else None
+
+
+def _sample_free_ram_gb_darwin() -> Optional[float]:
+    try:
+        return _parse_vm_stat_free_gb(_run_darwin_command([DARWIN_VM_STAT]))
+    except (OSError, ValueError):
+        return None
+
+
+def _sample_cpu_percent_darwin() -> Optional[float]:
+    try:
+        return _parse_top_cpu_percent(_run_darwin_command([DARWIN_TOP, "-l", "2", "-n", "0", "-s", "1"]))
+    except (OSError, ValueError):
+        return None
+
+
+class DarwinCpuSampler:
+    """Held-instance macOS CPU sampler with the `since_last()` / `baseline_at` shape `HeadroomProbe` uses. Each
+    `since_last()` runs one `top -l 2 -s 1` (about a second) and returns the busy share over that second, so it is
+    measurable from the first call and `baseline_at` moves on every successful read. LIMIT: the probe divides this
+    process's own CPU time by the wall time BETWEEN reads, which on macOS is longer than top's one-second window,
+    so the own share is under-counted and `others_cpu` errs high (the safe direction: more WAIT, never less).
+    `run_fn` and `clock_fn` are injection seams."""
+
+    def __init__(self, run_fn=None, clock_fn=time.monotonic):
+        self._run_fn = run_fn
+        self._clock_fn = clock_fn
+        self._lock = threading.Lock()
+        self._baseline_at = None
+
+    @property
+    def baseline_at(self):
+        return self._baseline_at
+
+    def since_last(self):
+        with self._lock:
+            try:
+                text = (self._run_fn or _run_darwin_command)([DARWIN_TOP, "-l", "2", "-n", "0", "-s", "1"])
+                reading = _parse_top_cpu_percent(text)
+            except (OSError, ValueError, TypeError):
+                reading = None
+            self._baseline_at = self._clock_fn() if reading is not None else None
+            return reading
+
+
 def cpu_sample_window_s() -> float:
     """The wall time of ONE CPU sample on this platform: 0.5 s on Windows (`WindowsCpuSampler`'s window), 0.2 s
     elsewhere (`_sample_cpu_percent_posix`'s interval). A three-sample gate check therefore needs
     `2 * DEFAULT_SAMPLE_INTERVAL_S + 3 * cpu_sample_window_s()` seconds: 3.5 s on Windows, 2.6 s on POSIX."""
-    return DEFAULT_CPU_WINDOW_S if platform.system() == "Windows" else POSIX_CPU_WINDOW_S
+    system = platform.system()
+    if system == "Windows":
+        return DEFAULT_CPU_WINDOW_S
+    return DARWIN_CPU_WINDOW_S if system == "Darwin" else POSIX_CPU_WINDOW_S
 
 
 @dataclass(frozen=True)
@@ -1011,6 +1125,8 @@ def get_platform_headroom_probe() -> HeadroomProbe:
     """A FRESH `HeadroomProbe` for the running platform (its samplers hold per-instance state)."""
     if platform.system() == "Windows":
         return HeadroomProbe(WindowsCpuSampler(window_s=DEFAULT_CPU_WINDOW_S), ram_fn=_sample_free_ram_gb_windows)
+    if platform.system() == "Darwin":
+        return HeadroomProbe(DarwinCpuSampler(), ram_fn=_sample_free_ram_gb_darwin)
     return HeadroomProbe(PosixCpuSampler(), ram_fn=_sample_free_ram_gb_posix)
 
 
@@ -1022,6 +1138,8 @@ def get_platform_samplers():
     window, so a three-sample gate measurement takes about 3.5 s wall."""
     if platform.system() == "Windows":
         return WindowsCpuSampler(window_s=DEFAULT_CPU_WINDOW_S).sample, _sample_free_ram_gb_windows
+    if platform.system() == "Darwin":
+        return _sample_cpu_percent_darwin, _sample_free_ram_gb_darwin
     return _sample_cpu_percent_posix, _sample_free_ram_gb_posix
 
 

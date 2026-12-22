@@ -1570,9 +1570,12 @@ I manage the entire project lifecycle from initialization to intelligence report
 - Generate comprehensive intelligence
 
 **Option 4: Resume from Emergency Stop** (v8.5.0+)
-- **FIRST**: Check `checkpoint.json`'s `active_agent` field. If it is `"dzp-train"`, STOP this
-  generic restore and redirect to `/dzp-train resume` instead (see `protocol/skills/dzp-train.md`
-  §1) — do not proceed past this check for a train-active checkpoint.
+- **FIRST**: Check `checkpoint.json`'s `active_agent` field. If it is `"dzp-train"` (a train exists
+  only in the maintainer repository; `/dzp-train` refuses on a consumer install), do NOT use this generic
+  restore to resume work. Still do the recovery steps below up to and including: show what was in progress,
+  get the USER's confirmation, clear project protection, and set the kill switch inactive. Only then
+  redirect to `/dzp-train resume` (see `protocol/skills/dzp-train.md` §1), which restores task state from
+  the train ledger but does not clear protection or deactivate the kill switch itself.
 - Read checkpoint from `.dzp-killswitch/checkpoint.json`
 - Verify kill switch is currently active
 - Display what was in progress when stopped
@@ -2308,9 +2311,12 @@ Generate comprehensive report including:
 - Protocol Compliance Analysis
 
 ### Option 4: Resume from Emergency Stop (v8.5.0+)
-1. **FIRST**: Check `checkpoint.json`'s `active_agent` field. If it is `"dzp-train"`, STOP this
-   generic restore and redirect to `/dzp-train resume` instead (see `protocol/skills/dzp-train.md`
-   §1) — do not proceed past this check for a train-active checkpoint.
+1. **FIRST**: Check `checkpoint.json`'s `active_agent` field. If it is `"dzp-train"` (maintainer
+   repository only; `/dzp-train` refuses on a consumer install), do NOT use this generic restore to resume
+   work. Still do steps 2 to 5 below (present what was in progress, get the USER's confirmation, clear
+   protection, set the kill switch inactive), then redirect to `/dzp-train resume` (see
+   `protocol/skills/dzp-train.md` §1), which restores task state from the train ledger but does not clear
+   protection or deactivate the kill switch itself. Skip step 6 for a train checkpoint.
 2. Check kill switch state in `.dzp-killswitch/state.json`
 3. Load checkpoint from `.dzp-killswitch/checkpoint.json`
 4. Present recovery options (resume/fresh/review)

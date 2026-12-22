@@ -124,7 +124,8 @@ verify_structure() {
 
 # Step 1: Check for malformed directories
 echo -e "${BLUE}Step 1: Checking for malformed directories...${NC}"
-mapfile -t malformed < <(find_malformed)
+malformed=()
+while IFS= read -r _line; do malformed+=("$_line"); done < <(find_malformed)  # macOS ships bash 3.2 (bash 4 builtins unavailable)
 
 if [ ${#malformed[@]} -gt 0 ]; then
     echo -e "${YELLOW}[!] Found ${#malformed[@]} malformed directory(s):${NC}"
@@ -154,7 +155,8 @@ fi
 
 # Step 2: Verify current structure
 echo -e "${BLUE}Step 2: Verifying directory structure...${NC}"
-mapfile -t issues < <(verify_structure)
+issues=()
+while IFS= read -r _line; do issues+=("$_line"); done < <(verify_structure)  # macOS ships bash 3.2 (bash 4 builtins unavailable)
 
 if [ ${#issues[@]} -gt 0 ]; then
     echo -e "${YELLOW}[!] Found ${#issues[@]} issue(s):${NC}"
@@ -285,7 +287,8 @@ echo ""
 
 # Final verification
 echo -e "${BLUE}Step 4: Final verification...${NC}"
-mapfile -t final_issues < <(verify_structure)
+final_issues=()
+while IFS= read -r _line; do final_issues+=("$_line"); done < <(verify_structure)  # macOS ships bash 3.2 (bash 4 builtins unavailable)
 
 if [ ${#final_issues[@]} -eq 0 ]; then
     echo -e "  ${GREEN}[OK]${NC} All directories created successfully!"

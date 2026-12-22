@@ -2,7 +2,7 @@
 # Domain Zero Protocol - Version Information
 
 **Version:** 9.13.0
-**Release Date:** 2026-12-18
+**Release Date:** 2026-12-22
 **Release Type:** Minor. Local Cortex browser UI and Cortex indexing resource-pressure fixes.
 
 ---
@@ -70,8 +70,8 @@ release scope and deferred work.
   not-yet-terminal registry id are stated in `CHANGELOG.md` `[9.13.0]` under "Release verification and disclosed
   carries" and "Known Issues / Carried Forward". The owner accepted as carries the ids that were not yet terminal on
   2026-12-16, and on 2026-12-17 dispositioned the ten ids opened afterward (three open carries, six `accepted-p3`
-  follow-ups, one fixed). The registry now holds 1,631 v9.13.0 ids (1,235 `approved`, 151 `accepted-p3`, 35 `superseded`,
-  210 not yet terminal; the `approved` count includes the four consumer-install ids above, on Megumi's review).
+  follow-ups, one fixed). The registry now holds 1,645 v9.13.0 ids (1,242 `approved`, 151 `accepted-p3`, 35 `superseded`,
+  217 not yet terminal; the `approved` count includes the four consumer-install ids above, on Megumi's review).
   Because the release-readiness gate binds browser evidence to the exact commit, the release commit's own browser, merge and
   gate figures cannot appear in its own text; they are published in the GitHub release notes for `DZP-v9.13.0`. The browser
   figures in the changelog are labelled with the commit they were measured on (`8eb55434` and `9df382eb`), and files that can

@@ -538,7 +538,12 @@ class JobWindowHook:
         self._status.update_window(info)
         if self._ctx.cancel_requested:
             self._status.set_cancelling()
-            raise IndexInterrupted("shutdown" if self._status.shutting_down else "cancelled")
+            if self._status.shutting_down:
+                raise IndexInterrupted("shutdown")
+            # A cancelled run can still prune references, so do not reuse a
+            # throttled ownership check from an earlier window.
+            self._check(self._clock())
+            raise IndexInterrupted("cancelled")
         now = self._clock()
         self._keep_lock_alive(now)
         self._progress(info, now)

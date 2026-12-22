@@ -1482,6 +1482,15 @@ custom_agent_security:
       # BUG-HOOK-SELF-DISARM-001 bypass class closed for the engines above.
       - "scripts/secid.sh"
       - "scripts/secid.ps1"
+      # L8 (Megumi part-3 review #12 / #69, owner-authorized for this release):
+      # the rotation verifier + engine (.protocol-state/rotation.py) is the single
+      # shared verifier the append-only guard calls to accept a record rotation, and
+      # check_agents_md_sync.py is the gate the pre-commit hook runs to prove
+      # AGENTS.md matches CLAUDE.md. Neither was protected: a commit could neuter
+      # either with stage 4 silent -- the BUG-HOOK-SELF-DISARM-001 class again.
+      # Both hooks' fallback lists carry the same two entries.
+      - ".protocol-state/rotation.py"
+      - "scripts/check_agents_md_sync.py"
       # Toji DESIGN-001 remediation (Sukuna Block B2, v9.10.1): the resident
       # (non-Megumi) parity wrappers for Sukuna/Gojo/Yuuji are the ONLY
       # sanctioned paths that stamp attested_writer=sukuna/gojo/yuuji on a
@@ -2138,7 +2147,7 @@ cortex_ui:
 versioning:
   protocol_version: "9.13.0"
   config_version: "2.11"
-  last_updated: "2026-12-18"
+  last_updated: "2026-12-22"
   changelog: "protocol/GOJO-UPDATES-PATCH.md"
 
 # ============================================================================

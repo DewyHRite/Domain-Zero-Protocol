@@ -1234,6 +1234,7 @@ class Store:
         encryption_key: "bytes | None" = None,
         mirror_dir: "str | Path | None" = None,
         protect: "Iterable[str | Path] | None" = None,
+        required_snapshot_schema: int | None = None,
     ) -> "Path | None":
         """Copy brain.db to <data_dir>/backups/brain-<UTC-ISO8601>.db.
 
@@ -1266,6 +1267,10 @@ class Store:
                              for a caller that omits it. Disclosed scope limit: not
                              every `backup_db()` call site in this codebase passes
                              this yet (see this row's implementation record).
+
+            required_snapshot_schema: When provided, require a verified snapshot and its manifest,
+                             recording this schema checked by the caller while holding the write transaction.
+                             Other callers retain the legacy byte-copy fallback.
 
             protect:         AMD10-142 (ISS-REFUSEDRESTOREPRUNE-9.13.0-001): backup files
                              retention pruning must never delete (the file a restore is
@@ -1366,6 +1371,8 @@ class Store:
                     )
                     _backup_method = SNAPSHOT_METHOD
                 except SnapshotUnavailable as snap_exc:
+                    if required_snapshot_schema is not None:
+                        raise
                     _log.warning(
                         "SEC-GATECOMMIT-9.13.0-P1-004: snapshot backup unavailable (%s); falling "
                         "back to the legacy byte copy. This backup is NOT recorded as a snapshot "
@@ -1505,7 +1512,7 @@ class Store:
                         1,
                         _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime()),
                         _recovery.current_key_generation(data_dir) or "unknown",
-                        int(SUPPORTED_SCHEMA),
+                        SUPPORTED_SCHEMA if required_snapshot_schema is None else required_snapshot_schema,
                         _enc_state,
                         _install_id,
                         _install_id,
@@ -1519,7 +1526,9 @@ class Store:
                     ),
                 )
             except Exception:
-                pass  # fail-soft: manifest write failure must not abort the backup
+                if required_snapshot_schema is not None:
+                    raise
+                # Legacy callers accept a backup without a manifest.
 
             # AMD10-55 batch 2 (G3, ISS-LIVEDATADIRDELETE-9.13.0-001): best-effort,
             # fail-soft trailing mirror step -- see mirror_dir's own docstring above.
@@ -2565,6 +2574,7 @@ class Store:
         *,
         reason: str | None = None,
         expected_content_generation: "int | None" = None,
+        expected_restore_epoch: "str | None" = None,
     ) -> dict:
         """D124 tombstone write: permanently removes source_path's content
         AND writes the tombstone, inside ONE `BEGIN IMMEDIATE`/`COMMIT`
@@ -2676,6 +2686,15 @@ class Store:
                             "the inline backup and this transaction's lock acquisition; "
                             "refusing to delete against a backup that may not reflect "
                             "the live state"
+                        )
+
+                if expected_restore_epoch is not None:
+                    row = conn.execute("SELECT value FROM metadata WHERE key = 'restore_epoch'").fetchone()
+                    live_epoch = "" if row is None else row[0]
+                    if live_epoch != expected_restore_epoch:
+                        raise ContentGenerationRaceError(
+                            "restore_epoch changed since the caller's backup was taken; "
+                            "refusing to delete against a backup for another restore epoch"
                         )
 
                 # 1. Find all content_hashes AND ref_ids referenced by this
@@ -5283,6 +5302,72 @@ def _open_migration_connection(path: Path, encryption_key: bytes | None) -> sqli
             "plaintext, pass encryption_key=None (the default)."
         ) from exc
     return conn
+
+
+def upgrade_schema(
+    db: Path,
+    *,
+    encryption_key: bytes | None,
+    apply: bool,
+    install_id: str,
+    check_lock: Callable[[], None],
+) -> tuple[int, int]:
+    """Check or atomically upgrade a v4+ store with a consistent pre-upgrade backup."""
+    conn = _open_migration_connection(db, encryption_key)
+    try:
+        # Freeze all other SQLite writers, including CLIs that do not use index.lock.
+        # The snapshot uses a separate reader of the still-unmodified database.
+        conn.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
+        current = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        target = SUPPORTED_SCHEMA
+        if 0 < current < 4:
+            raise RuntimeError(
+                f"Cannot upgrade schema v{current}: this command upgrades v4 and later. "
+                "Older stores are moved up by the migration scripts described in "
+                "docs/guides/DZP_CORTEX.md, section 4."
+            )
+        if current < 4 or current > target or Store._read_meta_schema_version(conn) != current:
+            raise RuntimeError(f"Cannot upgrade schema v{current}. Check both schema markers with brain doctor.")
+        if not apply or current == target:
+            return current, target
+
+        blockers = conn.execute(
+            "SELECT install_id, last_seen FROM cortex_installs WHERE install_id != ? AND supported_schema < ? "
+            "ORDER BY last_seen DESC, install_id LIMIT 20",
+            (install_id, target),
+        ).fetchall()
+        if blockers:
+            listing = "; ".join(f"{row[0]} (last seen {row[1]})" for row in blockers)
+            raise RuntimeError(
+                f"{len(blockers)} other registered installation(s) still report support below v{target}: "
+                f"{listing}. Update those installations and run brain status in each before retrying."
+            )
+
+        backup = Store.backup_db(
+            db, db.parent, retention_count=0, encryption_key=encryption_key,
+            required_snapshot_schema=current,
+        )
+        if backup is None:
+            raise RuntimeError("Could not create a verified backup. The schema was left unchanged.")
+        print(f"Pre-upgrade backup: {backup}", flush=True)
+
+        for version in range(current + 1, target + 1):
+            _MIGRATIONS[version](conn)
+        # A store written by an engine that predates the freshness counter has no
+        # `content_generation` row, and a missing row reads as "backup not current" for ever
+        # (read_content_generation returns None), so Forget and reset would refuse until
+        # something was indexed. Start the counter here, in the same transaction, and never
+        # touch one that already exists. The pre-upgrade backup above recorded "unknown", so
+        # it can never read as current against this value.
+        conn.execute("INSERT OR IGNORE INTO metadata(key, value) VALUES ('content_generation', '1')")
+        conn.execute(f"PRAGMA user_version = {target}")
+        conn.execute("UPDATE metadata SET value = ? WHERE key = 'schema_version'", (str(target),))
+        check_lock()
+        conn.execute("COMMIT")
+        return current, target
+    finally:
+        # Closing rolls back an uncommitted transaction, including all schema DDL.
+        conn.close()
 
 
 def migrate_v4_to_v5(
