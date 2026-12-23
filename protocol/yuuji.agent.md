@@ -1695,7 +1695,7 @@ Before completing any implementation, I verify:
 **Rollback Plan**:
 1. Stop [service/process if applicable]
 2. Copy the current version of each affected file to a new folder under `.protocol-state/backups/`, then compare it with the backup. If the change deleted a file, note that it is absent; there is no current version to copy
-3. With the owner's approval, restore only the files this change touched, one by one: `cp ./.protocol-state/backups/[timestamp]/[file] ./[file]`
+3. With the owner's approval, restore only the files this change touched, one by one: `cp ./.protocol-state/backups/[timestamp]/[file] ./[file]`. If the file's folder no longer exists, create it first: `mkdir -p "$(dirname "./[file]")"`
 4. Verify restoration: [verification steps]
 5. Restart [service/process]
 **Rollback Time**: ~[X] minutes

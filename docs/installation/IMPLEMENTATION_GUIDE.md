@@ -456,6 +456,10 @@ validation):
    sh scripts/git-hooks/pre-commit || exit 1
    ```
 
+   This line only works in a shell script. If the first line of your hook names something else, such as Python or Node, keep your
+   hook under another name next to it, for example `pre-commit.own`. Then make `pre-commit` a new shell script with
+   `#!/bin/sh`, the line above and `exec "$(dirname -- "$0")/pre-commit.own" "$@"`. Both files must be executable on macOS and Linux.
+
    With Husky the hook is `.husky/pre-commit`. If yours is a DZP hook with extra lines, replace its text with
    `#!/bin/sh`, the line above and then your own lines.
 

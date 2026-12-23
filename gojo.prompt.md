@@ -486,7 +486,8 @@ fi
 # mktemp makes a new private folder each time, so one backup never writes into another
 mkdir -p "$HOME/dzp-backups" &&
   BACKUP_DIR="$(mktemp -d "$HOME/dzp-backups/$(basename "$PWD")-checkpoint-$(date +%Y%m%d_%H%M%S)-XXXXXX")" &&
-  cp -r "src" ".protocol-state" "$BACKUP_DIR/" && echo "Backup: $BACKUP_DIR"
+  cp -r ".protocol-state" "$BACKUP_DIR/" &&
+  { [ ! -d "src" ] || cp -r "src" "$BACKUP_DIR/"; } && echo "Backup: $BACKUP_DIR"
 ```
 
 ### 3. Protocol Verification
@@ -942,7 +943,8 @@ fi
 # mktemp makes a new private folder each time, so one backup never writes into another
 mkdir -p "$HOME/dzp-backups" &&
   BACKUP_DIR="$(mktemp -d "$HOME/dzp-backups/$(basename "$PWD")-checkpoint-$(date +%Y%m%d_%H%M%S)-XXXXXX")" &&
-  cp -r "src" ".protocol-state" "$BACKUP_DIR/" && echo "Backup: $BACKUP_DIR"
+  cp -r ".protocol-state" "$BACKUP_DIR/" &&
+  { [ ! -d "src" ] || cp -r "src" "$BACKUP_DIR/"; } && echo "Backup: $BACKUP_DIR"
 \`\`\`
 
 ### Protocol Verification

@@ -222,7 +222,8 @@ violated the invariant.
 ### Override for rotation / emergency restore (v9.13.0+: rotation no longer needs this override)
 
 Set `DZP_ALLOW_PROTECTED_REWRITE=1` in the environment before committing to bypass the guard for
-authorized operations (emergency snapshot restore only — file rotation for all three protected records
+authorized operations (emergency snapshot restore, or removing a leaked secret from a committed record
+once, with the USER's approval and after the credential is changed — file rotation for all three protected records
 now runs through the chain-verified rotation exception described in **PROTECTED-RECORD ROTATION
 PROTOCOL** below and needs no override; `scripts/file-rotate.py` is a refuse-with-pointer shim,
 `FEAT-RECORDROTATION-9.13.0-001`):
@@ -247,7 +248,7 @@ export globally / never set in CI), and require the appropriate authorization no
 
 | Override | Bypasses | Authorized use |
 |----------|----------|----------------|
-| `DZP_ALLOW_PROTECTED_REWRITE` | FEAT-GUARD-001 append-only byte-prefix guard | **Emergency snapshot restore ONLY** (v9.13.0+: rotation is a chain-verified exception the guard accepts without any override — `FEAT-RECORDROTATION-9.13.0-001`) |
+| `DZP_ALLOW_PROTECTED_REWRITE` | FEAT-GUARD-001 append-only byte-prefix guard | **Emergency snapshot restore, or removing a leaked secret from a committed record once, with the USER's approval and after the credential is changed** (v9.13.0+: rotation is a chain-verified exception the guard accepts without any override — `FEAT-RECORDROTATION-9.13.0-001`) |
 | `DZP_ALLOW_PROTOCOL_EDIT` | FEAT-REQ-001 protected-path stage ONLY (append-only guard, secret scan, idgov gate, validation all stay active) | Gojo/USER-authorized protocol commits |
 | `DZP_ALLOW_ISSUE_ID_OVERRIDE` | idgov citation violations (FEAT-IDGOV-001) | Backfill / migration / authorized exceptions (e.g. an external signed report's non-conforming label that must not be edited post-signature) |
 | `DZP_ALLOW_MISSING_ISSUE_ID_GATE` | Missing idgov gate script (fail-closed-missing-gate) | Break-glass only — restore the gate instead |

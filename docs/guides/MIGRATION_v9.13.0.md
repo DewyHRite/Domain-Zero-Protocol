@@ -59,7 +59,7 @@ Do this if you are upgrading from a version before v9.12.0, or if commits are re
 
 5. Run `python scripts/validate-protocol.py --check`.
 
-If the project state changes between the check and the apply step, the script refuses to continue. Starting or updating a session changes it, so don't do that in between. If it refuses, run the check again and go through your decision file before you use it again. A decision names a time by its position in a list, so after the state has changed it can point at a different time. Compare each one with the new report, and correct any that moved. Keep the backup from step 1 until you are finished.
+If the project state changes between the check and the apply step, the script refuses to continue. Starting or updating a session changes it. Before the check, make sure no session command is still running, and don't start one until step 5 has passed. The script and the session commands write the same files. If it refuses, run the check again and go through your decision file before you use it again. A decision names a time by its position in a list, so after the state has changed it can point at a different time. Compare each one with the new report, and correct any that moved. Keep the backup from step 1 until you are finished.
 
 `--rollback` restores `project-state.json` from the newest migration backup only. It does not restore `session-state.json`. If you ran the migration more than once, the newest backup already holds migrated data, so restore both files by hand from the copies you made in step 1.
 

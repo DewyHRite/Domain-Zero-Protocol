@@ -355,15 +355,20 @@ def inflight_marker_holder(data_dir) -> "dict | None":
 def write_progress(data_dir, *, phase: str, files_done: int, files_total: int) -> bool:
     """ISS-INDEXBLIND-9.13.1-P2-001: publish how far THIS process's index run has got, beside `index.lock`, so
     another process can read it. Numbers and a fixed phase word only; `files_done` counts from 1 and is the file
-    being worked on. Best effort: never raises, because telemetry must not stop an index; False = not saved.
+    being worked on. The run's lock token is saved with them when this process holds the lock. Best effort: never raises, because telemetry must not stop an index; False = not saved.
     Nothing removes the file; `read_progress` decides whose run it describes."""
     path = Path(data_dir) / PROGRESS_FILE_NAME
     tmp = path.with_name(f"{PROGRESS_FILE_NAME}.{uuid.uuid4().hex}.tmp")
     created = False
     try:
+        lock = read_lock_info(path.with_name(LOCK_FILE_NAME)) or {}
+        token = lock.get("token") if lock.get("pid") == os.getpid() else None
         with open(tmp, "x", encoding="utf-8") as handle:  # "x": never follow or reuse an existing name
             created = True
-            json.dump({"pid": os.getpid(), "phase": phase, "files_done": files_done, "files_total": files_total}, handle)
+            json.dump(
+                {"pid": os.getpid(), "token": token, "phase": phase, "files_done": files_done, "files_total": files_total},
+                handle,
+            )
         os.replace(tmp, path)
         return True
     except Exception:  # noqa: BLE001 - includes a reader holding the file open on Windows; the next write retries
@@ -377,8 +382,9 @@ def write_progress(data_dir, *, phase: str, files_done: int, files_total: int) -
 
 def read_progress(data_dir) -> "dict | None":
     """`{phase, files_done, files_total, age_s}` for the run holding `index.lock`, or None. The file must name the
-    lock holder's pid and be no older than the lock (one second allows for file-time rounding), so an earlier run's
-    numbers are never shown for a new one. Anything malformed is None. No pid is returned."""
+    lock holder's pid and lock token, and be no older than the lock (one second allows for file-time rounding), so an
+    earlier run's numbers are never shown for a new one, even from the same process. Anything malformed is None. No pid
+    or token is returned."""
     path = Path(data_dir) / PROGRESS_FILE_NAME
     try:
         lock = read_lock_info(Path(data_dir) / LOCK_FILE_NAME)
@@ -389,6 +395,8 @@ def read_progress(data_dir) -> "dict | None":
         done, total, phase = data["files_done"], data["files_total"], data["phase"]
         if (
             data["pid"] != lock["pid"]
+            or not lock["token"]
+            or data["token"] != lock["token"]
             or written < started - 1.0
             or phase not in PROGRESS_PHASES
             or type(done) is not int

@@ -3000,6 +3000,13 @@ def _find_earlier_data(data_dir: Path) -> "Path | None":
                         return Path(entry.path)
         except FileNotFoundError:
             continue
+    from cortex import recovery
+
+    # Opening a store saves its highest row count. Only a readable 0 says that no rows are missing.
+    if recovery.read_high_water_or_none(data_dir) != 0:
+        count_file = data_dir / recovery._HIGH_WATER_FILE
+        if count_file.exists():
+            return count_file
     return None
 
 
