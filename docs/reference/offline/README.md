@@ -1,5 +1,5 @@
 # Offline Reference Documentation
-<!-- Domain Zero Protocol v9.13.0 -->
+<!-- Domain Zero Protocol v9.13.1 -->
 
 **Purpose**: Comprehensive offline documentation for DZP agents to reference authoritative best practices without requiring internet access.
 

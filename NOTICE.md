@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # NOTICE — Trademark & Affiliation Disclaimer
 
 **Domain Zero Protocol** is an independent software project **inspired by** the manga/anime

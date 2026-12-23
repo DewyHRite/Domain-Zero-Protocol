@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # Multi-Install Coordination — Upgrade Path for Older or Non-DZP Peers
 
 **Version**: 1.0.0

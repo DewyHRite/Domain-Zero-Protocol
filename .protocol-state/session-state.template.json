@@ -1,5 +1,5 @@
 {
-  "_comment": "Domain Zero Protocol - Work Session State Tracking Template (v9.13.0)",
+  "_comment": "Domain Zero Protocol - Work Session State Tracking Template (v9.13.1)",
   "_template_version": "1.0.0",
   "_usage": "Copy this file to session-state.json during fresh installation. last_updated is a schema-valid epoch placeholder (the schema requires a date-time string, never null); the session lifecycle overwrites it on first use.",
   "current_session": {
@@ -35,5 +35,5 @@
   },
   "session_history": [],
   "last_updated": "1970-01-01T00:00:00Z",
-  "protocol_version": "9.13.0"
+  "protocol_version": "9.13.1"
 }

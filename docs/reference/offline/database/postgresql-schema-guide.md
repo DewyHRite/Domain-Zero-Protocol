@@ -1,5 +1,5 @@
 # PostgreSQL & Schema Design Guide
-<!-- Domain Zero Protocol v9.13.0 - Offline Reference -->
+<!-- Domain Zero Protocol v9.13.1 - Offline Reference -->
 
 **Agent**: Todo (Database & Backend Specialist)
 **Last Updated**: 2025-12-26

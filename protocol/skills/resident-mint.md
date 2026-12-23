@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # Resident Mint Wrappers — Issue-ID Governance (Sukuna / Gojo / Yuuji)
 
 **Name:** resident-mint

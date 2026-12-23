@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # DZP Cortex Data-Directory Safety — Guide
 
 **Version**: 1.5.6 (AMD10-83 round 3, 2026-09-25, Sukuna, `CODE-DATADIRGUARDDOC-9.13.0-P2-003`: §1's

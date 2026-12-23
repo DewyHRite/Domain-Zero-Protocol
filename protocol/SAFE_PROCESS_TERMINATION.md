@@ -1,5 +1,5 @@
 # Safe Process Termination Guidelines
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 
 **Version**: 1.1.0
 **Created**: 2025-12-16

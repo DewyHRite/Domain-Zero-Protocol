@@ -1,7 +1,7 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # AGENTS.md — Domain Zero Protocol
 
-**Version**: 9.13.0
+**Version**: 9.13.1
 **Status**: Official, harness-neutral entry point for Domain Zero Protocol
 
 ## Authority
