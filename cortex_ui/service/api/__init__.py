@@ -392,6 +392,9 @@ ERROR_REASON_MESSAGE: Final["dict[str, str]"] = {
         "Forget could not make a current backup, so it stopped and nothing was removed. "
         "Cancel this dialog, then free up disk space and check that Cortex is healthy before you start Forget again."
     ),
+    "too_many_sessions": (
+        "Too many pages are signed in to this project. Sign out of one, or wait for one to time out, then sign in again."
+    ),
     "forget_retry_backup_failed": (
         "Your memory changed while Forget was working, and the new backup Forget then needed could not be made. "
         "Forget stopped and nothing was removed. "
@@ -405,6 +408,11 @@ ERROR_REASON_MESSAGE: Final["dict[str, str]"] = {
         "Forget is taking longer than expected and may still finish in the background. "
         "Cancel this dialog, wait a minute, then look at the list to see whether this record is gone "
         "before you start Forget again."
+    ),
+    # ISS-FORGETSCHEMA-9.13.1-P2-001: DRAFT copy, for Nobara to confirm.
+    "forget_schema_behind": (
+        "Forget needs a newer Cortex format than this project has, so it stopped and nothing was removed. "
+        "Mission Control shows the upgrade command. Stop Cortex UI before you run it, then start Forget again."
     ),
     # Lane 2 item B (Megumi D-1, 2026-12-18): why a browser full reset refused, and the one thing the owner can do. The
     # store is left exactly as it was. No digit, path or other environment value may ride in these lines (a test pins that).

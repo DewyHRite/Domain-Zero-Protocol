@@ -61,6 +61,8 @@ KNOWN_RUNTIME_FILES = (
     "index.lock",
     "index.lock.*.tmp",
     "index-inflight.json",
+    "index-progress.json",
+    "index-progress.json.*.tmp",
     "restore-pending.json",
     "brain.db.restore-*.partial",
     LOCK_FILE_NAME,

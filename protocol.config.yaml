@@ -1,5 +1,5 @@
 # Domain Zero Protocol Configuration
-# Version: 9.13.0
+# Version: 9.13.1
 # This file serves as the canonical source of truth for all protocol parameters
 # Modify this file to customize Domain Zero for your project
 
@@ -8,8 +8,8 @@
 # ============================================================================
 canonical_repository:
   url: "https://github.com/DewyHRite/Domain-Zero-Protocol"
-  version: "v9.13.0"
-  release_branch: "DZP-v9.13.0"
+  version: "v9.13.1"
+  release_branch: "DZP-v9.13.1"
   commit: "<PINNED_SHA>"  # OPTIONAL: Replace with specific commit SHA for strict version pinning
                            # Leave as placeholder if tracking version tag instead
   auto_update:
@@ -780,7 +780,8 @@ domain_record:
   # Any `rotation:` key left here is reported by rotation.load_rotation_config().
 
   # Git Tracking
-  git_tracked: false  # true = commit to repository, false = gitignored (DEFAULT)
+  # A note only: it does not make Git ignore the record. See "Private or in Git" in docs/guides/RECORD_ROTATION.md
+  git_tracked: false
 
   # Content Types
   content_types:
@@ -1535,6 +1536,7 @@ custom_agent_security:
       - ".protocol-state/brain/cortex_trigger.py"
       - ".protocol-state/brain/brain.py"
       - ".protocol-state/brain/cortex/ingest.py"
+      - ".protocol-state/brain/cortex/secret_values.py"  # v9.13.1: the secret rules ingest.py and scan_protected_records.py share
       # WP5b (Gojo-authorized, USER full-remediation directive, 2026-07-30):
       # the root-level CLAUDE.md -- THE canonical protocol file since v8.13.0,
       # and ABSOLUTE since the v9.11.0 stub swap (protocol/CLAUDE.md is now
@@ -2141,13 +2143,26 @@ cortex_ui:
   # enforces single-use independently of expiry).
   bootstrap_token_ttl_seconds: 1800
 
+  # ISS-UISESSIONTIMES-9.13.1-P2-001: sign-in time limits, in seconds. Read when
+  # the service starts. A bad setting never loosens what you tightened: an idle,
+  # sign-back-in or longest-session value below its range takes the minimum, any
+  # other unusable one takes the default, and a warning time that does not fit is
+  # replaced by its default, or a shorter value if the default does not fit
+  # either. Replaced values are printed as
+  # `[cortex-ui] WARNING`.
+  session_idle_timeout_seconds: 7200    # 2 h without activity signs you out [300, 43200]
+  session_warning_seconds: 1800         # warning shown this long before that [60, 3600]
+  session_final_warning_seconds: 120    # last warning, 30 s or more shorter [30, 600]
+  session_reauth_window_seconds: 43200  # after expiry, sign back in on the same page [60, 43200]
+  session_max_lifetime_seconds: 43200   # longest session, however busy [900, 43200]
+
 # ============================================================================
 # VERSIONING
 # ============================================================================
 versioning:
-  protocol_version: "9.13.0"
+  protocol_version: "9.13.1"
   config_version: "2.11"
-  last_updated: "2026-12-22"
+  last_updated: "2026-12-23"
   changelog: "protocol/GOJO-UPDATES-PATCH.md"
 
 # ============================================================================

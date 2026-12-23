@@ -2919,6 +2919,165 @@ def _recall_json_format(
     return json.dumps(payload)
 
 
+class _RecallStoreEmpty(Exception):
+    """ISS-EMPTYSTORESTART-9.13.1-P1-001: the store is absent or was never
+    indexed. Its own state, not a recall failure."""
+
+    def __init__(self, db: Path):
+        super().__init__(str(db))
+        self.db = db
+
+
+def _store_has_no_content(db: Path, encryption_key: "bytes | None") -> bool:
+    """True ONLY on a positive, read-only determination that `db` never held
+    content. Anything this cannot determine (locked, corrupt, wrong key, a
+    newer or unknown schema) is False, so the ordinary open path reports it."""
+    try:
+        from cortex.store import SUPPORTED_SCHEMA
+
+        uri = db.as_uri() + "?mode=ro"
+        if encryption_key is None:
+            import sqlite3
+
+            conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+        else:
+            import sqlcipher3
+
+            conn = sqlcipher3.connect(uri, uri=True, timeout=2.0)
+        try:
+            if encryption_key is not None:
+                conn.execute("PRAGMA key = \"x'%s'\"" % encryption_key.hex())
+                conn.execute("PRAGMA cipher_compatibility = 4")
+            if int(conn.execute("PRAGMA user_version").fetchone()[0]) > SUPPORTED_SCHEMA:
+                return False
+            tables = {
+                row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+            if not tables:
+                return True
+            if not tables & {"content_refs", "chunks"}:
+                return False
+            # A forgotten source is evidence the store once held it.
+            for table in sorted(tables & {"content", "content_refs", "chunks", "forgotten_sources"}):
+                if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+                    return False
+            if "metadata" in tables and conn.execute(
+                "SELECT 1 FROM metadata WHERE key = 'last_index' AND value <> ''"
+            ).fetchone():
+                return False
+            return True
+        finally:
+            conn.close()
+    except Exception:
+        return False
+
+
+# What a store that once held data leaves beside brain.db. `brain.db.salt` and
+# `control/` are not listed: a never-indexed store can have both.
+_EARLIER_DATA = (
+    ("memories", ("*",)),
+    ("backups", ("brain-*.db",)),
+    ("", ("brain.db.pre*", "brain.db.restore-*", "restore-pending.json")),
+)
+
+
+def _find_earlier_data(data_dir: Path) -> "Path | None":
+    """One file showing `data_dir` held data before, or None. Only an absent
+    folder counts as "nothing there": any other listing error propagates
+    (`Path.glob` would swallow it)."""
+    import fnmatch
+
+    for folder, patterns in _EARLIER_DATA:
+        try:
+            with os.scandir(data_dir / folder) as entries:
+                for entry in entries:
+                    if entry.is_file() and any(fnmatch.fnmatch(entry.name, p) for p in patterns):
+                        return Path(entry.path)
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def _raise_if_recall_store_empty(repo: Path, cfg: dict) -> None:
+    """Decide, WITHOUT creating a directory, marker, ledger entry or store,
+    whether recall has anything to read.
+
+    Raises `_RecallStoreEmpty` for an absent or never-indexed store, and the
+    vanished-install tripwire (`CortexDataDirVanishedError`) exactly as
+    `paths.data_dir()` would (same default-branch-only scope). A configured
+    `data_dir` that is not there is an error, not "empty": no ledger covers it,
+    so unmounted or mistyped cannot be told from new. A store with no content
+    beside files from earlier data is NOT "empty" either: data may have been
+    lost. Returns for everything else."""
+    from cortex import paths
+
+    data_dir = paths.resolve_data_dir(repo, cfg)
+    if not str(cfg.get("data_dir") or "").strip():
+        paths._assert_not_vanished(data_dir, repo, cfg)
+        if not data_dir.exists():
+            paths._assert_repo_root_exists_for_new_install(data_dir, repo)
+    elif not data_dir.is_dir():
+        raise RuntimeError(
+            f"the configured Cortex data folder does not exist or cannot be reached: {data_dir}. "
+            "Nothing was created. It is set by data_dir in brain.config.yaml or "
+            "brain.config.local.yaml, or by DZP_CORTEX_DATA_DIR. Reconnect the drive or correct "
+            "the setting. If this is a new location, run `brain index` to create it."
+        )
+    if data_dir.exists() and not data_dir.is_dir():
+        return
+    db = data_dir / "brain.db"
+    if db.is_symlink():
+        return
+    try:
+        info = db.stat()  # any other OSError propagates: unreadable is not absent
+    except FileNotFoundError:
+        info = None
+    if info is not None:
+        if not db.is_file():
+            return
+        if info.st_size:
+            encryption_key = None
+            if cfg.get("encryption", {}).get("enabled"):
+                from cortex import crypto as _crypto
+
+                encryption_key = _crypto.resolve_key(data_dir, allow_prompt=False)
+            if not _store_has_no_content(db, encryption_key):
+                return
+    earlier = _find_earlier_data(data_dir)
+    if earlier is not None:
+        raise RuntimeError(
+            f"Cortex store {db} is missing or holds no content, but earlier data is still there "
+            f"({earlier}): content may have been lost. Restore it with `brain recover` or "
+            "rebuild it with `brain index`."
+        )
+    raise _RecallStoreEmpty(db)
+
+
+def _empty_store_message(db: Path) -> str:
+    return (
+        f"Cortex store is empty or not yet indexed: {db}. There is nothing to recall. "
+        "Next step: run `brain index` (scripts/brain.ps1 index, or scripts/brain.sh index). "
+        "A moved or renamed project folder resolves to a different store unless "
+        "install_group or data_dir is configured; the earlier index stays in the old one."
+    )
+
+
+# Set only around --recall's own open. A flag, not a parameter, so that
+# `_get_store_for_recall(repo)` keeps its signature for its other callers.
+_REFUSE_EMPTY_STORE = False
+
+
+@contextlib.contextmanager
+def _refusing_empty_store():
+    """Make `_get_store_for_recall()` raise `_RecallStoreEmpty` in this scope."""
+    global _REFUSE_EMPTY_STORE
+    previous, _REFUSE_EMPTY_STORE = _REFUSE_EMPTY_STORE, True
+    try:
+        yield
+    finally:
+        _REFUSE_EMPTY_STORE = previous
+
+
 def _get_store_for_recall(repo: Path):
     """Create a Store for the --recall path (model-free — no Embedder needed).
 
@@ -2949,6 +3108,9 @@ def _get_store_for_recall(repo: Path):
     from cortex.store import Store
 
     cfg = cfgmod.load(repo)
+    if _REFUSE_EMPTY_STORE:
+        # Before paths.db_path(), which creates the data directory.
+        _raise_if_recall_store_empty(repo, cfg)
     dim = int(cfg.get("dim", 384))
     backend = "stub" if cfgmod.is_stub_model(cfg) else "sqlite_vec"
     db = paths.db_path(repo, cfg)
@@ -3148,8 +3310,18 @@ def _build_envelope(
 # Main entry point
 # ---------------------------------------------------------------------------
 
+def _configure_stdio() -> None:
+    """ISS-RECALLCODEPAGE-9.13.1-P3-001: recalled text must not crash on a
+    Windows console code page (same guard as brain.py's)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse args and run the appropriate orchestration level."""
+    _configure_stdio()
     parser = argparse.ArgumentParser(
         prog="cortex_trigger",
         description="DZP Cortex Orchestration Wrapper v" + _VERSION,
@@ -3262,7 +3434,8 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             _phase_t = time.monotonic()
-            store = _get_store_for_recall(repo)
+            with _refusing_empty_store():
+                store = _get_store_for_recall(repo)
             phases["store"] = time.monotonic() - _phase_t
             # SEC-RECALLDENSEDL-9.13.0-P2-001 (Megumi Finding B): a
             # network-free pre-flight -- on a CONFIRMED local cache miss,
@@ -3339,6 +3512,23 @@ def main(argv: list[str] | None = None) -> int:
                 if strict:
                     return 1
 
+            return 0
+        except _RecallStoreEmpty as empty:
+            # ISS-EMPTYSTORESTART-9.13.1-P1-001: exit 0 even under --strict.
+            message = _empty_store_message(empty.db)
+            print(f"[CORTEX-TRIGGER:recall] WARNING: {message}", file=sys.stderr)
+            print(
+                "[CORTEX-TRIGGER:recall] index freshness: unavailable (nothing indexed)",
+                file=sys.stderr,
+            )
+            if as_json:
+                payload = json.loads(
+                    _recall_json_format([], context=context, trust=trust_clamped, dense_leg=dense_leg_status)
+                )
+                payload.update(store_state="empty", store=str(empty.db), message=message)
+                print(json.dumps(payload), flush=True)
+            else:
+                print(f"[RECALL] {message}", flush=True)
             return 0
         except Exception as exc:
             print(f"[CORTEX-TRIGGER:recall] error: {exc}", file=sys.stderr)

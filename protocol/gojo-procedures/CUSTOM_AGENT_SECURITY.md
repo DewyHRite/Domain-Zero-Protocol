@@ -1,5 +1,5 @@
 # Gojo Custom Agent Security Integration Guide
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 
 **Purpose**: Guide for Gojo to enforce custom agent security policies
 **Version**: 9.0.0
@@ -558,12 +558,21 @@ python .protocol-state/custom_agent_monitor.py --quarantine custom-agent-2 --rea
 
 ### Clear Registry (Nuclear Option)
 
-```bash
-# Backup first
-cp .protocol-state/custom-agent-registry.json .protocol-state/custom-agent-registry.backup.json
+This removes every custom agent's record, so get the owner's explicit approval first. The registry is deleted only after
+its copy has been compared with the original.
 
-# Clear
-rm .protocol-state/custom-agent-registry.json
+```bash
+(
+  set -e
+  LIVE=".protocol-state/custom-agent-registry.json"
+  mkdir -p .protocol-state/backups
+  KEEP=".protocol-state/backups/custom-agent-registry-$(date +%Y%m%d_%H%M%S)-$$"
+  mkdir "$KEEP"                    # fails if it already exists
+  cp "$LIVE" "$KEEP/"
+  cmp "$LIVE" "$KEEP/custom-agent-registry.json"
+  rm "$LIVE"
+  echo "Registry cleared. Copy: $KEEP"
+)
 ```
 
 ### Review Audit Log for Incidents

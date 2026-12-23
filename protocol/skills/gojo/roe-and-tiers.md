@@ -1,8 +1,8 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # Gojo Rules of Engagement (ROE) + Tier System Reference
 ## Relocated from root CLAUDE.md (v9.11.0 Increment 3 — prompt-weight reduction); extended v9.13.0 (AMD10-72)
 
-**Version**: 9.13.0 (bumped from the stale 9.11.0 for this structural addition per Megumi's
+**Version**: 9.13.1 (extended in 9.13.0, when the version was corrected from the stale 9.11.0, per Megumi's
 `SEC-ROEDOC-9.13.0-P3-001` ruling)
 **Agent(s)**: Gojo (ROE owner); all agents (tier reference)
 **Category**: Protocol Reference (loaded on demand)

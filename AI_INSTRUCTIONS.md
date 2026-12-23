@@ -1,7 +1,7 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # AI Instructions - Domain Zero Protocol
 
-**Version**: 9.13.0 | **Last Updated**: 2026-12-22
+**Version**: 9.13.1 | **Last Updated**: 2026-12-23
 **Purpose**: Complete installation and verification guide for AI assistants
 
 ---
@@ -365,11 +365,10 @@ Context: Just recovered from compaction
 - **Can use**: `write` for documentation, skills for document creation
 
 ### File Rotation System
-Generalized file rotation for:
-- `dev-notes.md` - 25k character threshold
-- `security-review.md` - 25k character threshold
-- Script: `scripts/file-rotate.py`
-- Archives: `.protocol-state/archive/{filename}/`
+Rotation of the protected records is started by the user with `/dzp-rotate` and never runs by itself:
+- Records: `dev-notes.md`, `security-review.md` and the domain record
+- The session commands say when a record is due (half of the Cortex file size limit, 3 MB by default)
+- Guide: `docs/guides/RECORD_ROTATION.md`
 
 ### OWASP Cheatsheet Integration
 Megumi updated with comprehensive OWASP Cheatsheet Series references:
@@ -431,14 +430,14 @@ Read ./CLAUDE.md
 
 ### Type A: New Installation (Fresh Project)
 - **Goal**: Install complete DZP from scratch
-- **Source**: `core-files-vX.Y.Z/` directory
+- **Source**: the verified release folder (`DZP-vX.Y.Z/`)
 - **Procedure**: Section 8
 
 ### Type B: In-Place Upgrade (Existing DZP Project)
 - **Goal**: Upgrade existing installation to newer version
-- **Source**: `core-files-vX.Y.Z/` directory
+- **Source**: the verified release folder (`DZP-vX.Y.Z/`)
 - **Procedure**: Section 7
-- **⚠️ WARNING**: Do NOT overwrite `.protocol-state/*.json` (user data)
+- **⚠️ WARNING**: Do NOT copy the release over the project. Section 7 lists the files that belong to you
 
 ### Type C: Verification Only (Already Installed)
 - **Goal**: Check existing installation for missing files
@@ -554,7 +553,7 @@ Read ./CLAUDE.md
 - [ ] `.dzp-domain/.rotation-metadata.json` (rotation tracking)
 - [ ] `.dzp-domain/archive/` (directory for rotated archives)
 
-**Purpose**: Shared notes repository for Gojo and Sukuna to prevent agent file bloat, enable crash recovery, and track strategic decisions. Auto-rotates at 5,000 lines.
+**Purpose**: Shared notes repository for Gojo and Sukuna to prevent agent file bloat, enable crash recovery, and track strategic decisions. It never rotates by itself: the owner runs `/dzp-rotate`.
 
 ### 3.8 State Directory (`.protocol-state/`) - CRITICAL
 
@@ -593,8 +592,8 @@ Read ./CLAUDE.md
 - [ ] `scripts/verify-protocol.ps1` (Windows protocol verification)
 - [ ] `scripts/verify-protocol.sh` (Linux/Mac protocol verification)
 - [ ] `scripts/validate-protocol.py` (Python - validates protocol file structure and state file schemas)
-- [ ] `scripts/domain-record-rotate.py` (Python - auto-rotates domain record at 5K lines, v8.8.0+)
-- [ ] `scripts/file-rotate.py` (Python - generalized file rotation for dev-notes.md/security-review.md, v8.9.0+)
+- [ ] `scripts/domain-record-rotate.py` (Python - retired, only points to `scripts/dzp-rotate.py`)
+- [ ] `scripts/file-rotate.py` (Python - retired, only points to `scripts/dzp-rotate.py`)
 - [ ] `scripts/verify-installation.py` (Python - cross-platform installation completeness check)
 - [ ] `scripts/sync-templates.py` (created from section 4.2, not shipped - cross-platform template syncing)
 
@@ -877,7 +876,7 @@ Test-Path scripts/verify-installation.py   # Windows PowerShell
 ```
 
 If `scripts/verify-installation.py` is missing from an installation, restore it from the canonical
-source (`core-files-vX.Y.Z/scripts/verify-installation.py`, or
+source (`DZP-vX.Y.Z/scripts/verify-installation.py` in the verified release, or
 https://github.com/DewyHRite/Domain-Zero-Protocol) -- never reconstruct it from memory or from any
 documentation snippet, including a prior version of this section.
 
@@ -913,143 +912,28 @@ python scripts/verify-installation.py --skip-integrity
 
 ## 7. In-Place Upgrade Procedure
 
-**Goal**: Upgrade existing DZP installation without losing user data.
+**Goal**: Upgrade an existing DZP installation without losing user data.
 
-### 7.1 Pre-Upgrade Checklist
+Follow these two guides. They are the only supported upgrade steps:
 
-- [ ] Current version noted: `_____`
-- [ ] Target version identified: `_____`
-- [ ] Backup created: `_____`
-- [ ] User data identified (`.protocol-state/*.json`)
+1. [Upgrade an existing installation to v9.13](docs/guides/MIGRATION_v9.13.0.md), for v9.13.0 and later v9.13 releases. Use the newest one. It says what to back up, how to get and verify the release, the data migrations, how to check the result, and how to roll back.
+2. [In-Place Upgrade Flow](docs/installation/IMPLEMENTATION_GUIDE.md#in-place-upgrade-flow-existing-projects): which files the release owns and which belong to your project.
 
-### 7.2 Critical Files to PRESERVE
+**⚠️ Never copy a whole release over an existing project.** A bulk copy such as `*.md`, `protocol.config.yaml` or the entire release folder replaces files that belong to the project. Compare these files and merge them by hand:
 
-**⚠️ DO NOT OVERWRITE THESE**:
-- `.protocol-state/project-state.json` (user project configuration)
-- `.protocol-state/session-state.json` (legacy fallback for the current work session; primary storage is `project-state.json::session_tracking`)
-- `.protocol-state/custom-agent-registry.json` (custom agents)
-- `.protocol-state/dev-notes.md` (implementation log)
-- `.protocol-state/security-review.md` (security findings)
-- `.protocol-state/trigger-19.md` (intelligence reports)
-- Any `.protocol-state/backups/*` (user backups)
-- `src/` (user source code)
-- `tests/` (user tests)
+- `README.md`, `CLAUDE.md`, `AGENTS.md`, `CHANGELOG.md` and any other root Markdown file the project has edited
+- `protocol.config.yaml` (your name, repository, thresholds and other settings)
+- `.gitignore`, `.claude/` settings and other harness settings
 
-### 7.3 Upgrade Steps
+Never replace these files:
 
-#### Step 1: Backup Current Installation
+- `.protocol-state/project-state.json` and `.protocol-state/custom-agent-registry.json`
+- `.protocol-state/session-state.json` (legacy fallback; the current data is in `project-state.json::session_tracking`)
+- `.protocol-state/dev-notes.md`, `security-review.md`, `trigger-19.md` and `issue-registry.jsonl`
+- `.protocol-state/archive/`, `.protocol-state/backups/` and `.dzp-domain/`
+- The project's own source code and tests
 
-```bash
-# Windows PowerShell
-$timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
-New-Item -ItemType Directory -Path ".protocol-state/backups/pre-upgrade_$timestamp" -Force
-Copy-Item -Path ".protocol-state/*.json" -Destination ".protocol-state/backups/pre-upgrade_$timestamp/" -ErrorAction SilentlyContinue
-
-# Linux/Mac
-timestamp=$(date +%Y%m%d_%H%M%S)
-mkdir -p .protocol-state/backups/pre-upgrade_$timestamp
-cp .protocol-state/*.json .protocol-state/backups/pre-upgrade_$timestamp/ 2>/dev/null || true
-```
-
-#### Step 2: Extract New Core Files
-
-```bash
-# Identify source directory
-ls core-files-v8.10.0/  # Example for v8.8.0
-
-# Verify it exists
-# If not, download from: https://github.com/DewyHRite/Domain-Zero-Protocol/releases
-```
-
-#### Step 3: Selective Copy (Preserve User Data)
-
-```bash
-# Copy CORE files only (NOT .protocol-state/*.json)
-# Windows PowerShell
-Copy-Item -Path "core-files-v8.10.0/protocol/*" -Destination "protocol/" -Recurse -Force
-Copy-Item -Path "core-files-v8.10.0/docs/*" -Destination "docs/" -Recurse -Force
-Copy-Item -Path "core-files-v8.10.0/*.md" -Destination "." -Force
-Copy-Item -Path "core-files-v8.10.0/protocol.config.yaml" -Destination "." -Force
-
-# Copy state TEMPLATES only (NOT actual state files)
-Copy-Item -Path "core-files-v8.10.0/.protocol-state/*.template.*" -Destination ".protocol-state/" -Force
-Copy-Item -Path "core-files-v8.10.0/.protocol-state/*.example.*" -Destination ".protocol-state/" -Force
-Copy-Item -Path "core-files-v8.10.0/.protocol-state/*.py" -Destination ".protocol-state/" -Force
-# Copy .md files EXCEPT user-maintained artifacts (dev-notes.md, security-review.md, trigger-19.md)
-Get-ChildItem -Path "core-files-v8.10.0/.protocol-state/*.md" | Where-Object { $_.Name -notin @("dev-notes.md","security-review.md","trigger-19.md") } | Copy-Item -Destination ".protocol-state/" -Force
-
-# Linux/Mac
-cp -r core-files-v8.10.0/protocol/* protocol/
-cp -r core-files-v8.10.0/docs/* docs/
-cp core-files-v8.10.0/*.md .
-cp core-files-v8.10.0/protocol.config.yaml .
-
-# Copy templates only
-cp core-files-v8.10.0/.protocol-state/*.template.* .protocol-state/
-cp core-files-v8.10.0/.protocol-state/*.example.* .protocol-state/
-cp core-files-v8.10.0/.protocol-state/*.py .protocol-state/
-# Copy .md files EXCEPT user-maintained artifacts
-for file in core-files-v8.10.0/.protocol-state/*.md; do
-  filename=$(basename "$file")
-  if [[ "$filename" != "dev-notes.md" && "$filename" != "security-review.md" && "$filename" != "trigger-19.md" ]]; then
-    cp "$file" .protocol-state/
-  fi
-done
-```
-
-#### Step 4: Verify Upgrade
-
-```bash
-python scripts/verify-installation.py
-```
-
-#### Step 5: Sync Templates
-
-```bash
-python scripts/sync-templates.py   # NOT shipped: create this file first from section 4.2
-```
-
-#### Step 6: Update Version
-
-Edit `protocol.config.yaml`:
-```yaml
-versioning:
-  protocol_version: "8.8.0"  # Update to new version
-```
-
-#### Step 7: Apply Patches from SUKUNA-REPORT.md (v8.8.0+)
-
-**NEW IN v8.8.0**: Check for applicable patches in the self-service patch manifest.
-
-```bash
-# Read the patch manifest
-Read protocol/SUKUNA-REPORT.md
-
-# Filter patches applicable to this upgrade
-# Check patch "Applies To" version range
-# Example: If upgrading from v8.7.0 to v8.8.0, apply patches marked "v8.8.0+"
-
-# For each ACTIVE patch with matching version:
-# 1. Check "Required For" field (Upgrades vs New Installations)
-# 2. Copy implementation code from patch entry
-# 3. Apply to specified file
-# 4. Run validation commands
-# 5. Update patch status to APPLIED in local tracking
-
-# Example patch application:
-# If PATCH-SEC-005 (Session Monitor Duration Limits) is applicable:
-# - Copy code from SUKUNA-REPORT.md Implementation section
-# - Apply to .protocol-state/session_monitor.py
-# - Run validation: python .protocol-state/session_monitor.py break 481 (should fail)
-# - Mark as applied
-```
-
-**What to Apply**:
-- Patches marked "Required For: Upgrades" with current version < patch version
-- P0-Critical and P1-High patches (always recommended)
-- P2-Medium and P3-Low patches (optional, user choice)
-
-**Rollback Available**: Each patch includes rollback procedure if needed.
+If `CLAUDE.md` holds your project's own instructions, see [Projects with their own CLAUDE.md](docs/guides/MIGRATION_v9.13.0.md#projects-with-their-own-claudemd) before you commit it.
 
 ---
 
@@ -1059,25 +943,17 @@ Read protocol/SUKUNA-REPORT.md
 
 ### 8.1 Installation Steps
 
-#### Step 1: Verify Source Files
+Use this section only for a project that has no `protocol/` and no `.protocol-state/` directory. If either exists, use [Section 7](#7-in-place-upgrade-procedure).
 
-```bash
-# Check core files directory exists
-ls core-files-v8.10.0/
+#### Step 1: Get and Verify the Release
 
-# If missing, download from:
-# https://github.com/DewyHRite/Domain-Zero-Protocol/releases
-```
+Download the release and verify it as described in the [implementation guide](docs/installation/IMPLEMENTATION_GUIDE.md). The verifier extracts it to a new folder, shown here as `DZP-vX.Y.Z/`.
 
-#### Step 2: Copy All Files
+#### Step 2: Copy the Release
 
-```bash
-# Windows PowerShell
-Copy-Item -Path "core-files-v8.10.0/*" -Destination "." -Recurse -Force
+Run the block in the [Fresh Install Flow](docs/installation/IMPLEMENTATION_GUIDE.md#fresh-install-flow-new-projects). It adds the ignore rules that keep private files out of Git, copies the whole release, and keeps every file the project already has. Merge the files it lists under "Kept yours" by hand. Then go to the project folder.
 
-# Linux/Mac
-cp -r core-files-v8.10.0/* .
-```
+Before the first `git add`, decide whether Git should keep the domain record: see [Private or in Git](docs/guides/RECORD_ROTATION.md#private-or-in-git).
 
 #### Step 3: Create Required Directories
 
@@ -1120,41 +996,7 @@ Read protocol/gojo.agent.md
 # Select Option 2: New Project Initialization
 ```
 
-#### Step 7: Apply Required Patches from SUKUNA-REPORT.md (v8.8.0+)
-
-**NEW IN v8.8.0**: Fresh installations should apply all patches marked "Required For: New Installations".
-
-```bash
-# Read the patch manifest
-Read protocol/SUKUNA-REPORT.md
-
-# Apply patches marked "Required For: New Installations"
-# These are typically:
-# - P0-Critical security patches
-# - P1-High security patches
-# - Essential functionality improvements
-
-# For each required patch:
-# 1. Verify patch applies to current version (check "Applies To" field)
-# 2. Copy implementation code from patch entry
-# 3. Apply to specified file
-# 4. Run validation commands
-# 5. Document in installation log
-
-# Example: Apply PATCH-SEC-005 (Session Monitor Duration Limits)
-# 1. Check: "Applies To: v8.8.0+" ✓
-# 2. Copy duration limit code from Implementation section
-# 3. Edit .protocol-state/session_monitor.py
-# 4. Validate: python .protocol-state/session_monitor.py break 481
-# 5. Expected: ❌ Error (duration limit enforced) = SUCCESS
-```
-
-**Why This Matters**:
-- Security patches protect from known vulnerabilities
-- Functionality patches ensure complete feature set
-- Self-service model means no waiting for manual updates
-
-**Optional Patches**: P2-Medium and P3-Low patches can be applied based on user preference.
+A verified release already contains its fixes. Do not apply patches from `protocol/SUKUNA-REPORT.md` to a new installation.
 
 ---
 
@@ -1165,11 +1007,22 @@ Read protocol/SUKUNA-REPORT.md
 #### Run verification
 
 ```bash
-python scripts/verify-installation.py > missing-files-report.txt
-cat missing-files-report.txt
+python scripts/verify-installation.py
 ```
 
 ### 9.2 Common Missing Files Issues
+
+`DZP-vX.Y.Z/` is the verified release folder that matches your installed version. The `-n` option makes `cp` skip every file that already exists, so your own changes stay. Some versions of `cp` print a message or report an error when they skip a file; check that the missing file is now there. On Windows, use the command in section 9.3.
+
+**Restore your history first.** If any of these files is missing, restore it from your backup or git history before you copy anything:
+
+- `.protocol-state/dev-notes.md`
+- `.protocol-state/security-review.md`
+- `.dzp-domain/domain.record.md`
+- `.protocol-state/issue-registry.jsonl`
+- `.protocol-state/project-state.json`
+
+The release has only starter versions of them, without your history. Copying a starter would hide the fact that your history is gone.
 
 #### Issue 1: Missing Agent Files
 
@@ -1181,8 +1034,9 @@ cat missing-files-report.txt
 #### Solution
 
 ```bash
-cp core-files-v8.10.0/protocol/yuuji.agent.md protocol/
-cp core-files-v8.10.0/protocol/megumi.agent.md protocol/
+mkdir -p protocol
+cp -n DZP-vX.Y.Z/protocol/yuuji.agent.md protocol/
+cp -n DZP-vX.Y.Z/protocol/megumi.agent.md protocol/
 ```
 
 #### Issue 2: Missing Protocol Modules
@@ -1196,7 +1050,7 @@ cp core-files-v8.10.0/protocol/megumi.agent.md protocol/
 
 ```bash
 mkdir -p protocol/modules
-cp core-files-v8.10.0/protocol/modules/* protocol/modules/
+cp -Rn DZP-vX.Y.Z/protocol/modules/. protocol/modules/
 ```
 
 #### Issue 3: Missing State Files
@@ -1209,8 +1063,9 @@ cp core-files-v8.10.0/protocol/modules/* protocol/modules/
 #### Solution for Issue 3
 
 ```bash
-cp core-files-v8.10.0/.protocol-state/session_monitor.py .protocol-state/
-cp core-files-v8.10.0/.protocol-state/work-session-alert.template.md .protocol-state/
+mkdir -p .protocol-state
+cp -n DZP-vX.Y.Z/.protocol-state/session_monitor.py .protocol-state/
+cp -n DZP-vX.Y.Z/.protocol-state/work-session-alert.template.md .protocol-state/
 ```
 
 #### Issue 4: Missing Subfolders
@@ -1223,20 +1078,22 @@ Directory not found: protocol/skills
 
 ```bash
 mkdir -p protocol/skills
-cp core-files-v8.10.0/protocol/skills/* protocol/skills/
+cp -Rn DZP-vX.Y.Z/protocol/skills/. protocol/skills/   # -R: some skills are in subfolders
 ```
 
-### 9.3 Mass Recovery (Copy Everything)
+### 9.3 Mass Recovery (Copy Only Missing Files)
 
-**If many files missing**, use complete copy:
+**If many files are missing**, copy back only the files that do not exist. Use the verified release that matches your installed version, so you do not mix two releases. First restore any of the five history files listed in section 9.2 that is missing. These commands skip those five, and every file the project already has:
 
 ```bash
 # Windows PowerShell
-Copy-Item -Path "core-files-v8.10.0/*" -Destination "." -Recurse -Force -Exclude "*.json"
+robocopy "DZP-vX.Y.Z" "." /E /XC /XN /XO /XF dev-notes.md security-review.md domain.record.md issue-registry.jsonl project-state.json
 
 # Linux/Mac
-rsync -av --exclude='*.json' core-files-v8.10.0/ ./
+rsync -a --ignore-existing --exclude=dev-notes.md --exclude=security-review.md --exclude=domain.record.md --exclude=issue-registry.jsonl --exclude=project-state.json DZP-vX.Y.Z/ ./
 ```
+
+`robocopy` exit codes 0 to 7 mean success.
 
 **Then verify**:
 ```bash
@@ -1314,7 +1171,7 @@ Read protocol/toji.agent.md and audit [agent name] (DZ Agent Audit mode)
 - **DZ Agent Audit** — "Audit [agent name]" (single agent review)
 - **DZ Security Posture** — "DZ security review" (full security history)
 
-**Important**: Toji is REPORT-ONLY for code and artifacts. All findings route to Yuuji for remediation and Megumi for security verification. Toji never generates code. Toji has standing read (always) across all Domain Zero records; full audit reports are written to `audits/`, and Toji may append exactly one signed Record Log Entry stub per audit to each of the two guard-enforced protected records (`dev-notes.md`, `security-review.md`) — append-only, FEAT-GUARD-001 enforced. Toji does NOT write `domain.record.md` (gitignored, outside FEAT-GUARD-001's coverage); Gojo logs the equivalent stub there on Toji's behalf. No bash/task access preserved (zero execution privileges).
+**Important**: Toji is REPORT-ONLY for code and artifacts. All findings route to Yuuji for remediation and Megumi for security verification. Toji never generates code. Toji has standing read (always) across all Domain Zero records; full audit reports are written to `audits/`, and Toji may append exactly one signed Record Log Entry stub per audit to each of the two guard-enforced protected records (`dev-notes.md`, `security-review.md`) — append-only, FEAT-GUARD-001 enforced. Toji does NOT write `domain.record.md`, whether or not the project keeps it in Git; Gojo logs the equivalent stub there on Toji's behalf. No bash/task access preserved (zero execution privileges).
 
 ### Slash Commands (If Installed)
 
@@ -1499,18 +1356,13 @@ project-memory files in addition to the protocol-validation check above.
 version. If the staged file is shorter than or does not start with the HEAD content, the commit is
 blocked with a diagnostic message.
 
-**Installing the hook** (required once per fresh clone, in addition to the validator hook):
-```bash
-# macOS/Linux
-scripts/install-git-hooks.sh
+**Installing the hook** (required once per fresh clone): follow
+[Install the git hooks](docs/installation/IMPLEMENTATION_GUIDE.md#post-upgrade--post-clone-install-or-re-install-the-git-hooks).
+It saves the hooks you have, and covers Husky and hooks of your own.
 
-# Windows PowerShell
-scripts\install-git-hooks.ps1
-```
-
-**Override** (for authorized rewrites — file rotation, emergency restore):
+**Override** (for an authorized emergency restore only; a rotation with `/dzp-rotate` needs none):
 ```bash
-DZP_ALLOW_PROTECTED_REWRITE=1 git commit -m "chore: rotate dev-notes.md"
+DZP_ALLOW_PROTECTED_REWRITE=1 git commit -m "chore: restore dev-notes.md from snapshot"
 ```
 The bypass is always printed to stderr so it is never silent.
 
@@ -1578,8 +1430,9 @@ python scripts/validate-protocol.py --check
 
 #### Error: Validation Script Missing
 ```bash
-# Fix: Reinstall from core-files or download from repository
-cp core-files-v8.10.0/scripts/validate-protocol.py scripts/
+# Fix: Copy it from the verified release that matches your installed version
+mkdir -p scripts
+cp -n DZP-vX.Y.Z/scripts/validate-protocol.py scripts/
 python scripts/validate-protocol.py --check
 ```
 
@@ -1759,7 +1612,7 @@ See `protocol/skills/megumi-secid.md` for the Megumi-mediated `secid` tool workf
 ## Canonical Source
 
 > **Repository**: <https://github.com/DewyHRite/Domain-Zero-Protocol>
-> **Version**: 9.13.0
+> **Version**: 9.13.1
 > **Canonical Local Authority**: `./CLAUDE.md`
 
 All protocol updates originate from the canonical source.
@@ -1788,5 +1641,5 @@ All protocol updates originate from the canonical source.
 
 ---
 
-**Domain Zero Protocol v9.13.0 - Complete Installation Guide**
+**Domain Zero Protocol v9.13.1 - Complete Installation Guide**
 **Updated**: 2026-08-08

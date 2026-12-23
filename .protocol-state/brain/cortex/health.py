@@ -440,7 +440,10 @@ def index_activity(data_dir: Path) -> dict:
     lock's KIND decides: only an indexing kind (`indexer`, or the UI's `rebuild-job`) makes `active` true; another kind is
     reported in `lock` (so a caller can say "a backup is using the index") without claiming an index run. A stale lock
     (its holder provably dead, or old with a holder that cannot be verified live) is not reported. No pid and no path are returned. Never raises: an unreadable signal
-    reads as "not indexing"."""
+    reads as "not indexing".
+
+    ISS-INDEXBLIND-9.13.1-P2-001: an active run that holds `index.lock` and has published its counts adds
+    `"progress": {"phase", "files_done", "files_total", "age_s"}`. The key is absent otherwise."""
     try:
         from . import index_lock as _il
 
@@ -452,7 +455,11 @@ def index_activity(data_dir: Path) -> dict:
             lock = {"kind": _safe_lock_kind(holder.get("kind") or _il.KIND_INDEXER), "age_s": int(holder.get("age_s") or 0)}
         indexing_kinds = (_il.KIND_INDEXER, _il.KIND_REBUILD_JOB)
         if lock is not None and lock["kind"] in indexing_kinds:
-            return {"active": True, "lock": lock, "source": "index_lock"}
+            active = {"active": True, "lock": lock, "source": "index_lock"}
+            progress = _il.read_progress(base)
+            if progress is not None:
+                active["progress"] = progress
+            return active
         if _il.inflight_marker_holder(base) is not None:
             return {"active": True, "lock": lock, "source": "inflight"}
         return {"active": False, "lock": lock, "source": None}
@@ -636,9 +643,12 @@ def build_status(repo: Path, cfg: dict, store: Store, *, allow_unsafe: bool = Fa
     else:
         _schema_current = getattr(store, "_active_schema", None)
         if _schema_current is not None and _schema_current < SUPPORTED_SCHEMA:
+            # ISS-MIGRATINGSTUCK-9.13.1-P1-001: the store works at its own schema and nothing upgrades it on its own,
+            # so this is a ready store with an upgrade on offer, never a "migrating" phase a caller would wait out.
             data["startup"] = {
-                "phase": "migrating",
+                "phase": "ready",
                 "detail": {
+                    "reason": "schema_upgrade_available",
                     "schema_current": _schema_current,
                     "schema_required": SUPPORTED_SCHEMA,
                 },
@@ -647,8 +657,8 @@ def build_status(repo: Path, cfg: dict, store: Store, *, allow_unsafe: bool = Fa
             data["startup"] = {"phase": "ready", "detail": {}}
     # AMD10-102a2: the `indexing` block from real signals (index.lock + its recorded kind, the in-flight marker). A
     # healthy "ready" store that is being indexed right now reports `ingesting` (reason `index_in_progress`) so a
-    # caller can show "indexing, this can take a few minutes" instead of a plain ready/stale; a schema `migrating`
-    # phase and a locked-read `ingesting` reason (`database_locked`) keep their own, more specific, meaning.
+    # caller can show "indexing, this can take a few minutes" instead of a plain ready/stale; a locked-read
+    # `ingesting` reason (`database_locked`) keeps its own, more specific, meaning.
     data["indexing"] = index_activity(data_dir_path)
     _startup_now = data.get("startup")
     if (

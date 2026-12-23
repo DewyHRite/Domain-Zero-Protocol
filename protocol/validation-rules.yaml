@@ -42,13 +42,17 @@ schemas:
             minLength: 1
             description: "Project name"
           created:
-            type: string
-            format: date-time
-            description: "Project creation timestamp (ISO 8601)"
+            oneOf:
+              - type: string
+                format: date-time
+              - type: "null"
+            description: "Project creation timestamp (ISO 8601) or null in a new installation"
           last_updated:
-            type: string
-            format: date-time
-            description: "Last modification timestamp (ISO 8601)"
+            oneOf:
+              - type: string
+                format: date-time
+              - type: "null"
+            description: "Last modification timestamp (ISO 8601) or null in a new installation"
           description:
             type: string
             description: "Optional project description"
@@ -88,17 +92,21 @@ schemas:
                 type: boolean
                 description: "Whether bypass tracking is enabled"
               current_month:
-                type: string
-                pattern: '^\d{4}-\d{2}$'
-                description: "Current month for bypass tracking (YYYY-MM)"
+                oneOf:
+                  - type: string
+                    pattern: '^\d{4}-\d{2}$'
+                  - type: "null"
+                description: "Current month for bypass tracking (YYYY-MM) or null before the first bypass"
               bypass_count:
                 type: integer
                 minimum: 0
                 description: "Number of bypasses this month (statistics only, no limit)"
               last_bypass:
-                type: string
-                format: date-time
-                description: "Timestamp of last bypass (ISO 8601)"
+                oneOf:
+                  - type: string
+                    format: date-time
+                  - type: "null"
+                description: "Timestamp of last bypass (ISO 8601) or null before the first one"
 
       # DEPRECATED (PATCH-STATE-001) - migrated to `tier_tracking`,
       # `_removal_version: 8.14.0`. BUG-SCHEMA-001 (v9.3.0): inner counters are no

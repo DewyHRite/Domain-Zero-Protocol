@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Iterable, NamedTuple
 
 _log = logging.getLogger(__name__)
 
@@ -668,6 +668,12 @@ class _ClosingConnection(sqlite3.Connection):
             self.close()
 
 
+class SchemaPeek(NamedTuple):
+    version: int
+    #: Whether a verified restore would accept the schema markers of a copy of this database.
+    restorable: bool
+
+
 class Store:
     def __init__(
         self,
@@ -904,6 +910,30 @@ class Store:
                 "SEC-ACCESS-008-NEW-001: ledger stamp skipped (DB locked/busy) — "
                 "%s. Stamp will be retried on the next invocation (idempotent).", exc
             )
+
+    def peek_schema(self) -> "SchemaPeek | None":
+        """The database's schema version, or None when there is no database yet. Unlike `init_schema()` it opens the
+        file read-only and never creates, repairs or stamps the database (SQLite may still make its own -wal and -shm
+        files beside one that uses them). Raises the same errors for a store this engine cannot use."""
+        path = Path(self.db_path)
+        if not path.is_file():
+            return None
+        if self._encryption_key is not None:
+            from .crypto import open_encrypted_connection
+            conn = open_encrypted_connection(path, self._encryption_key, read_only=True)
+        else:
+            conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10.0)
+        try:
+            conn.execute("BEGIN")  # both markers are read from one moment
+            version = self._assert_schema_compatible(conn)
+            if version == 0 and conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None:
+                return None  # an empty file, which init_schema() would treat as new
+            if self._read_meta_schema_version(conn) is None:
+                return SchemaPeek(version, False)
+            mirror = str(conn.execute("SELECT value FROM metadata WHERE key = 'schema_version'").fetchone()[0])
+            return SchemaPeek(version, version > 0 and mirror.isascii() and mirror.isdigit())
+        finally:
+            conn.close()
 
     def init_schema(self) -> None:
         # PERF (v9.3.4): memoize. The guard still fires on first call because
@@ -2486,6 +2516,18 @@ class Store:
         with self.connect() as conn:
             row = conn.execute("SELECT mtime_ns, size FROM source_state WHERE source_path = ?", (source_path,)).fetchone()
             return (int(row["mtime_ns"]), int(row["size"])) if row else None
+
+    def source_states(self, wanted: Iterable[str]) -> dict[str, tuple[int, int]]:
+        """`source_state()` for many sources in one read. Rows nobody asked for (another install's, in a shared
+        store) are neither kept nor converted."""
+        wanted = set(wanted)
+        self.init_schema()
+        with self.connect() as conn:
+            return {
+                row["source_path"]: (int(row["mtime_ns"]), int(row["size"]))
+                for row in conn.execute("SELECT source_path, mtime_ns, size FROM source_state")
+                if row["source_path"] in wanted
+            }
 
     def set_source_state(self, source_path: str, *, mtime_ns: int, size: int, indexed_at: str) -> None:
         self.init_schema()
@@ -5304,6 +5346,25 @@ def _open_migration_connection(path: Path, encryption_key: bytes | None) -> sqli
     return conn
 
 
+def upgrade_group_in_effect(db: Path, install_id: str, install_group: str = "") -> str:
+    """The install group this upgrade runs under, or "".
+
+    ISS-SCHEMAGROUPPEER-9.13.1-P1-001: group members share ONE `cortex_installs`
+    row, so the peer check cannot see an older member. Recognised from the
+    environment or the configured group (the precedence of
+    `paths.resolve_install_segment()`), and, for a caller that passes neither,
+    from a store directory named after a `install_id` that is not a per-repo
+    hash."""
+    from . import paths
+
+    group = paths._sanitize_group(os.environ.get("DZP_CORTEX_INSTALL_GROUP") or install_group or "")
+    if group:
+        return group
+    if install_id == Path(db).parent.name and not re.fullmatch(r"[0-9a-f]{12}", install_id):
+        return install_id
+    return ""
+
+
 def upgrade_schema(
     db: Path,
     *,
@@ -5311,8 +5372,15 @@ def upgrade_schema(
     apply: bool,
     install_id: str,
     check_lock: Callable[[], None],
+    install_group: str = "",
+    confirmed_group: str = "",
 ) -> tuple[int, int]:
-    """Check or atomically upgrade a v4+ store with a consistent pre-upgrade backup."""
+    """Check or atomically upgrade a v4+ store with a consistent pre-upgrade backup.
+
+    Under an install group, applying also needs `confirmed_group` to name it
+    (see `upgrade_group_in_effect()`). The same goes for any group registered in
+    the store itself, which a caller reaching it through `data_dir` may not have
+    configured; several are named separated by commas."""
     conn = _open_migration_connection(db, encryption_key)
     try:
         # Freeze all other SQLite writers, including CLIs that do not use index.lock.
@@ -5341,6 +5409,23 @@ def upgrade_schema(
             raise RuntimeError(
                 f"{len(blockers)} other registered installation(s) still report support below v{target}: "
                 f"{listing}. Update those installations and run brain status in each before retrying."
+            )
+
+        group = upgrade_group_in_effect(db, install_id, install_group)
+        groups = {group} if group else set()
+        # A registered id that is not a per-repo hash is a group's shared row.
+        groups.update(
+            row[0] for row in conn.execute("SELECT install_id FROM cortex_installs")
+            if not re.fullmatch(r"[0-9a-f]{12}", row[0])
+        )
+        confirmed = {name.strip().lower() for name in confirmed_group.split(",")}
+        if any(name.lower() not in confirmed for name in groups):
+            names = ",".join(sorted(groups))
+            raise RuntimeError(
+                f"This store is used by install group '{names}'. A group's members share one "
+                "registration row, so an older member cannot be detected. Nothing was changed. "
+                "Update every installation that uses the group, then rerun with "
+                f"--i-have-upgraded-all-installs --confirm-install-group {names}"
             )
 
         backup = Store.backup_db(

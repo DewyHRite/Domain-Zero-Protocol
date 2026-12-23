@@ -32,6 +32,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -199,6 +200,7 @@ class ValidationError:
     message: str
     path: str = ""
     severity: str = "error"  # error, warning, critical
+    missing: str = ""  # for "required" errors: the key's name, taken from the schema
 
 
 @dataclass
@@ -508,7 +510,9 @@ def validate_file(state_file: StateFile, schema: Any) -> ValidationResult:
             error_type=error.validator,
             message=error.message,
             path=path,
-            severity="error"
+            severity="error",
+            missing=next((str(name) for name in error.validator_value
+                          if error.message.startswith(repr(name))), "") if error.validator == "required" else ""
         ))
 
     # Calculate checksum for drift detection
@@ -1104,7 +1108,10 @@ def validate_rotation_chains(repo_root: Optional[Path] = None) -> bool:
     record's current link count. A non-Z-suffixed orphan can only be one of
     the disclosed pre-engine legacy files and is the only thing safe to
     downgrade to a LOUD, itemised [WARN] line (does not contribute to the
-    ExitCode.ERRORS verdict). Every other problem kind (chain_parse,
+    ExitCode.ERRORS verdict). A rotation that stopped before it replaced the
+    live record (`unfinished_rotation`) is also a [WARN]: the record still
+    begins with everything in the last archive, and a commit has to be
+    possible before the rotation can be finished. Every other problem kind (chain_parse,
     archive_missing, archive_hash, marker_mismatch, symlink) stays a hard
     [ERROR] at any link count regardless of filename shape --
     `verify_on_disk()`'s own structure guarantees those kinds can only fire
@@ -1124,8 +1131,12 @@ def validate_rotation_chains(repo_root: Optional[Path] = None) -> bool:
     except Exception as e:  # noqa: BLE001 -- fail CLOSED, never a silent pass (missing engine is a defect, not an ok)
         print(f"[ERROR] rotation module unavailable -- chains NOT verified: {e}")
         return False
-    print("[INFO] domain-record chain: disk-only proof (untracked, no git backing); "
-          "dev-notes / security-review chains: disk proof here + git byte-prefix guard at commit")
+    if not hasattr(rot, "domain_chain_note") or not hasattr(rot, "chain_advice"):
+        print("[ERROR] .protocol-state/rotation.py is from another release than scripts/ -- chains NOT verified. "
+              "Copy the release's files in .protocol-state/ again (docs/installation/IMPLEMENTATION_GUIDE.md, upgrade Step 2)")
+        return False
+    print(f"[INFO] {rot.domain_chain_note(root)}; "
+          + "dev-notes / security-review chains: disk proof here + git byte-prefix guard at commit")
     try:
         cfg = rot.load_rotation_config(root)
         problems = rot.verify_on_disk(root, cfg)
@@ -1144,6 +1155,7 @@ def validate_rotation_chains(repo_root: Optional[Path] = None) -> bool:
         if not links:
             pre_genesis_keys.add(key)
     pre_genesis_orphans: Dict[str, List[str]] = {}
+    unfinished_keys = set()
     hard_problems = []
     for p in problems:
         # SEC-RECORDROTATION-9.13.0-013 (P1, A9.8-R): the downgrade is scoped
@@ -1156,20 +1168,23 @@ def validate_rotation_chains(repo_root: Optional[Path] = None) -> bool:
         if (p.key in pre_genesis_keys and p.kind == "orphan_archive"
                 and not rot.ARCHIVE_NAME_RE.match(p.detail)):
             pre_genesis_orphans.setdefault(p.key, []).append(p.detail)
+        elif p.kind == rot.UNFINISHED_ROTATION:
+            unfinished_keys.add(p.key)
+            print(f"[WARN] rotation chain {p.key}: {p.kind}: {p.detail}")
         else:
             hard_problems.append(p)
     for key, names in pre_genesis_orphans.items():
         print(f"[WARN] rotation chain {key}: not initialised (genesis pending, A9.16) - "
               f"{len(names)} archive(s) on disk UNVERIFIED: {', '.join(sorted(names))}")
     for p in hard_problems:
-        print(f"[ERROR] rotation chain {p.key}: {p.kind}: {p.detail}")
+        print(f"[ERROR] rotation chain {p.key}: {p.kind}: {p.detail}{rot.chain_advice(p, problems)}")
     if not hard_problems:
         # SEC-RECORDROTATION-9.13.0-014 (P2, A9.8-R): never claim verification
         # for a key that just printed [WARN] ... UNVERIFIED above -- name only
         # the keys with zero problems of any kind in this run.
-        warned_keys = set(pre_genesis_orphans)
+        warned_keys = set(pre_genesis_orphans) | unfinished_keys
         clean_keys = [k for k in cfg.records if k not in warned_keys]
-        suffix = f"; {len(warned_keys)} pre-genesis advisory warning(s) above" if warned_keys else ""
+        suffix = f"; {len(warned_keys)} advisory warning(s) above" if warned_keys else ""
         if clean_keys:
             print(f"[OK] rotation chains verified ({', '.join(clean_keys)}){suffix}")
         else:
@@ -1519,6 +1534,16 @@ Exit Codes:
                 print_report_markdown(report)
         else:
             print_report_summary(report)
+            if args.check:
+                for result in results:
+                    if result.errors:
+                        error = result.errors[0]
+                        # Schema messages can contain the offending value.
+                        where = error.path or "root"
+                        if error.missing:
+                            where = error.missing if where == "root" else f"{where}.{error.missing}"
+                        line = re.sub(r"[\x00-\x1f\x7f]", "?", f"{result.file}: {error.error_type} at {where}")
+                        print(line.encode("ascii", "backslashreplace").decode("ascii"))
 
         # Dependency scan (manual trigger only - reverted from automatic)
         if args.scan_dependencies:

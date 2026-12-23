@@ -472,6 +472,13 @@ def _check2(claude: _Parsed, agents: _Parsed) -> CheckResult:
                 "(e.g. `git log -p -- CLAUDE.md`), never from AGENTS.md's copy; keep AGENTS.md's copy in "
                 "place, which must then match it byte for byte."
             )
+    if not claude.seen and not claude.errors:
+        # ISS-PROJECTCLAUDEMD-9.13.1-P2-001: no git history to restore from.
+        problems.append(
+            "CLAUDE.md has no AGENTS-SYNC blocks at all. If it holds your project's own instructions and never had "
+            "them, copy the blocks, with their marker lines, from the CLAUDE.md of the verified release you "
+            "installed. See 'Projects with their own CLAUDE.md' in docs/guides/MIGRATION_v9.13.0.md."
+        )
     if problems:
         return CheckResult(
             2,

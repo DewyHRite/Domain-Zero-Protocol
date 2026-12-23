@@ -1,8 +1,8 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 ---
 title: "Skill Registry"
 version: "3.3.0"
-protocol_version: "9.13.0"
+protocol_version: "9.13.1"
 last_updated: "2026-10-12"
 status: "Production-Ready"
 ---
@@ -10,7 +10,7 @@ status: "Production-Ready"
 # Domain Zero Protocol - Skill Registry
 
 **Version**: 3.3.0
-**Protocol Version**: 9.13.0
+**Protocol Version**: 9.13.1
 **Last Updated**: 2026-10-12
 
 ---
@@ -78,7 +78,7 @@ These skills are from the official Anthropic repository: https://github.com/anth
 | megumi-secid | 1.0.0 | megumi | Medium | Yes (Python, mediated — Megumi has no Bash; a bash-capable resident executes `secid.{sh,ps1}` on her behalf per D9) | skill doc `megumi-secid.md` + wrapper `scripts/secid.{sh,ps1}` + engine `scripts/idgov/engine.py` | 2026-08-03 | megumi (mediated via gojo/yuuji) |
 | resident-mint | 1.0.0 | gojo/sukuna/yuuji | Medium | Yes (Python) | skill doc `resident-mint.md` + wrappers `scripts/residentid-{sukuna,gojo,yuuji}.{sh,ps1}` | 2026-08-03 | sukuna, gojo, yuuji |
 | brain | 1.0.0 | gojo | Medium | Yes (Python) | skill doc `brain.md` + wrappers `scripts/brain.{sh,ps1}` | 2026-10-12 | all resident agents (Toji has no Cortex CLI) |
-| dzp-train | 1.2.0 | gojo | High | No (orchestration; state helpers in `.protocol-state/dzp_train.py`) | skill doc `dzp-train.md` | 2026-10-12 | gojo |
+| dzp-train | 1.3.0 | gojo | High | No (orchestration; state helpers in `.protocol-state/dzp_train.py`) | skill doc `dzp-train.md` | 2026-10-12 | gojo |
 | session-transfer | 1.0.0 | gojo | Medium | Yes (Python, via the session coordinator) | slash command `.claude/commands/session-transfer.md` | 2026-10-12 | gojo |
 | input | 1.0.0 | gojo | Low | Yes (Python, via `brain input`) | slash command `.claude/commands/input.md` | 2026-10-12 | gojo |
 | sys-update | 1.0.0 | sukuna | High | No | slash command `.claude/commands/sys-update.md` | 2026-10-12 | sukuna |

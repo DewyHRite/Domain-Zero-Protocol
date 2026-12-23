@@ -124,6 +124,7 @@ route returns.
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
@@ -157,7 +158,12 @@ from cortex_ui.service._verify_lockout import (
     read_capped_json_body,
     retry_on_pepper_unavailable,
 )
-from cortex_ui.service.auth import AuthService
+from cortex_ui.service.auth import (
+    AuthService,
+    SessionRecord,
+    _cookie_secure_for_request,
+    _set_session_cookie,
+)
 from cortex_ui.service.authz import AuthzService, authorize
 from cortex_ui.service.errors import CortexUIError, ErrorCode
 
@@ -397,14 +403,37 @@ async def _change_password(request: Request) -> JSONResponse:
     # lock, so a concurrent enroll / password change from another session
     # cannot interleave between the verify and the write (before the offload
     # the event loop serialized these for free).
+    #
+    # `before_write` refuses the write if the session has ended since the check began. Once it is
+    # written, `written` makes the answer say so even if the session ends a moment later.
+    #
+    # A written change also ends every session, waiting page and return window
+    # (ISS-PWCHANGESESSIONS-9.13.1-P2-001). It is queued from the worker, so it happens even if this
+    # request is cancelled, and it runs before this coroutine continues. That includes this session,
+    # because a copy of its cookie would look the same. Only the answer below, which goes to whoever just
+    # proved the current password, carries a new one.
+    written = False
+    ended: "SessionRecord | None" = None
+    loop = asyncio.get_running_loop()
+
+    def _end_sessions() -> None:
+        nonlocal ended
+        ended = auth.end_sessions_for_password_change(session.session_id)
+
     def _change() -> bool:
+        nonlocal written
         conn = service.conn_factory()
         try:
             change_password(
                 ChangePasswordRequest(
-                    conn=conn, current_password=current_password, new_password=new_password
+                    conn=conn,
+                    current_password=current_password,
+                    new_password=new_password,
+                    before_write=lambda: authz.require_signed_in(session.session_id),
                 )
             )
+            written = True
+            loop.call_soon_threadsafe(_end_sessions)
             return True
         except OwnerVerificationFailedError:
             return False
@@ -424,7 +453,9 @@ async def _change_password(request: Request) -> JSONResponse:
         # recorded against the reverify-lockout budget.
         raise CortexUIError(ErrorCode.INTERNAL_FAILURE) from None
     except CortexUIError:
-        raise
+        if not written:
+            raise
+        changed = True
     except Exception as exc:  # noqa: BLE001 - mapped, never left raw (module docstring)
         raise CortexUIError(map_cortex_exception_to_error_code(exc)) from None
 
@@ -432,7 +463,13 @@ async def _change_password(request: Request) -> JSONResponse:
         # record_password_reverify_failure already ran inside the wrapper.
         raise CortexUIError(ErrorCode.AUTHENTICATION_FAILED)
     # record_password_reverify_success already ran inside the wrapper.
-    return JSONResponse({"changed": True})
+    response = JSONResponse({"changed": True})
+    replacement = auth.replace_after_password_change(ended) if ended is not None else None
+    if replacement is not None:
+        _set_session_cookie(
+            request, response, replacement.session_id, secure=_cookie_secure_for_request(request)
+        )
+    return response
 
 
 def profile_routes() -> "list[Route]":

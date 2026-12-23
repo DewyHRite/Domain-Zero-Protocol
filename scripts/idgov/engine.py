@@ -467,7 +467,11 @@ def amend(reg_path, id_, *, signature, nonce, location=None, note=None, title=No
     ) from last_exc
 
 def validate(reg_path) -> list:
-    events = registry.read_events(reg_path)
+    return validate_events(registry.read_events(reg_path))
+
+def validate_events(events) -> list:
+    """validate() on events the caller has already read, so that a verdict and the
+    decision based on it come from the same bytes."""
     violations = []
     seen_assign = {}          # id -> True (first assign)
     seq_by_key = {}           # counter_key -> max seq seen (in file order)

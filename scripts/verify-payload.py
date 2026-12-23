@@ -61,13 +61,15 @@ Exit codes:
      (e.g. `dzp_publish_core.DirtyGuardExecutionError`).
   7  `--deep-verify` requested and the cloned canonical commit's file
      contents differ from what the zip actually contains (see below).
-     By default this comparison is EOL-normalized (ISS-PAYLOAD-9.11.0-001:
-     a Windows-built payload zip carries the working tree's CRLF bytes for
-     text files, while a fresh clone used by --deep-verify may check the
-     same files out with LF only, depending on the cloning environment's
-     core.autocrlf/.gitattributes -- an EOL-only difference alone is not a
-     content mismatch). Pass --deep-verify-strict-eol for the OLD
-     byte-exact comparator, kept available as a cross-check.
+     By default this comparison is EOL-normalized (ISS-PAYLOAD-9.11.0-001):
+     the zip and the clone can hold the same text with different line
+     endings, and that alone is not a content mismatch. Since v9.13.1 the
+     zip always has LF in shell, Python, Markdown and YAML files; other text
+     files (.json, .txt, .ps1, .html, ...) keep the build machine's line
+     endings, and older Windows-built zips can have CRLF anywhere. The clone
+     follows the verifying machine's core.autocrlf/.gitattributes. Pass
+     --deep-verify-strict-eol for the OLD byte-exact comparator, kept
+     available as a cross-check; it can reject a correct zip for either reason.
   8  the zip looks like a zip-bomb / has an unsafe entry (path traversal,
      symlink, absolute path, or the uncompressed size/entry-count exceeds
      the safety caps, INCLUDING a running cap enforced against bytes
@@ -111,10 +113,10 @@ Threat-model notes (read before relying on this tool for anything beyond
     bandwidth + time), never the default.
   - ISS-PAYLOAD-9.11.0-001: `--deep-verify`'s byte-compare is EOL-normalized
     by default (CRLF and lone-CR line endings are collapsed to LF on BOTH
-    sides before comparing) -- a Windows-built payload zip legitimately
-    carries the working tree's CRLF bytes for text files, while the fresh
-    clone `--deep-verify` makes may check the identical file out with LF
-    only, purely as a function of the cloning environment's
+    sides before comparing) -- a payload zip has LF in shell, Python,
+    Markdown and YAML files since v9.13.1 but legitimately keeps the build
+    machine's line endings in other text files, while the fresh clone
+    `--deep-verify` makes follows the verifying machine's
     core.autocrlf/.gitattributes. That is not tampering. `--deep-verify` on
     its own therefore no longer reports every text file as mismatched
     purely from an EOL difference. The OLD byte-exact comparator remains
@@ -596,11 +598,12 @@ def verify_canonical_origin(manifest: dict, allow_alternate_origin: str = None) 
 
 def _normalize_eol(data: bytes) -> bytes:
     """Normalize line endings for cross-platform content comparison
-    (ISS-PAYLOAD-9.11.0-001): a Windows-built payload zip carries the
-    working tree's CRLF bytes for text files, while a fresh `git clone`
-    used by `--deep-verify` may check those same files out with LF only,
-    subject to the cloning environment's core.autocrlf/.gitattributes
-    configuration -- an EOL difference alone is not a content mismatch.
+    (ISS-PAYLOAD-9.11.0-001): a payload zip has LF in shell, Python,
+    Markdown and YAML files since v9.13.1 but keeps the build machine's line
+    endings in other text files (older Windows-built zips: in all of them),
+    while a fresh `git clone` used by `--deep-verify` follows the verifying
+    machine's core.autocrlf/.gitattributes configuration -- an EOL
+    difference alone is not a content mismatch.
     Collapses CRLF -> LF and lone CR -> LF (old Mac-style, for completeness)
     so the byte-compare focuses on actual content changes. Applied to BOTH
     sides of a compare (see `_content_matches`), so a genuine EOL-only
@@ -767,7 +770,9 @@ def main(argv=None) -> int:
     ap.add_argument("--deep-verify-strict-eol", action="store_true",
                      help="cross-check: use the OLD byte-exact --deep-verify comparator (no EOL "
                           "normalization) instead of the default EOL-normalized comparison "
-                          "(ISS-PAYLOAD-9.11.0-001). Only meaningful together with --deep-verify.")
+                          "(ISS-PAYLOAD-9.11.0-001). Only meaningful together with --deep-verify. "
+                          "It can reject a correct zip: some text files keep the line endings of the "
+                          "computer that built it.")
     ap.add_argument("--extract-to", type=Path, default=None,
                      help="if every check passes, safely extract into this directory (created if absent)")
     ap.add_argument("--allow-alternate-origin", type=str, default=None, metavar="URL",

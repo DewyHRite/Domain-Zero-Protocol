@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # Dependency Scanner Guide
 
 **Version**: 1.0.0
@@ -31,7 +31,7 @@ python scripts/dependency-scanner.py --scan --check-cycles
 python scripts/dependency-scanner.py --scan --agent-matrix
 
 # Export to JSON for external tools
-python scripts/dependency-scanner.py --scan --export dependency-graph.json
+OUT="$(mktemp -d ./deps.XXXXXXXX)" && python scripts/dependency-scanner.py --scan --export "$OUT/dependency-graph.json"
 ```
 
 ## Features
@@ -157,10 +157,10 @@ MEGUMI (38 files):
 
 ### 5. Export to JSON
 
-Export the entire dependency graph for visualization tools or custom analysis.
+Export the entire dependency graph for visualization tools or custom analysis. The export replaces an existing file with the same name, so this makes a new folder in the project for each one. The scanner refuses a path outside the project.
 
 ```bash
-python scripts/dependency-scanner.py --scan --export dependency-graph.json
+OUT="$(mktemp -d ./deps.XXXXXXXX)" && python scripts/dependency-scanner.py --scan --export "$OUT/dependency-graph.json"
 ```
 
 **JSON Structure**:
@@ -396,11 +396,13 @@ function bfs_traversal(start_node, graph):
 
 ```bash
 # Validate all dependencies of a file
-python scripts/dependency-scanner.py --scan --analyze <file> > deps.txt
-cat deps.txt | grep "→" | while read line; do
-    file=$(echo $line | cut -d' ' -f2)
-    python scripts/validate-protocol.py --check --file "$file"
-done
+# pipefail: if the scan itself fails, the whole command fails
+(
+  set -o pipefail
+  python scripts/dependency-scanner.py --scan --analyze <file> | grep "→" | while read -r _ file _; do
+    python scripts/validate-protocol.py --check --file "$file" || exit 1
+  done
+) && echo "All dependencies validated"
 ```
 
 ### With Snapshot System
@@ -458,7 +460,7 @@ Run impact analysis before modifying:
 Share dependency graph with team for architectural discussions:
 
 ```bash
-python scripts/dependency-scanner.py --scan --export team-review-deps.json
+OUT="$(mktemp -d ./deps.XXXXXXXX)" && python scripts/dependency-scanner.py --scan --export "$OUT/team-review-deps.json"
 ```
 
 ### 5. Integrate into CI/CD

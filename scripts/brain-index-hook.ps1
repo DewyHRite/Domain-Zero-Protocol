@@ -429,7 +429,20 @@ try {
     Write-CortexHookLog "index hook skipped; not inside a git repository"
     exit 0
   }
-  $Repo = $RepoRaw.Trim()
+  $Repo = [string]$RepoRaw
+  # ISS-NESTEDINSTALLROOT-9.13.1-P2-001: a DZP install can sit in a folder of another git repository, where git's top
+  # level is the outer project. When this script and the current folder share one git top level, use the install that
+  # holds it.
+  $OwnRoot = Split-Path -Parent $PSScriptRoot
+  $OwnPrefix = (git -C $OwnRoot rev-parse --show-prefix 2>$null)
+  $OwnTop = (git -C $OwnRoot rev-parse --show-toplevel 2>$null)
+  # Compared exactly, spaces and letter case included: git prints the real case of both, and on a case-sensitive disk
+  # "Client" and "client" are two projects. -ceq is not exact: it ignores some characters. The install is the folder above this script, never a path rebuilt from text.
+  if ($OwnPrefix -and $OwnTop -and [string]::Equals($OwnTop, $Repo, [StringComparison]::Ordinal)) {
+    if (Test-Path -LiteralPath (Join-Path $OwnRoot ".protocol-state/brain/brain.py")) {
+      $Repo = $OwnRoot
+    }
+  }
 
   $Resolved = Resolve-DzpPython
   if (-not $Resolved) {

@@ -173,7 +173,8 @@ def parse_marker(live: bytes) -> Optional[dict]:
             "rotated_at": m.group("at").decode()}
 
 
-_MARKER_END = b"## CONTINUE BELOW\n\n"
+# An editor on Windows can have saved a private record with CRLF line ends.
+_MARKER_END_RE = re.compile(rb"## CONTINUE BELOW\r?\n\r?\n")
 
 
 def _strip_existing_marker(data: bytes) -> bytes:
@@ -198,10 +199,10 @@ def _strip_existing_marker(data: bytes) -> bytes:
     m = MARKER_RE.search(data)
     if m is None:
         return data
-    end = data.find(_MARKER_END, m.start())
-    if end == -1:
+    end = _MARKER_END_RE.search(data, m.start())
+    if end is None:
         return data
-    return data[: m.start()] + data[end + len(_MARKER_END):]
+    return data[: m.start()] + data[end.end():]
 
 
 @dataclass(frozen=True)
@@ -402,11 +403,17 @@ def advisory_json(statuses, warnings) -> dict:
 
 LOCK_RETRIES, LOCK_DELAY_S = 3, 0.2
 REPLACE_RETRIES, REPLACE_DELAY_S = 4, 0.5  # OneDrive Errno 22 / WinError 5 class
+# Held for a whole rotation or genesis of any record, so another record's run waits for it.
+ANCHOR_LOCK_RETRIES, ANCHOR_LOCK_DELAY_S = 60, 0.25
 GIT_ADD_RETRIES, GIT_ADD_DELAY_S = 20, 0.25  # git's OWN index.lock, distinct from _anchor_lock() -- ISS-ROTATIONINDEXLOCK-9.13.0-001
 
 
 class RotationRefused(RuntimeError):
     """Preconditions not met; nothing was written."""
+
+
+class RotationNotDue(RotationRefused):
+    """The record is below its threshold: a routine skip for `rotate --all`."""
 
 
 class RotationFailed(RuntimeError):
@@ -440,7 +447,7 @@ def is_tracked(repo_root, rel: str) -> bool:
     return _run_git(repo_root, "ls-files", "--error-unmatch", "--", rel).returncode == 0
 
 
-def _run_git_add_with_retry(repo_root, add_paths) -> subprocess.CompletedProcess:
+def _run_git_add_with_retry(repo_root, add_paths, *, options=(), delay_s=None) -> subprocess.CompletedProcess:
     """`ISS-ROTATIONINDEXLOCK-9.13.0-001`: `git add` mutates the repo's
     OWN internal index and takes git's OWN `.git/index.lock` for the
     duration -- a DIFFERENT lock from this module's `record_lock()`
@@ -469,29 +476,238 @@ def _run_git_add_with_retry(repo_root, add_paths) -> subprocess.CompletedProcess
     one specific, identified transient collision class."""
     last = None
     for attempt in range(GIT_ADD_RETRIES):
-        r = _run_git(repo_root, "add", "--", *add_paths)
+        r = _run_git(repo_root, "add", *options, "--", *add_paths)
         if r.returncode == 0:
             return r
         last = r
         if b"index.lock" not in r.stderr:
             return r  # not the transient contention class -- surface immediately
         if attempt < GIT_ADD_RETRIES - 1:
-            time.sleep(GIT_ADD_DELAY_S)
+            time.sleep(GIT_ADD_DELAY_S if delay_s is None else min(GIT_ADD_DELAY_S, delay_s * 2 ** attempt))
     return last
 
 
+def _ascii_message(raw: bytes) -> str:
+    """Git's own message on one ASCII line, without its warning and hint lines."""
+    lines = [line.strip() for line in raw.decode("utf-8", "replace").splitlines()]
+    text = " ".join(line for line in lines if line and not line.startswith(("warning:", "hint:")))
+    text = re.sub(r"[\x00-\x1f\x7f]", "?", text)[:600]
+    return text.encode("ascii", "backslashreplace").decode("ascii") or "(no message)"
+
+
+def _outside_git(root: Path) -> bool:
+    """True only when `root` is in no repository at all. A repository git
+    cannot open (damaged, or owned by another user) is an error, not this."""
+    if any(os.path.lexists(p / ".git") for p in (root.resolve(), *root.resolve().parents)):
+        return False
+    try:
+        return _run_git(root, "rev-parse", "--git-dir").returncode != 0
+    except OSError:
+        return True
+
+
+def _require_own_repository(root: Path) -> None:
+    """Refuse when git skipped a damaged `.git` here and chose a repository further up: its rules and
+    index are not this project's. No repository at all is left to the caller's own git question."""
+    here = root.resolve()
+    marker = next((p for p in (here, *here.parents) if os.path.lexists(p / ".git")), None)
+    if marker is None:
+        return
+    try:
+        r = _run_git(root, "rev-parse", "--show-toplevel")
+        if r.returncode != 0 or os.path.samefile(os.fsdecode(r.stdout.rstrip(b"\r\n")), marker):
+            return
+    except OSError:
+        return  # no git binary, or an unreadable path: the next git question refuses
+    raise RotationRefused("the .git folder closest to this project is damaged, so git would use a different "
+                          "repository; nothing was changed. Repair that git repository, then run this again")
+
+
+def _repository_identity(root: Path) -> bytes:
+    """Which repository git uses for `root`: its top folder, git folder and this project's place in it. b"" when there is
+    none. Refuses when git cannot say, because two missing answers would look like the same repository."""
+    if _outside_git(root):
+        return b""
+    try:
+        r = _run_git(root, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--show-prefix")
+    except OSError as exc:
+        raise RotationRefused("git could not be run; nothing was changed. Install git or add it to PATH, "
+                              "then run this again") from exc
+    if r.returncode != 0 or not r.stdout:
+        raise RotationRefused("git could not say which repository this project belongs to; nothing was changed. "
+                              f"Git said: {_ascii_message(r.stderr)}")
+    return r.stdout
+
+
+def _require_same_repository(root: Path, before: bytes) -> None:
+    if _repository_identity(root) != before:
+        raise RotationRefused("the git repository this project belongs to changed while this run was waiting; "
+                              "nothing was changed. Check the project's .git, then run this again")
+
+
+def _branch_is_damaged(repo_root) -> bool:
+    """For a repository in which HEAD names no commit: a new one has a branch name and no file for it yet. A branch file
+    that was deleted looks the same as a new repository, and git cannot tell the two apart either."""
+    branch = _run_git(repo_root, "symbolic-ref", "-q", "HEAD")
+    if branch.returncode != 0:
+        return True
+    path = _run_git(repo_root, "rev-parse", "--git-path", os.fsdecode(branch.stdout.rstrip(b"\n")))
+    return path.returncode != 0 or os.path.isfile(os.path.join(repo_root, os.fsdecode(path.stdout.rstrip(b"\n"))))
+
+
+def git_history_state(repo_root, rel: str) -> str:
+    """Whether git holds `rel`: "committed" (in HEAD), "staged" (only in the index) or "untracked". Raises
+    RotationRefused when git cannot say."""
+    def listed(*args) -> bool:
+        try:
+            r = _run_git(repo_root, *args, "--", rel)
+        except OSError as exc:
+            raise RotationRefused("git could not be run; nothing was changed. Install git or add it to PATH, "
+                                  "then run this again") from exc
+        if r.returncode != 0:
+            raise RotationRefused(f"git could not say whether {rel} is in its history; nothing was changed. "
+                                  f"Git said: {_ascii_message(r.stderr)}")
+        return bool(r.stdout)
+
+    in_index = listed("ls-files", "-z")
+    head = [_run_git(repo_root, "rev-parse", "--verify", "--quiet", name).returncode for name in ("HEAD", "HEAD^{commit}")]
+    has_commit = head[1] == 0
+    # Both 1 means there is no commit yet, or a damaged branch file.
+    if not has_commit and (head != [1, 1] or _branch_is_damaged(repo_root)):
+        raise RotationRefused(f"git could not read the last commit, so it could not say whether {rel} is in it; nothing "
+                              "was changed. Repair the git repository (`git fsck`), then run this again")
+    if has_commit and listed("ls-tree", "-r", "-z", "--name-only", "HEAD"):
+        return "committed"
+    return "staged" if in_index else "untracked"
+
+
+def domain_chain_note(repo_root) -> str:
+    """One line on what backs the domain record's chain, which depends on whether this project commits it. The commit guard
+    compares with HEAD, so a chain that is only staged is not protected yet."""
+    try:
+        state = git_history_state(repo_root, f"{ARCHIVE_DIRS['domain-record']}/chain.jsonl")
+    except RotationRefused:
+        state = "unknown"
+    return "domain-record chain: " + {
+        "committed": "disk proof here + git check at commit",
+        "staged": "disk-only proof until it is committed (staged, not in a commit yet)",
+        "untracked": "disk-only proof (untracked, no git backing)",
+        "unknown": "disk-only proof (git could not say whether it is committed)",
+    }[state]
+
+
+def _require_history_agrees(root: Path, key: str, rel: str, tracked: bool) -> None:
+    """A record that is private while its archive history is in git cannot be rotated: the new link would be left out of
+    the commit that needs it, and the committed anchor would name a link nobody else has."""
+    if tracked:
+        return
+    folder = archive_dir_for_record(key)
+    for name in (f"{folder}/chain.jsonl", folder):
+        state = git_history_state(root, name)
+        if state != "untracked":
+            raise RotationRefused(f"{rel} is not in git, but its archive history is ({name}: {state}); nothing was "
+                                  "changed. Add the record to git and set `tracked: true` for it under "
+                                  "record_rotation.records in protocol.config.yaml, then run this again"
+                                  + (f". If the history was only added by mistake, `git rm -r --cached -f -- {name}` takes it "
+                                     "out again and leaves the file on disk" if state == "staged" else ""))
+
+
+def _require_single_name(root: Path, rel: str) -> None:
+    """Asked before the first change: the append refuses a chain file with a second name, but by then an archive exists."""
+    try:
+        names = os.lstat(root / rel).st_nlink
+    except FileNotFoundError:
+        return
+    if names > 1:
+        raise RotationRefused(f"{rel} is a hard link to another file; nothing was changed. Replace it with a separate copy")
+
+
+def _partly_done(exc: BaseException, key: str, done: list, **kw) -> "RotationFailed":
+    """An error after the first change. It must name what changed, never repeat "nothing was changed"."""
+    reason = re.sub(r"[;,]? ?nothing was changed\.?", "", str(exc)).strip()
+    return RotationFailed(f"{reason} -- PARTLY DONE for {key}: {'; '.join(done)}. The live record was not changed. "
+                          "Run `dzp-rotate.py verify` before anything else", **kw)
+
+
+def _require_tracking(root: Path, rel: str, declared: bool) -> bool:
+    """REQ-26: the config's `tracked` flag must match git. A git error is not an answer."""
+    try:
+        r = _run_git(root, "ls-files", "--error-unmatch", "--", rel)
+    except OSError as exc:
+        raise RotationRefused("git could not be run; nothing was changed. Install git or add it to PATH, "
+                              "then run this again") from exc
+    if r.returncode not in (0, 1):
+        raise RotationRefused(f"git could not say whether {rel} is tracked; nothing was changed. Git said: "
+                              f"{_ascii_message(r.stderr)}. Rotation needs a working git repository")
+    actual = r.returncode == 0
+    if actual != declared:
+        raise RotationRefused(f"config declares tracked={declared} for {rel} but git ls-files says {actual}; "
+                              "nothing was changed")
+    return actual
+
+
+def require_git_accepts(root: Path, paths) -> None:
+    """ISS-ROTATEIGNOREDARCHIVE-9.13.1-P2-001: ask git, before the first write,
+    whether it would stage exactly `paths`; raise RotationRefused if not.
+
+    `check-ignore` is not the same question: it passes a tracked file inside an
+    ignored folder, which `git add` then refuses. The dry run gives git's own
+    answer for that and for files that do not exist yet, and leaves the index
+    alone. It takes index.lock, so a stale lock is refused here too. It has one
+    blind spot, a missing file outside a sparse checkout, so ask that as well."""
+    paths = list(paths)
+    problem = None
+    ignored = False
+    try:
+        r = _run_git_add_with_retry(root, paths, options=("--dry-run", "--ignore-missing"), delay_s=0.05)
+        if r.returncode != 0:
+            problem, ignored = _ascii_message(r.stderr), b".gitignore" in r.stderr
+        else:
+            sparse = _run_git(root, "config", "--bool", "core.sparseCheckout")
+            if sparse.returncode not in (0, 1):  # 1 = not set
+                problem = _ascii_message(sparse.stderr)
+            elif sparse.stdout.strip() == b"true":
+                prefix = _run_git(root, "rev-parse", "--show-prefix")
+                wanted = [prefix.stdout.rstrip(b"\r\n") + p.encode("utf-8") for p in paths]
+                r = prefix if prefix.returncode != 0 else subprocess.run(
+                    ["git", "sparse-checkout", "check-rules", "-z"], cwd=str(root),
+                    input=b"".join(p + b"\0" for p in wanted), capture_output=True)
+                if r.returncode != 0:
+                    problem = _ascii_message(r.stderr)
+                elif set(wanted) - set(r.stdout.split(b"\0")):
+                    problem = "a path is outside this repository's sparse checkout; add its folder with git sparse-checkout add"
+    except OSError as exc:
+        problem = f"git could not be run ({type(exc).__name__}); install git or add it to PATH"
+    if problem is None:
+        return
+    fix = ("Add an exception for these files in .gitignore, then run this again. An exception has no effect "
+           "while a parent folder is ignored, so un-ignore the folder first." if ignored
+           else "Rotation needs a working git repository. Fix the problem git names, then run this again.")
+    names = ", ".join(paths).encode("ascii", "backslashreplace").decode("ascii")
+    raise RotationRefused(f"git will not stage {names}; nothing was changed. Git said: {problem}. {fix}")
+
+
+# `./` makes git read the path from `repo_root`, like `ls-files` and `add` do. Without it the path starts at the top of
+# the repository, so a project in a subfolder would be compared with the outer project's file of the same name.
 def git_head_bytes(repo_root, rel: str) -> Optional[bytes]:
-    r = _run_git(repo_root, "show", f"HEAD:{rel}")
-    return r.stdout if r.returncode == 0 else None
+    """The committed bytes of `rel`, or None when it is really not in HEAD (or there is no repository or commit).
+    Raises RotationRefused when git lists it but cannot read it, or cannot answer: that is not an absence."""
+    if _outside_git(Path(repo_root)) or git_history_state(repo_root, rel) != "committed":
+        return None
+    r = _run_git(repo_root, "show", f"HEAD:./{rel}")
+    if r.returncode != 0:
+        raise RotationRefused(f"git could not read the committed {rel}; nothing was changed. Repair the git repository "
+                              f"(`git fsck`), then run this again. Git said: {_ascii_message(r.stderr)}")
+    return r.stdout
 
 
 def git_index_bytes(repo_root, rel: str) -> Optional[bytes]:
-    r = _run_git(repo_root, "show", f":{rel}")
+    r = _run_git(repo_root, "show", f":./{rel}")
     return r.stdout if r.returncode == 0 else None
 
 
 def git_blob_sha(repo_root, rel: str) -> Optional[str]:
-    r = _run_git(repo_root, "rev-parse", f"HEAD:{rel}")
+    r = _run_git(repo_root, "rev-parse", f"HEAD:./{rel}")
     return r.stdout.decode().strip() if r.returncode == 0 else None
 
 
@@ -587,7 +803,7 @@ def _anchor_lock(repo_root):
     fh = os.fdopen(fd, "r+", encoding="utf-8")
     acquired = False
     try:
-        for attempt in range(LOCK_RETRIES):
+        for attempt in range(ANCHOR_LOCK_RETRIES):
             try:
                 if os.name == "nt":
                     import msvcrt
@@ -599,10 +815,10 @@ def _anchor_lock(repo_root):
                 acquired = True
                 break
             except (IOError, OSError):
-                if attempt < LOCK_RETRIES - 1:
-                    time.sleep(LOCK_DELAY_S)
+                if attempt < ANCHOR_LOCK_RETRIES - 1:
+                    time.sleep(ANCHOR_LOCK_DELAY_S)
         if not acquired:
-            raise RotationRefused(f"rotation-anchor update in progress (lock {lock_path})")
+            raise RotationRefused(f"another rotation is in progress (lock {lock_path}); nothing was changed")
         fh.seek(0); fh.truncate(); fh.write(f"{os.getpid()}\n"); fh.flush()
         yield
     finally:
@@ -723,6 +939,15 @@ def _safe_open_fd(path: Path, *, os_flags: int, exclusive: bool = False, mode: i
         if stat.S_ISLNK(disk_stat.st_mode) or (opened_stat.st_dev, opened_stat.st_ino) != (disk_stat.st_dev, disk_stat.st_ino):
             os.close(fd)
             raise _collision("identity mismatch after open")
+    # A hard link is a second name for the same file: writing a lock that is one would write into, say,
+    # the live record. Checked on the open descriptor, before the caller truncates or appends anything.
+    opened = os.fstat(fd)
+    if not stat.S_ISREG(opened.st_mode):
+        os.close(fd)
+        raise _collision("is not a regular file")
+    if os_flags & (os.O_WRONLY | os.O_RDWR) and opened.st_nlink > 1:
+        os.close(fd)
+        raise _collision("is a hard link to another file; nothing was changed. Replace it with a separate copy")
     return fd
 
 
@@ -841,16 +1066,15 @@ def _update_tracked_anchor(root: Path, key: str, seq: int, tail_sha256: str) -> 
     Reuses the SAME hardened primitives every other sidecar in this module
     already uses (`assert_no_symlinks` + `_write_atomic`, which itself goes
     through `_safe_open_fd`) -- no fourth parallel I/O mechanism, per this
-    task's own scope instruction. Locked via `_anchor_lock()` (not
+    task's own scope instruction. THE CALLER HOLDS `_anchor_lock()` (not only
     `record_lock()`, which is per-record and does not cover this shared
-    file) for the whole read-modify-write, closing the lost-update race a
-    naive unlocked merge would have between two DIFFERENT records rotating
-    concurrently."""
-    with _anchor_lock(root):
-        assert_no_symlinks(root, ANCHOR_REL)
-        obj = _load_anchor_for_merge(root)
-        obj["records"][key] = {"seq": seq, "tail_sha256": tail_sha256}
-        _write_atomic(root / ANCHOR_REL, (json.dumps(obj, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8"))
+    file), taken after its record lock and before its first write. That closes
+    the lost-update race between two DIFFERENT records rotating concurrently,
+    and a busy lock refuses before anything has changed."""
+    assert_no_symlinks(root, ANCHOR_REL)
+    obj = _load_anchor_for_merge(root)
+    obj["records"][key] = {"seq": seq, "tail_sha256": tail_sha256}
+    _write_atomic(root / ANCHOR_REL, (json.dumps(obj, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8"))
     return ANCHOR_REL
 
 
@@ -910,6 +1134,16 @@ def read_chain(repo_root, key: str):
     return data, parse_chain(data)
 
 
+def _chain_tail_hash(chain_bytes: bytes, chain_rel: str) -> Optional[str]:
+    """What the next link must name as its predecessor: the last row parse_chain() reads, whatever blank lines follow
+    it. Asked before the first change, because a row added after a missing line end would join the last one."""
+    if chain_bytes and not chain_bytes.endswith(b"\n"):
+        raise RotationRefused(f"{chain_rel} does not end with a line end, so a new link would run into the last one; "
+                              "nothing was changed. Add a line end at the end of that file, then run this again")
+    rows = [row for row in chain_bytes.split(b"\n") if row.strip()]
+    return sha256_hex(rows[-1] + b"\n") if rows else None
+
+
 def _append_chain_line(root: Path, chain_rel: str, line: bytes) -> None:
     """SEC-RECORDROTATION-9.13.0-018 (A9.17): `chain.jsonl` sits at a FIXED,
     predictable path just like `.rotation.lock` -- `assert_no_symlinks` is
@@ -946,6 +1180,41 @@ def _siem(event_type: str, severity: str, repo_root, **kw) -> None:
         pass  # fail-soft (SIEM design s5.4)
 
 
+# The one chain problem that must not block a commit: rotate() asks for the commit first when the record has new entries.
+UNFINISHED_ROTATION = "unfinished_rotation"
+
+
+def chain_advice(problem: "ChainProblem", problems: list) -> str:
+    """What to do about an archive that no link names, to print after it. Never part of `detail`, which readers compare
+    with a bare file name. With another problem in the same record the link itself may have been removed, and genesis
+    would then write a second history."""
+    if problem.kind != "orphan_archive":
+        return ""
+    if any(p.key == problem.key and p.kind != "orphan_archive" for p in problems):
+        return (" (no link names this archive; fix this record's other problems first and don't run genesis: "
+                "see docs/guides/RECORD_ROTATION.md)")
+    return " (no link names this archive; run `python scripts/dzp-rotate.py genesis`, then commit what it changed)"
+
+
+def _unreplaced_rotation(root: Path, key: str, links: list, live: bytes) -> Optional[ChainLink]:
+    """The last rotation, if it stopped before it replaced the live record, for example because a sync tool held the
+    file. The record then still begins with everything that was archived, whichever line ends a checkout gave it."""
+    last = next((link for link in reversed(links) if not link.genesis), None)
+    if last is None:
+        return None
+    marker = parse_marker(live)
+    if marker is not None and marker["seq"] == last.seq:
+        return None
+    try:
+        archived = _safe_read_optional(root / archive_dir_for_record(key) / last.archive_file)
+    except (RotationRefused, OSError):  # a link, or a folder in its place: verify_on_disk() names it
+        return None
+    if (archived is None or sha256_hex(archived) != last.archive_sha256
+            or not _strip_cr(live).startswith(_strip_cr(archived))):
+        return None
+    return last
+
+
 def rotate(repo_root, key: str, *, reason: str = "threshold", force: bool = False,
            confirm_irreversible: bool = False, install_id: Optional[str] = None,
            fire_post_rotation: bool = True, now: Optional[str] = None) -> RotateResult:
@@ -959,19 +1228,39 @@ def rotate(repo_root, key: str, *, reason: str = "threshold", force: bool = Fals
     rel, adir = rec["path"], archive_dir_for_record(key)
     live = root / rel
     if not live.is_file():
-        raise RotationRefused(f"{rel} not found")
+        raise RotationNotDue(f"{rel} not found")
     assert_no_symlinks(root, rel, adir)  # REQ-4: live tree + archive dir, before ANY write
-    actually_tracked = is_tracked(root, rel)
-    if actually_tracked != bool(rec["tracked"]):  # REQ-26
-        raise RotationRefused(f"config declares tracked={rec['tracked']} for {rel} but git ls-files says {actually_tracked}")
     status = {s.key: s for s in advisory(root, cfg)}[key]
     if not status.due and not force:
-        raise RotationRefused(f"{rel} is not due ({status.bytes} < {status.threshold_bytes} bytes); use --force --confirm-irreversible")
+        raise RotationNotDue(f"{rel} is not due ({status.bytes} < {status.threshold_bytes} bytes); use --force --confirm-irreversible")
     if force and not confirm_irreversible:  # REQ-9
         raise RotationRefused("--force requires confirm_irreversible: rotation is irreversible")
-    with record_lock(root, key):
+    repository = _repository_identity(root)
+    _require_own_repository(root)
+    actually_tracked = _require_tracking(root, rel, bool(rec["tracked"]))
+    _require_history_agrees(root, key, rel, actually_tracked)
+    ts = _utc_now_iso(now)
+    archive_file = f"{key}-{ts.replace('-', '').replace(':', '').replace('T', '-')}.md"  # <key>-YYYYMMDD-HHMMSSZ.md
+    archive_rel = safe_archive_relpath(rec, archive_file)
+    # The exact list step 7 stages. ANCHOR_REL is there for EVERY record,
+    # unlike the record's own archive/chain/live paths: it is always tracked
+    # (SEC-RECORDROTATION-9.13.0-019, A9.18), which is the entire point for an
+    # untracked record like domain-record. That record's own ignored paths are
+    # deliberately not in the list and not checked.
+    add_paths = [archive_rel, f"{adir}/chain.jsonl", rel, ANCHOR_REL] if actually_tracked else [ANCHOR_REL]
+    require_git_accepts(root, add_paths)
+    try:
+        links_before = len(read_chain(root, key)[1])
+    except ChainError:
+        links_before = None  # reported by the read under the lock
+    with record_lock(root, key), _anchor_lock(root):
         # step 1
         data = live.read_bytes()
+        chain_bytes, links = read_chain(root, key)
+        # Another run may have rotated it while this one waited. The size alone does not show that when the
+        # header and marker are themselves over a small threshold.
+        if not force and (len(data) < status.threshold_bytes or len(links) != links_before):
+            raise RotationNotDue(f"{rel} is no longer due; another run rotated it first")
         pre_blob = None
         if actually_tracked:
             head, index = git_head_bytes(root, rel), git_index_bytes(root, rel)
@@ -1022,67 +1311,104 @@ def rotate(repo_root, key: str, *, reason: str = "threshold", force: bool = Fals
             # EOL-only scenario this row exists to fix.
             data = head
         pre_sha = sha256_hex(data)
-        chain_bytes, links = read_chain(root, key)
         seq = len(links) + 1
-        ts = _utc_now_iso(now)
-        archive_file = f"{key}-{ts.replace('-', '').replace(':', '').replace('T', '-')}.md"  # <key>-YYYYMMDD-HHMMSSZ.md
-        archive_rel = safe_archive_relpath(rec, archive_file)
+        chain_rel = f"{adir}/chain.jsonl"
+        unreplaced = _unreplaced_rotation(root, key, links, data)
+        # Finish that rotation instead of adding a link, if nothing was written to the record since.
+        finish = unreplaced if unreplaced is not None and unreplaced is links[-1] and unreplaced.archive_sha256 == pre_sha else None
+        if actually_tracked:
+            # The commit check accepts one new link per commit, together with the shorter record.
+            committed = _strip_cr(git_head_bytes(root, chain_rel) or b"")
+            if not _strip_cr(chain_bytes).startswith(committed):
+                raise RotationRefused(f"{chain_rel} no longer begins with the history that was committed; nothing was changed. "
+                                      "Don't commit it. Compare it with `git diff HEAD`, and restore the committed lines")
+            if _strip_cr(chain_bytes) == committed:
+                finish = None  # its link is already in a commit, so the shorter record needs a new one
+            elif finish is None or _strip_cr(chain_bytes) != committed + chain_line(finish):
+                raise RotationRefused(f"{chain_rel} has changes that are not committed, and one commit can hold only one new "
+                                      f"link; nothing was changed. Commit {adir} and {ANCHOR_REL}, then run this again")
+        if finish is not None:
+            seq, archive_file = finish.seq, finish.archive_file
+            archive_rel = safe_archive_relpath(rec, archive_file)
+            add_paths = [archive_rel, chain_rel, rel, ANCHOR_REL] if actually_tracked else [ANCHOR_REL]
         archive_path = root / archive_rel
-        if archive_path.exists():
+        if finish is None and archive_path.exists():
             raise RotationRefused(f"archive {archive_rel} already exists")
-        # step 3
-        _write_atomic(archive_path, data)
-        if sha256_hex(archive_path.read_bytes()) != pre_sha:
-            archive_path.unlink(missing_ok=True)
-            raise RotationFailed("archive hash != source hash after copy", transient=False)
+        # Everything that can still refuse, asked again with both locks held: git's state may have
+        # changed while this run waited.
+        _load_anchor_for_merge(root)
+        _require_same_repository(root, repository)
+        _require_own_repository(root)
+        _require_tracking(root, rel, actually_tracked)
+        _require_history_agrees(root, key, rel, actually_tracked)
+        require_git_accepts(root, add_paths)
+        _require_single_name(root, f"{adir}/chain.jsonl")
+        prev_hash = _chain_tail_hash(chain_bytes, f"{adir}/chain.jsonl")
+        # Step 6 checks the whole record again after the change, so a problem that is already there would stop this
+        # run half way, for example an archive from before chains existed.
+        problems = [p for p in verify_on_disk(root, cfg)
+                    if p.key == key and p.kind != UNFINISHED_ROTATION]
+        if problems:
+            fix = (" Run `python scripts/dzp-rotate.py genesis` first and commit what it changed." if any(p.kind == "orphan_archive" for p in problems)
+                   else " Run `dzp-rotate.py verify` for the full list.")
+            raise RotationRefused("this record's history already has a problem; nothing was changed: "
+                                  + "; ".join(f"{p.kind}: {p.detail}" for p in problems) + "." + fix)
         header_source = _strip_existing_marker(data)
-        link = ChainLink(schema=CHAIN_SCHEMA, seq=seq, record=key, rotated_at_utc=ts, archive_file=archive_file,
-                         archive_sha256=pre_sha, pre_rotation_bytes=len(data), pre_rotation_git_blob=pre_blob,
-                         live_header_sha256=sha256_hex(preserved_header(header_source)),
-                         prev_link_sha256=(sha256_hex(chain_bytes.rsplit(b"\n", 2)[-2] + b"\n") if links else None),
-                         install_id=install_id or resolve_install_id(root), engine_version=ENGINE_VERSION,
-                         reason=sanitise_reason(f"forced:{reason}" if force else reason), genesis=False)
-        # step 4
-        _append_chain_line(root, f"{adir}/chain.jsonl", chain_line(link))
+        if finish is not None:
+            link, done = finish, [f"link {seq} and its archive {archive_rel} are there from the run that stopped"]
+        else:
+            # step 3
+            _write_atomic(archive_path, data)
+            if sha256_hex(archive_path.read_bytes()) != pre_sha:
+                archive_path.unlink(missing_ok=True)
+                raise RotationFailed("archive hash != source hash after copy", transient=False)
+            link = ChainLink(schema=CHAIN_SCHEMA, seq=seq, record=key, rotated_at_utc=ts, archive_file=archive_file,
+                             archive_sha256=pre_sha, pre_rotation_bytes=len(data), pre_rotation_git_blob=pre_blob,
+                             live_header_sha256=sha256_hex(preserved_header(header_source)),
+                             prev_link_sha256=prev_hash,
+                             install_id=install_id or resolve_install_id(root), engine_version=ENGINE_VERSION,
+                             reason=sanitise_reason(f"forced:{reason}" if force else reason), genesis=False)
+            # step 4
+            done = [f"the archive {archive_rel} was written (sha256 {pre_sha})"]
+            try:
+                _append_chain_line(root, f"{adir}/chain.jsonl", chain_line(link))
+            except (RotationRefused, RotationFailed, ChainError, OSError) as exc:
+                raise _partly_done(exc, key, done, archive_path=archive_path, archive_sha256=pre_sha) from exc
+            done.append(f"link {seq} was added to {adir}/chain.jsonl")
         # step 4b: SEC-RECORDROTATION-9.13.0-019 interim tracked anchor (A9.18).
         # Runs right after the chain append succeeds -- the anchor attests
         # CHAIN state, which is now genuinely durable, independent of whether
-        # the live-marker rewrite below (step 5) also succeeds. Not wrapped
-        # in a try/except: like every other write primitive in this module,
-        # a failure here raises RotationFailed and propagates loudly (the
-        # chain link itself is not lost -- rotate() is not idempotent-replay
-        # safe in general, but a retried rotate() call for the SAME record
-        # would see the new chain tail and simply be "not due" again until
-        # the next threshold, while the operator fixes the anchor write
-        # failure and re-runs `dzp-rotate.py verify` to confirm before
-        # committing).
-        anchor_rel = _update_tracked_anchor(root, key, link.seq, sha256_hex(chain_line(link)))
+        # the live-marker rewrite below (step 5) also succeeds. A failure here
+        # or in step 5 raises RotationFailed; the next run for this record sees
+        # that the live file was never replaced and finishes this same link.
+        try:
+            _update_tracked_anchor(root, key, link.seq, sha256_hex(chain_line(link)))
+        except (RotationRefused, RotationFailed, OSError) as exc:
+            raise _partly_done(exc, key, done, archive_path=archive_path, archive_sha256=pre_sha) from exc
         # step 5
         try:
             _write_atomic(live, preserved_header(header_source) + format_marker(link))
-        except RotationFailed as exc:
+        except (RotationRefused, RotationFailed, OSError) as exc:
             raise RotationFailed(f"{exc} -- ARCHIVE IS SAFE at {archive_rel} (sha256 {pre_sha}); chain link {seq} written; "
-                                 "the live file was NOT replaced", archive_path=archive_path, archive_sha256=pre_sha,
-                                 transient=exc.transient) from exc
+                                 "the live file was NOT replaced. Run the same command again to finish",
+                                 archive_path=archive_path, archive_sha256=pre_sha,
+                                 transient=getattr(exc, "transient", True)) from exc
         # step 6
         problems = [p for p in verify_on_disk(root, cfg) if p.key == key]
         if problems:
             raise RotationFailed("post-rotation on-disk verification failed: " + "; ".join(f"{p.kind}: {p.detail}" for p in problems),
                                  archive_path=archive_path, archive_sha256=pre_sha)
-        # step 7 (stage only -- never commit, REQ-12). SEC-RECORDROTATION-
-        # 9.13.0-019 (A9.18): `anchor_rel` is staged UNCONDITIONALLY, unlike
-        # the record's own archive/chain/live paths -- it is ALWAYS tracked
-        # regardless of `actually_tracked` (that is the entire point for an
-        # untracked record like domain-record: this is the one output that
-        # DOES get git backing when nothing else about that record does).
-        add_paths = [archive_rel, f"{adir}/chain.jsonl", rel, anchor_rel] if actually_tracked else [anchor_rel]
+        # step 7 (stage only -- never commit, REQ-12): the list git accepted
+        # in the dry run.
         # ISS-ROTATIONINDEXLOCK-9.13.0-001: retrying wrapper, not a bare
         # `_run_git` call -- see `_run_git_add_with_retry()` docstring for
         # why this specific step needs its own transient-collision
         # handling on top of `record_lock()`/`_anchor_lock()`.
         r = _run_git_add_with_retry(root, add_paths)
         if r.returncode != 0:
-            raise RotationFailed("git add failed: " + r.stderr.decode(errors="replace"), archive_path=archive_path, archive_sha256=pre_sha)
+            raise RotationFailed("the rotation is complete on disk, but git add failed: " + r.stderr.decode(errors="replace").strip()
+                                 + ". Fix that, then run: git add -- " + " ".join(add_paths),
+                                 archive_path=archive_path, archive_sha256=pre_sha)
         staged = add_paths
     if force:
         _siem("system.rotation_forced", "warning", root, outcome="allowed")
@@ -1176,7 +1502,11 @@ def verify_tracked_anchor(repo_root, key: str, chain_bytes: bytes) -> Optional["
     re-serialization via `chain_line()` of the parsed dataclass, to avoid any
     risk of a round-trip fidelity gap between what was actually written to
     disk and what gets compared here."""
-    head_bytes = git_head_bytes(repo_root, ANCHOR_REL)
+    try:
+        head_bytes = git_head_bytes(repo_root, ANCHOR_REL)
+    except (RotationRefused, OSError) as exc:
+        reason = re.sub(r"; nothing was changed", "", str(exc))
+        return ChainProblem(key, "anchor_unreadable", f"the committed anchor could not be checked: {reason}")
     if head_bytes is None:
         return None  # ANCHOR_REL itself never committed at all -- nothing to check yet
     try:
@@ -1214,7 +1544,11 @@ def verify_on_disk(repo_root, cfg: Optional[RotationConfig] = None) -> list:
     documented `ChainProblem` kind-set drifted from what this function
     actually emits. The AUTHORITATIVE kind-set, as implemented and tested, is:
     `chain_parse, archive_missing, archive_hash, orphan_archive,
-    marker_mismatch, symlink`. `legacy_metadata_drift` is intentionally NOT
+    marker_mismatch, unfinished_rotation, symlink`. `unfinished_rotation` is a
+    marker that is behind the chain while the live record still begins with
+    everything the last archive holds, so a commit is allowed and the next
+    rotate() finishes the work. A restored older copy of a private record looks
+    the same, and there later entries can be gone. `legacy_metadata_drift` is intentionally NOT
     implemented -- no concrete detection behavior for it was ever specified
     anywhere in the plan's Step 1/Step 3 text, and it is harmless once a
     legacy `.rotation-metadata.json` file is superseded (chain.jsonl remains
@@ -1223,10 +1557,11 @@ def verify_on_disk(repo_root, cfg: Optional[RotationConfig] = None) -> list:
     documented replacement in this row's kind-set going forward.
 
     SEC-RECORDROTATION-9.13.0-019 (A9.18): the kind-set above is now
-    EXTENDED, not replaced, by three anchor-related kinds emitted by
+    EXTENDED, not replaced, by the anchor-related kinds emitted by
     `verify_tracked_anchor()` (called once per key, right after a
     successful chain parse, below): `anchor_regression`, `anchor_mismatch`,
-    `anchor_corrupt`. This keeps the SEC-RECORDROTATION-9.13.0-009 discipline
+    `anchor_corrupt`. A fourth, `anchor_unreadable`, means git could not
+    say or could not read it, which is not the same as no anchor. This keeps the SEC-RECORDROTATION-9.13.0-009 discipline
     intact going forward -- the kind-set documented here must always equal
     the kind-set actually emitted; any future kind added to either function
     must update this docstring in the same change."""
@@ -1253,11 +1588,17 @@ def verify_on_disk(repo_root, cfg: Optional[RotationConfig] = None) -> list:
             problems.append(anchor_problem)
         chained = set()
         for link in links:
-            p = adir / link.archive_file
             chained.add(link.archive_file)
-            if not p.is_file():
+            try:
+                archived = _safe_read_optional(adir / link.archive_file)
+            except RotationRefused as exc:
+                problems.append(ChainProblem(key, "symlink", f"seq {link.seq}: {exc}"))
+                continue
+            except OSError:  # a folder in its place, or unreadable
+                archived = None
+            if archived is None:
                 problems.append(ChainProblem(key, "archive_missing", f"seq {link.seq}: {link.archive_file}"))
-            elif sha256_hex(p.read_bytes()) != link.archive_sha256:
+            elif sha256_hex(archived) != link.archive_sha256:
                 problems.append(ChainProblem(key, "archive_hash", f"seq {link.seq}: {link.archive_file}"))
         if adir.is_dir():
             for f in adir.glob(f"{key}-*.md"):
@@ -1265,10 +1606,41 @@ def verify_on_disk(repo_root, cfg: Optional[RotationConfig] = None) -> list:
                     problems.append(ChainProblem(key, "orphan_archive", f.name))
         live = root / rec["path"]
         if live.is_file():
-            marker = parse_marker(live.read_bytes())
-            if marker is not None and links and (marker["seq"] != links[-1].seq or marker["archive_sha256"] != links[-1].archive_sha256):
-                problems.append(ChainProblem(key, "marker_mismatch", f"live marker seq {marker['seq']} vs tail {links[-1].seq}"))
+            live_bytes = live.read_bytes()
+            marker = parse_marker(live_bytes)
+            if marker is not None and links:
+                # Only a rotation writes the marker. genesis() may add older archives after one, and leaves it alone.
+                last = next((link for link in reversed(links) if not link.genesis), links[-1])
+                if marker["seq"] != last.seq or marker["archive_sha256"] != last.archive_sha256:
+                    detail = f"live marker seq {marker['seq']} vs last rotation {last.seq}"
+                    if _unreplaced_rotation(root, key, links, live_bytes) is not None:
+                        problems.append(ChainProblem(key, UNFINISHED_ROTATION, detail + " (the record still holds everything in "
+                                                     "the last archive, so that rotation probably stopped before it finished: run rotate "
+                                                     "again. If it had finished, an older copy was put back: look for newer entries first)"))
+                    else:
+                        problems.append(ChainProblem(key, "marker_mismatch", detail))
     return problems
+
+
+def _genesis_candidates(adir: Path, key: str) -> list:
+    """Read-only scan: (path_on_disk, target_name, legacy_name) per archive.
+    Legacy names (no trailing Z) keep their name until genesis has decided."""
+    candidates = []
+    for f in sorted(adir.glob(f"{key}-*.md")):
+        m = re.match(rf"^{re.escape(key)}-(\d{{8}}-\d{{6}})(Z)?\.md$", f.name)
+        if not m:
+            continue
+        entry = os.lstat(f)
+        if not stat.S_ISREG(entry.st_mode) or entry.st_nlink > 1:
+            raise RotationRefused(f"archive {f.name} is a link or not a regular file; nothing was changed. "
+                                  "Replace it with the archive itself")
+        target = f.name if m.group(2) else f"{key}-{m.group(1)}Z.md"
+        candidates.append((f, target, f.name))
+    for f, target, _ in candidates:
+        destination = adir / target
+        if f.name != target and (destination.exists() or destination.is_symlink()):
+            raise RotationRefused(f"genesis archive filename collision: {f.name} and {target}")
+    return candidates
 
 
 def genesis(repo_root, key: str, *, accept_disk_hash: bool = False, install_id: Optional[str] = None) -> list:
@@ -1334,7 +1706,31 @@ def genesis(repo_root, key: str, *, accept_disk_hash: bool = False, install_id: 
     # REQ-4 (Station-3 F-1) + SEC-RECORDROTATION-9.13.0-020: the archive dir
     # AND this sidecar's own final path, both checked before any read/write.
     assert_no_symlinks(root, adir_rel, meta_rel)
-    with record_lock(root, key):  # SEC-RECORDROTATION-9.13.0-008: same per-record lock as rotate()
+    # ISS-ROTATEIGNOREDARCHIVE-9.13.1-P2-001: genesis does not stage, but its
+    # user is told to. Ask git about the FINAL archive names before the lock
+    # and any write, so an anchor cannot be committed without its chain. Outside
+    # a repository there is nothing to commit, and genesis never touches the
+    # live record, so back-filling there keeps working.
+    try:
+        chained = {l.archive_file for l in read_chain(root, key)[1]}
+    except ChainError:
+        chained = set()  # reported by the read under the lock
+    checked = {target for _, target, _ in _genesis_candidates(adir, key)} - chained
+
+    def ask_git() -> None:
+        if not checked or _outside_git(root):
+            return
+        _require_own_repository(root)
+        rec = load_rotation_config(root).records.get(key)
+        if rec is not None:
+            _require_history_agrees(root, key, rec["path"], _require_tracking(root, rec["path"], bool(rec["tracked"])))
+        own = [f"{adir_rel}/{name}" for name in sorted(checked)] + [f"{adir_rel}/chain.jsonl"]
+        require_git_accepts(root, (own if rec is None or rec["tracked"] else []) + [ANCHOR_REL])
+
+    repository = _repository_identity(root) if checked else b""
+    ask_git()
+    # SEC-RECORDROTATION-9.13.0-008: the same locks as rotate(), in the same order
+    with record_lock(root, key), _anchor_lock(root):
         recorded = {}
         meta_obj: Optional[dict] = None
         meta_bytes = _safe_read_optional(meta_path)
@@ -1348,25 +1744,21 @@ def genesis(repo_root, key: str, *, accept_disk_hash: bool = False, install_id: 
         # Station-3 F-2: SCAN phase is read-only. Legacy names (no trailing Z) are only
         # renamed inside the write branch below, after the mismatch decision -- a refused
         # genesis leaves every filename and byte exactly as it found them.
-        candidates = []  # (path_on_disk, target_name, legacy_name)
-        for f in sorted(adir.glob(f"{key}-*.md")):
-            m = re.match(rf"^{re.escape(key)}-(\d{{8}}-\d{{6}})(Z)?\.md$", f.name)
-            if not m:
-                continue
-            target = f.name if m.group(2) else f"{key}-{m.group(1)}Z.md"
-            candidates.append((f, target, f.name))
-        for f, target, _ in candidates:
-            destination = adir / target
-            if f.name != target and (destination.exists() or destination.is_symlink()):
-                raise RotationRefused(f"genesis archive filename collision: {f.name} and {target}")
+        candidates = _genesis_candidates(adir, key)
         chain_bytes, links = read_chain(root, key)
         already = {l.archive_file for l in links}
+        if {target for _, target, _ in candidates} - already - checked:
+            raise RotationRefused("the archive folder changed while genesis was starting; no archive or chain "
+                                  "file was changed. Run genesis again")
         # Decide EVERYTHING before writing anything (refuse = nothing written).
         decided = []
         for f, target, legacy_name in candidates:
             if target in already:
                 continue
-            data = f.read_bytes()
+            data = _safe_read_optional(f)
+            if data is None:
+                raise RotationRefused("the archive folder changed while genesis was running; no archive or chain "
+                                      "file was changed. Run genesis again")
             disk_sha = sha256_hex(data)
             mismatch = None
             rec_meta = recorded.get(legacy_name) or recorded.get(target)
@@ -1376,11 +1768,21 @@ def genesis(repo_root, key: str, *, accept_disk_hash: bool = False, install_id: 
                                           "(decide: --accept-disk-hash discloses and proceeds)")
                 mismatch = {"recorded_sha256": rec_meta["sha256"], "recorded_chars": rec_meta.get("chars")}
             decided.append((f, target, data, disk_sha, mismatch))
+        if decided:  # git's state may have changed while this run waited for the locks
+            _load_anchor_for_merge(root)
+            _require_same_repository(root, repository)
+            ask_git()
+            _require_single_name(root, f"{adir_rel}/chain.jsonl")
+        prev_hash = _chain_tail_hash(chain_bytes, f"{adir_rel}/chain.jsonl") if decided else None
         written = []
-        prev_hash = sha256_hex(chain_bytes.rsplit(b"\n", 2)[-2] + b"\n") if links else None
+        done: list = []
         for f, target, data, disk_sha, mismatch in decided:
             if f.name != target:
-                _replace_with_retry(f, adir / target)  # content untouched; name normalised only now
+                try:
+                    _replace_with_retry(f, adir / target)  # content untouched; name normalised only now
+                except RotationFailed as exc:
+                    raise (_partly_done(exc, key, done) if done else exc) from exc
+                done.append(f"{f.name} was renamed to {target}")
                 f = adir / target
             ts_raw = re.search(r"(\d{8})-(\d{6})Z\.md$", f.name)
             ts = f"{ts_raw.group(1)[:4]}-{ts_raw.group(1)[4:6]}-{ts_raw.group(1)[6:]}T{ts_raw.group(2)[:2]}:{ts_raw.group(2)[2:4]}:{ts_raw.group(2)[4:]}Z"
@@ -1390,7 +1792,11 @@ def genesis(repo_root, key: str, *, accept_disk_hash: bool = False, install_id: 
                              install_id=install_id or resolve_install_id(root), engine_version=ENGINE_VERSION,
                              reason="genesis", genesis=True, genesis_metadata_mismatch=mismatch)
             line = chain_line(link)
-            _append_chain_line(root, f"{adir_rel}/chain.jsonl", line)
+            try:
+                _append_chain_line(root, f"{adir_rel}/chain.jsonl", line)
+            except (RotationRefused, RotationFailed, ChainError, OSError) as exc:
+                raise (_partly_done(exc, key, done) if done else exc) from exc
+            done.append(f"link {link.seq} was added to {adir_rel}/chain.jsonl")
             prev_hash = sha256_hex(line)
             written.append(link)
         # SEC-RECORDROTATION-9.13.0-020: supersede-write via the same
@@ -1420,7 +1826,7 @@ def genesis(repo_root, key: str, *, accept_disk_hash: bool = False, install_id: 
             meta_obj["superseded_by"] = "chain.jsonl"
             try:
                 _write_atomic(meta_path, json.dumps(meta_obj, indent=2).encode("utf-8"))
-            except RotationFailed as exc:
+            except (RotationRefused, RotationFailed, OSError) as exc:
                 raise RotationFailed(
                     f"marking {meta_path} superseded failed: {exc} -- chain.jsonl remains "
                     "authoritative regardless of this failure, and any genesis links already "
@@ -1454,9 +1860,8 @@ def genesis(repo_root, key: str, *, accept_disk_hash: bool = False, install_id: 
         # genuinely rotated or genesis'd again (the anchor jumps to that
         # later tail, which -- by the hash-chain property -- transitively
         # covers the earlier stuck link too). Runs inside record_lock()
-        # (already held for the whole function body) and additionally
-        # under `_anchor_lock()` (acquired inside `_update_tracked_anchor`
-        # itself) since this shared sidecar can also be written
+        # and `_anchor_lock()` (both held for the whole function body),
+        # since this shared sidecar can also be written
         # concurrently by a DIFFERENT record's rotate()/genesis() call
         # holding a DIFFERENT record_lock. Unlike rotate(), genesis() does
         # not `git add` any of its own outputs (pre-existing behavior,
@@ -1465,5 +1870,8 @@ def genesis(repo_root, key: str, *, accept_disk_hash: bool = False, install_id: 
         # whatever process already stages genesis()'s archives/chain.jsonl.
         if written:
             last = written[-1]
-            _update_tracked_anchor(root, key, last.seq, sha256_hex(chain_line(last)))
+            try:
+                _update_tracked_anchor(root, key, last.seq, sha256_hex(chain_line(last)))
+            except (RotationRefused, RotationFailed, OSError) as exc:
+                raise _partly_done(exc, key, done) from exc
         return written

@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # Harness agent stubs (template set)
 
 Claude Code resolves a subagent by name from `~/.claude/agents/<name>.md` (user level) or `.claude/agents/<name>.md` (project level). These ten templates (`gojo`, `yuuji`, `megumi`, `nobara`, `todo`, `maki`, `panda`, `inumaki`, `sukuna`, `toji`) are the supported source for those stubs (`ISS-HARNESSSTUBS-9.13.0-001`, AMD10-111).
@@ -8,10 +8,20 @@ Claude Code resolves a subagent by name from `~/.claude/agents/<name>.md` (user 
 Copy the templates into the agents folder of your choice:
 
 ```bash
-mkdir -p ~/.claude/agents
-cp docs/installation/agent-stubs/*.md ~/.claude/agents/
+(
+  set -e
+  mkdir -p ~/.claude/agents
+  for agent in gojo yuuji megumi nobara todo maki panda inumaki sukuna toji; do
+    to="$HOME/.claude/agents/$agent.md"
+    if [ -e "$to" ] || [ -L "$to" ]; then echo "Kept yours: $agent.md"; continue; fi
+    cp "docs/installation/agent-stubs/$agent.md" "$to.partial"
+    mv "$to.partial" "$to"      # the name appears only when the copy is complete
+  done
+  echo "All agents are in place."
+)
 ```
-Remove `README.md` from the destination if it was copied (it is not a stub).
+
+Go on only if the last line says `All agents are in place`. An agent file of yours with the same name is kept. Compare it with the template and merge by hand.
 
 ## Design
 
@@ -21,4 +31,4 @@ Remove `README.md` from the destination if it was copied (it is not a stub).
 
 ## Refresh
 
-Re-copy the templates whenever an agent file's `tools:` list or the model policy changes. There is no automatic drift check yet; it is a tracked follow-up under `ISS-HARNESSSTUBS-9.13.0-001`, so compare `tools:` by hand until it exists.
+Update your copies from the templates whenever an agent file's `tools:` list or the model policy changes. There is no automatic drift check yet; it is a tracked follow-up under `ISS-HARNESSSTUBS-9.13.0-001`, so compare `tools:` by hand until it exists.

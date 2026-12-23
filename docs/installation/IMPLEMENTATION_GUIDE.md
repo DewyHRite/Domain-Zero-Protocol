@@ -1,8 +1,8 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # Domain Zero Protocol - Implementation Guide
 ## Step-by-Step Setup for Claude, GitHub Copilot, and Any AI Assistant
 
-**Version**: 9.13.0
+**Version**: 9.13.1
 **Last Updated**: 2026-08-06
 **Purpose**: Complete setup instructions for implementing Domain Zero Protocol with any AI assistant
 
@@ -46,7 +46,7 @@
 | New project (no existing DZP) | **Fresh Install** | Use [Fresh Install Flow](#fresh-install-flow-new-projects) |
 | Existing project with DZP already installed | **In-Place Upgrade** | Use [In-Place Upgrade Flow](#in-place-upgrade-flow-existing-projects) |
 
-**WARNING:** Using Fresh Install commands on an existing DZP project will overwrite your project-specific state (dev-notes.md, security-review.md, project-state.json). Always use the correct flow for your situation.
+The fresh install refuses a project that already has DZP. Use the upgrade flow there.
 
 ---
 
@@ -57,20 +57,52 @@ Every release publishes a **GitHub Release asset pair**: `dzp-payload-vX.Y.Z.zip
 **stdlib-only** (no DZP install, no third-party packages needed) and is exactly what you'd want to
 run against a file you just downloaded from the internet:
 
+1. Download both files from the release's "Assets" section (same release page).
+2. Run the block for your system. It works in a new folder each time and stops at the first failure, so it can
+   neither replace a file of yours nor run an old copy of the verifier. The verifier inside the zip is not verified
+   yet, so the block fetches it separately from the same release (a tag from v9.13.0 on, a branch before that; the
+   address has the same form). That download relies on GitHub, TLS and the canonical address.
+
+On macOS, type `bash` and press Enter first: the default shell there reads some of these lines differently.
+
 ```bash
-# 1. Download both files from the release's "Assets" section (same release page).
-# 2. Bootstrap the verifier itself. At this point you have only the zip + manifest --
-#    the verifier (scripts/verify-payload.py) lives INSIDE that unverified zip, so you
-#    cannot run it from there yet. Fetch it separately, pinned to the SAME release
-#    (a tag from v9.13.0 on, a branch before that; the URL form is the same) as the version you downloaded above, before running anything:
-# Replace X.Y.Z with the version of both downloaded assets.
-curl -fsSL -o verify-payload.py \
-  https://raw.githubusercontent.com/DewyHRite/Domain-Zero-Protocol/DZP-vX.Y.Z/scripts/verify-payload.py
-# PowerShell: Invoke-WebRequest -Uri "https://raw.githubusercontent.com/DewyHRite/Domain-Zero-Protocol/DZP-vX.Y.Z/scripts/verify-payload.py" -OutFile verify-payload.py
-# The bootstrap download relies on GitHub, TLS, and the canonical URL.
-# Verify and extract both assets in one invocation.
-python verify-payload.py dzp-payload-vX.Y.Z.zip --manifest dzp-payload-vX.Y.Z.manifest.json --extract-to DZP-vX.Y.Z
+# macOS, Linux, Git Bash. Set the version and the folder that holds the two downloads.
+(
+  set -e
+  VERSION=X.Y.Z
+  DOWNLOADS="$HOME/Downloads"
+  WORK="$(mktemp -d)"
+  PYTHON="$(command -v python || command -v python3)"
+  curl -fsSL -o "$WORK/verify-payload.py" \
+    "https://raw.githubusercontent.com/DewyHRite/Domain-Zero-Protocol/DZP-v$VERSION/scripts/verify-payload.py"
+  RESULT="$("$PYTHON" "$WORK/verify-payload.py" "$DOWNLOADS/dzp-payload-v$VERSION.zip" \
+    --manifest "$DOWNLOADS/dzp-payload-v$VERSION.manifest.json" --extract-to "$WORK/DZP-v$VERSION")"
+  printf '%s\n' "$RESULT"
+  # A cut-off download can run without checking anything, so look for the verifier's own verdict.
+  case "$RESULT" in "VERIFY OK: DZP v$VERSION "*) ;; *) echo "Not verified. Do not use this release."; exit 1 ;; esac
+  echo "Verified release: $WORK/DZP-v$VERSION"
+)
 ```
+
+```powershell
+# Windows PowerShell. Set the version and the folder that holds the two downloads.
+& {
+  $ErrorActionPreference = 'Stop'
+  $version = 'X.Y.Z'
+  $downloads = "$HOME\Downloads"
+  $work = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))).FullName
+  Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/DewyHRite/Domain-Zero-Protocol/DZP-v$version/scripts/verify-payload.py" -OutFile "$work\verify-payload.py"
+  $result = python "$work\verify-payload.py" "$downloads\dzp-payload-v$version.zip" --manifest "$downloads\dzp-payload-v$version.manifest.json" --extract-to "$work\DZP-v$version"
+  $exit = $LASTEXITCODE
+  $result
+  # A cut-off download can run without checking anything, so look for the verifier's own verdict.
+  if ($exit -ne 0 -or "$result" -notlike "VERIFY OK: DZP v$version *") { throw 'Not verified. Do not use this release.' }
+  "Verified release: $work\DZP-v$version"
+}
+```
+
+Go on only if the last line says `Verified release`. Where this guide says `DZP-vX.Y.Z`, use that folder. It is a
+temporary folder, so finish the update before you clean up or restart.
 
 What this checks, in order, before it will extract anything: the zip's own hash matches its
 manifest; the manifest bundled inside the zip matches the one you downloaded; the shipped verifier
@@ -83,7 +115,7 @@ and a `git` binary on `PATH`; if you are genuinely offline, `--skip-origin-check
 without it, printing a loud warning that this step alone provides no supply-chain provenance
 assurance beyond internal self-consistency — it should not be your everyday default.
 
-The result of a successful run is a plain directory (`DZP-v9.10.2/` in the example above) with the
+The result of a successful run is a plain directory (`DZP-vX.Y.Z/` in the example above) with the
 exact same layout as an unpacked release archive — use it as `DZP_SRC` in either flow below.
 
 **Trust model, briefly:** this check confirms the download is internally consistent AND points
@@ -102,15 +134,78 @@ for the full option list and exit-code meanings.
 - Your project has NO existing `protocol/` directory
 - Your project has NO existing `.protocol-state/` directory
 
-Start from the complete verified payload and preserve its relative paths. Keep
-`NOTICE.md` verbatim. For an existing project without DZP, review path collisions
-before copying. Merge project-owned files such as `README.md`, `.gitignore`, and
-harness settings so both sets of instructions remain available. Keep `dzp.py`,
-`scripts/`, the Cortex engine, `cortex_ui/` with its packaged
-`cortex_ui/service/static/` assets, and the requirement files from the same release.
+Use the complete verified release from the section above. A partial copy leaves out files the commit checks need, and the
+ignore rules that keep private files out of Git. The project must be its own Git repository; run `git init` in it first if
+it is not one yet.
 
-After copying, customize `.protocol-state/project-state.json` with your project metadata,
-then complete the **[DZP Cortex Setup](#dzp-cortex-setup-9x)** step below.
+1. Run this block. It adds the release's ignore rules and checks that they work, then copies every file and keeps any
+   file you already have. It stops at the first problem. On Windows, run it in Git Bash.
+
+On macOS, type `bash` and press Enter first: the default shell there reads some of these lines differently.
+
+```bash
+# Install a verified release into your project. Set the two folders.
+(
+  set -e
+  RELEASE="/path/to/DZP-vX.Y.Z"      # the folder printed after "Verified release"
+  PROJECT="/path/to/your-project"
+  cd "$PROJECT"
+  PROJECT="$PWD"
+  for item in protocol .protocol-state; do
+    if [ -e "$item" ] || [ -L "$item" ]; then echo "The project already has $item. Nothing was changed."; exit 1; fi
+  done
+  if [ ! -e .git ] || [ -n "$(git rev-parse --show-prefix)" ]; then
+    echo "$PROJECT is not the top folder of a Git repository. Nothing was changed."; exit 1
+  fi
+  cd "$RELEASE"
+  if [ -e .git ]; then echo "$RELEASE is a Git clone, not a verified release folder. Nothing was changed."; exit 1; fi
+  FILES="$(find . -type f ! -path ./.gitignore)"
+  FOLDERS="$(find . -type d)"
+  # A link could send the files, or the ignore rules, somewhere outside the project.
+  while IFS= read -r item; do
+    if [ -L "$PROJECT/$item" ]; then echo "$item in the project is a link. Nothing was changed."; exit 1; fi
+  done <<EOF
+$FOLDERS
+./.gitignore
+EOF
+  if [ -e "$PROJECT/.gitignore" ]; then
+    RULES="$(cat .gitignore)"
+    printf '\n%s\n' "$RULES" >> "$PROJECT/.gitignore"
+  else
+    cp .gitignore "$PROJECT/.gitignore"
+  fi
+  if ! git -C "$PROJECT" check-ignore -q .protocol-state/.attestation.key; then
+    echo "Git does not follow the new rules in .gitignore. No other file was copied."; exit 1
+  fi
+  while IFS= read -r file; do
+    if [ -e "$PROJECT/$file" ] || [ -L "$PROJECT/$file" ]; then echo "Kept yours, merge by hand: $file"; continue; fi
+    [ -d "$PROJECT/${file%/*}" ] || mkdir -p "$PROJECT/${file%/*}"
+    echo "Added: $PROJECT/${file#./}"
+    cp "$file" "$PROJECT/$file"
+  done <<EOF
+$FILES
+EOF
+  echo "Installed in: $PROJECT"
+)
+```
+
+2. Go on only if the last line says `Installed in`. Then go to your project folder (`cd /path/to/your-project`) and run
+   every later step there. For each file under `Kept yours`, compare it with the release and add
+   what is missing. For your own `CLAUDE.md`, follow
+   [Projects with their own CLAUDE.md](../guides/MIGRATION_v9.13.0.md#projects-with-their-own-claudemd). Keep `NOTICE.md`
+   exactly as it is in the release.
+3. If the block stopped partway, none of your files were replaced; only `.gitignore` may have new lines. Remove only the
+   files it printed as `Added` and any folder that leaves empty, fix the problem it named, then run it again. Don't go by `git status`: it also lists
+   files of your own that Git has no copy of. Going back to your last commit does not remove the added files.
+4. Decide whether Git should keep your domain record, before the first `git add`. It holds private planning notes. See
+   [Private or in Git](../guides/RECORD_ROTATION.md#private-or-in-git).
+5. Fill in `protocol.config.yaml` and `.protocol-state/project-state.json` with your project's details.
+6. Run `python scripts/verify-installation.py`. It must report no missing files.
+7. [Install the git hooks](#post-upgrade--post-clone-install-or-re-install-the-git-hooks), then complete the
+   [DZP Cortex Setup](#dzp-cortex-setup-9x).
+8. [Commit the installation](#commit-an-installation-or-upgrade).
+
+Where a command here starts with `python`, type `python3` if your system has only that.
 
 ---
 
@@ -119,34 +214,106 @@ then complete the **[DZP Cortex Setup](#dzp-cortex-setup-9x)** step below.
 **Use this flow if you already have DZP installed in your project.**
 
 #### Step 1: Backup (MANDATORY)
+
+On macOS, type `bash` and press Enter first: the default shell there reads some of these lines differently.
+
 ```bash
-# Create timestamped backup of ALL existing files including .protocol-state/ (capture timestamp once)
-BACKUP_DIR="backup/dzp-pre-upgrade-$(date +%Y%m%d)"
-mkdir -p "$BACKUP_DIR"
-cp -r protocol/ "$BACKUP_DIR/"
-cp -r .protocol-state/ "$BACKUP_DIR/"      # includes the Cortex engine under .protocol-state/brain/
-cp -r scripts/ "$BACKUP_DIR/"
-cp -r cortex_ui/ "$BACKUP_DIR/"           # skip if your install has no cortex_ui/ yet
-cp dzp.py requirements*.txt protocol.config.yaml "$BACKUP_DIR/"
-cp CLAUDE.md AGENTS.md NOTICE.md "$BACKUP_DIR/" 2>/dev/null
-cp -r .claude/commands "$BACKUP_DIR/claude-commands" 2>/dev/null
-echo "✅ Backup created in: $BACKUP_DIR"
+# Run this in one go. It stops at the first copy that fails, and never writes into an existing backup.
+(
+  set -e
+  umask 077                                 # only you can read the backup
+  # Outside the project on purpose: the copy holds private files (keys, local settings) that Git must never pick up.
+  BACKUP_DIR="$HOME/dzp-backups/$(basename "$PWD")-pre-upgrade-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$HOME/dzp-backups"
+  mkdir "$BACKUP_DIR"                       # fails if it already exists: wait a second and run again
+  # -L copies what a link points to, so the backup never depends on the original. A broken link stops here.
+  # Required: every installation has these. .protocol-state/ includes the Cortex engine.
+  for item in protocol .protocol-state scripts protocol.config.yaml CLAUDE.md; do
+    cp -RL "$item" "$BACKUP_DIR/"
+  done
+  # Copied only if your installation has them.
+  for item in .dzp-domain cortex_ui dzp.py AGENTS.md NOTICE.md .gitignore .claude slash-commands requirements*.txt; do
+    if [ -e "$item" ]; then cp -RL "$item" "$BACKUP_DIR/"; fi
+  done
+  # Compare each copy with its original. Any difference stops here.
+  COPIED="$(ls -A "$BACKUP_DIR")"
+  while IFS= read -r item; do
+    diff -r "$item" "$BACKUP_DIR/$item"
+  done <<EOF
+$COPIED
+EOF
+  [ -d "$BACKUP_DIR/protocol" ] && echo "Backup verified in: $BACKUP_DIR"
+)
 ```
+
+Go on only if the last line says `Backup verified`. The backup is in `dzp-backups` in your home folder. If that
+folder is shared or synced, change the path to a private one first. On Windows, run it in Git Bash. If an upgrade stops partway and you
+start again, keep the first backup: it is the only copy from before the upgrade. Add any other file of yours that you
+are about to change.
+
+If one of these files or folders is a link (or a Windows junction), an update writes into whatever it points to, which
+another project may use. Replace the link with a real copy before you update.
 
 #### Step 2: Update the release-owned files
 
 Compare your installed version with the verified payload. Update the release-owned
-protocol files, agent commands, guides, scripts, `dzp.py`, and requirements. Update
-the Cortex engine and `cortex_ui/` as a unit with its `service/static/` bundle. Copy
+protocol files, agent commands, guides, `scripts/`, `dzp.py`, and requirements. Update
+`cortex_ui/` as a unit with its `service/static/` bundle. Copy
 `NOTICE.md` verbatim. Merge new configuration defaults into your existing settings.
+
+The release also owns the tools and templates in `.protocol-state/`, which include the Cortex engine. `scripts/` needs
+the versions from the same release: with older ones every commit can be refused. This block replaces them. It leaves your
+archives and session data alone. A release also carries blank versions of your development notes, security review, issue
+registry, `project-state.json` and `brain/brain.config.yaml`. The block adds one of those only if your project has none.
+
+On Windows, run it in Git Bash. On macOS, type `bash` and press Enter first.
+
+```bash
+# Replace the release's own files in .protocol-state/. Run it in your project folder. Set the folder.
+(
+  set -e
+  RELEASE="/path/to/DZP-vX.Y.Z"      # the folder printed after "Verified release"
+  FROM="$RELEASE"                    # to roll back, the full path of the backup from before the upgrade
+  PROJECT="$PWD"
+  if [ ! -d .protocol-state ]; then echo "This is not your project folder. Nothing was changed."; exit 1; fi
+  cd "$RELEASE"
+  if [ ! -f .protocol-state/rotation.py ] || [ ! -f "$FROM/.protocol-state/project-state.json" ]; then
+    echo "RELEASE or FROM is not the right folder. Nothing was changed."; exit 1
+  fi
+  FILES="$(find .protocol-state -type f)"
+  while IFS= read -r file; do
+    case "$file" in
+      # Yours. The release has blank versions of these, so an existing one is never replaced.
+      .protocol-state/dev-notes.md|.protocol-state/security-review.md|.protocol-state/issue-registry.jsonl|\
+      .protocol-state/project-state.json|.protocol-state/brain/brain.config.yaml)
+        if [ -e "$PROJECT/$file" ] || [ -L "$PROJECT/$file" ]; then echo "Yours, kept: $file"; continue; fi ;;
+    esac
+    if [ ! -f "$FROM/$file" ]; then echo "Not in that version, left as it is: $file"; continue; fi
+    [ -d "$PROJECT/${file%/*}" ] || mkdir -p "$PROJECT/${file%/*}"
+    cp "$FROM/$file" "$PROJECT/$file"
+  done <<EOF
+$FILES
+EOF
+  echo "Replaced the release's files in: $PROJECT/.protocol-state"
+)
+```
+
+Go on only if the last line says `Replaced the release's files`. If it stopped partway, fix the problem it named and run
+it again. If you edited `.protocol-state/script_dependencies.yaml`, for example its timeouts, compare it with your backup
+and put your changes back.
 
 #### Step 3: Preserve project state
 
 Keep your existing protected records, session data, kill-switch state, local
-configuration, and external Cortex store. Add new framework files under
-`.protocol-state/` selectively. Follow the state migration instructions for your
+configuration, and external Cortex store. Compare `.protocol-state/brain/brain.config.yaml`
+with the release and add settings it lacks. Follow the state migration instructions for your
 installed version and use the version in the verified payload when updating the
-project's protocol version.
+project's protocol version. Coming from a version before v9.12.0, also run the
+[time-schema migration](../guides/MIGRATION_v9.13.0.md#convert-older-timestamps).
+
+Files at the project root such as `README.md`, `CLAUDE.md`, `.gitignore` and
+`protocol.config.yaml` may hold your own content. Compare and merge them. Do not
+copy the release over them.
 
 #### Step 4: Verify Your Project State
 ```bash
@@ -172,6 +339,11 @@ naive timestamps, preserving all of your existing state.
 
 See **[DZP Cortex Setup (9.x)](#dzp-cortex-setup-9x)** below to install dependencies and build
 the first semantic index.
+
+#### Step 7: Commit the upgrade
+
+[Install the git hooks](#post-upgrade--post-clone-install-or-re-install-the-git-hooks) again, so the hook comes from this
+release too. Then follow [Commit an installation or upgrade](#commit-an-installation-or-upgrade).
 
 ---
 
@@ -208,12 +380,12 @@ first model download.
 python -m pip install -r .protocol-state/brain/requirements-brain.txt
 
 # 2) Build the first index (downloads the embedding model on first run)
-scripts/brain.sh index           # POSIX
+bash scripts/brain.sh index      # macOS, Linux, Git Bash
 # scripts/brain.ps1 index        # Windows PowerShell
 
 # 3) Confirm it works
-scripts/brain.sh status
-scripts/brain.sh query "prior security decision"
+bash scripts/brain.sh status
+bash scripts/brain.sh query "prior security decision"
 ```
 
 Cortex data lives **outside** the repo (`%LOCALAPPDATA%\dzp-cortex\<id>` on Windows;
@@ -238,7 +410,10 @@ Check the current Cortex schema first. A v4 store needs none of the steps below 
 For a v1, v2, or v3 store, apply the missing migrations in order. Run `--check`
 before each `--execute`.
 
-**Always run `--check` first.** Each script backs up the database before any changes.
+**Always run `--check` first.** Each script backs up the database before any changes. The v2 and v3 steps also need
+`--i-have-upgraded-all-installs`. It is your confirmation that every project using this store has the new release, because
+an older one can't read the new format. Check them all first; the scripts can't do it for you. See
+[Migrations](../guides/DZP_CORTEX.md#4-migrations-v1--v4).
 
 ```bash
 # v1 → v2: Content-addressed storage (v9.4.0)
@@ -248,15 +423,15 @@ python .protocol-state/migrate_cortex_storage_9_4.py --execute
 
 # v2 → v3: Graph structured recall (v9.6.0)
 python .protocol-state/migrate_cortex_graph_9_6.py --check
-python .protocol-state/migrate_cortex_graph_9_6.py --execute
+python .protocol-state/migrate_cortex_graph_9_6.py --execute --i-have-upgraded-all-installs
 
 # v3 → v4: Storage elasticity (v9.7.0)
 python .protocol-state/brain/migrate_cortex_elastic_9_7.py --check
-python .protocol-state/brain/migrate_cortex_elastic_9_7.py --execute
+python .protocol-state/brain/migrate_cortex_elastic_9_7.py --execute --i-have-upgraded-all-installs
 ```
 
 If a migration fails, each script exposes a `--rollback` flag that restores from the
-backup created before the run. Run `scripts/brain.sh status` after each migration to
+backup created before the run. Run `bash scripts/brain.sh status` after each migration to
 confirm the schema version advanced.
 
 For the full Cortex architecture, retention configuration, and per-install storage
@@ -268,39 +443,89 @@ After every DZP upgrade or fresh clone, run the hook installer once to wire the
 unified pre-commit guard (append-only enforcement, protected-path guard, protocol
 validation):
 
-```bash
-# POSIX (macOS / Linux / WSL)
-sh scripts/install-git-hooks.sh
+**If you have your own commit hook**, don't run the installer: it would replace yours. This includes any project that uses
+[Husky](https://typicode.github.io/husky/), and a DZP hook you added lines to. Call the guard from your hook instead:
 
-# Windows PowerShell
-pwsh scripts\install-git-hooks.ps1
-```
+1. Save a copy of the hook outside the project and check that the copy opens.
+2. Edit the hook where it is, so it stays executable, and add this line as the first command. Only the first line (`#!/bin/sh`), a `set -e` line and Husky's own
+   `. "$(dirname -- "$0")/_/husky.sh"` line may come before it. After another command it might never run, and `/dzp-train`
+   refuses that.
 
-The script backs up any non-DZP hook that was already present, then installs the
-DZP unified hook.
+   ```bash
+   sh scripts/git-hooks/pre-commit || exit 1
+   ```
 
-**Husky repos**: if your project uses [Husky](https://typicode.github.io/husky/), the
-hook must live in `.husky/pre-commit` instead of `.git/hooks/pre-commit`. Run the
-installer scripts — they handle Husky detection automatically:
+   With Husky the hook is `.husky/pre-commit`. If yours is a DZP hook with extra lines, replace its text with
+   `#!/bin/sh`, the line above and then your own lines.
 
-```bash
-# macOS/Linux
-bash scripts/install-git-hooks.sh
+   On macOS and Linux, Git skips a hook that is not executable. Without Husky, run
+   `chmod +x "$(git rev-parse --git-path hooks)/pre-commit"` to be sure.
+3. Run `python scripts/idgov/bootstrap.py --repo-root .` once. The installer would do this for you.
 
-# Windows (PowerShell)
-pwsh scripts\install-git-hooks.ps1
-```
+**Every other project**: run this block from the project root. It saves the hooks you have, stops if it finds one of the
+cases above, and then installs. On Windows, run it in Git Bash.
 
-Or, if you prefer a manual copy, overwrite (do not append) the hook file to avoid
-duplicating the guard on reinstall:
+On macOS, type `bash` and press Enter first: the default shell there reads some of these lines differently.
 
 ```bash
-cp scripts/git-hooks/pre-commit .husky/pre-commit
+# Save the current hooks, then install the DZP hook.
+(
+  set -e
+  if [ ! -e .git ] || [ -n "$(git rev-parse --show-prefix)" ]; then
+    echo "This is not the top folder of a Git repository. Nothing was changed."; exit 1
+  fi
+  HOOKS="$(git rev-parse --git-path hooks)"
+  if [ -e .husky ]; then echo "This project uses Husky. Add the guard line instead. Nothing was changed."; exit 1; fi
+  if [ -L "$HOOKS" ] || [ -L "$HOOKS/pre-commit" ]; then
+    echo "$HOOKS or its pre-commit is a link. Replace it with a real copy first. Nothing was changed."; exit 1
+  fi
+  if [ -n "$(git config core.hooksPath || true)" ]; then
+    echo "Git takes hooks from a shared folder (core.hooksPath). Only this project uses it? Add the guard line there instead. Nothing was changed."; exit 1
+  fi
+  if [ -e "$HOOKS/pre-commit" ]; then
+    # Replace it only if it is exactly a DZP hook from this project's history.
+    text() { tr -d '\r' | git hash-object --stdin; }
+    HOOK=scripts/git-hooks/pre-commit
+    MINE="$(text < "$HOOKS/pre-commit")"
+    KNOWN="$(text < "$HOOK")"
+    for commit in $(git log --format=%H -- "$HOOK" 2>/dev/null || true); do
+      KNOWN="$KNOWN $(git show "$commit:$HOOK" 2>/dev/null | text)"
+    done
+    case " $KNOWN " in *" $MINE "*) ;; *)
+      echo "Your pre-commit hook has text of its own. Add the guard line instead. Nothing was changed."; exit 1 ;;
+    esac
+  fi
+  if [ -d "$HOOKS" ]; then
+    mkdir -p "$HOME/dzp-backups"
+    KEEP="$(mktemp -d "$HOME/dzp-backups/$(basename "$PWD")-hooks-XXXXXXXX")"
+    cp -RL "$HOOKS/." "$KEEP/"
+    diff -r "$HOOKS" "$KEEP"
+    echo "Hooks saved in: $KEEP"
+  fi
+  sh scripts/install-git-hooks.sh
+)
 ```
+
+The block also stops for an unchanged DZP hook if your project never committed the release it came from. If you are sure
+you added nothing to it, move the hook to a folder outside the project and run the block again.
 
 This guard is the mechanical enforcement of the append-only rule for the three
 protected documents (`dev-notes.md`, `security-review.md`, `domain.record.md`).
 See the **FEAT-GUARD-001** section in `CLAUDE.md` for override instructions.
+
+#### Commit an installation or upgrade
+
+This commit adds or changes protected protocol files, so the hook refuses a plain `git commit`. Run `git add -A`, read
+the list in `git status`, and check that it holds nothing private. Then commit once with the override for protocol files.
+The checks for secrets, records and state still run. Use the first form in Bash and the second in PowerShell:
+
+```bash
+DZP_ALLOW_PROTOCOL_EDIT=1 git commit -m "chore: install or upgrade Domain Zero Protocol"
+```
+
+```powershell
+$env:DZP_ALLOW_PROTOCOL_EDIT = "1"; git commit -m "chore: install or upgrade Domain Zero Protocol"; Remove-Item Env:DZP_ALLOW_PROTOCOL_EDIT
+```
 
 #### Bypassing the guard for legitimate edits
 
@@ -309,19 +534,20 @@ The guard protects the three append-only docs and immutable protocol paths. For
 agent-file guard blocks it, or performing a Sukuna-via-Gojo-sanctioned config change):
 
 ```bash
-# One-shot bypass — skips all DZP pre-commit checks for this commit only:
-git commit --no-verify -m "chore: update protocol.config.yaml (authorized)"
+# Skips only the check for protected protocol files, for this commit:
+DZP_ALLOW_PROTOCOL_EDIT=1 git commit -m "chore: update protocol.config.yaml (authorized)"
 ```
 
-For **authorized full rewrites** of the three protected documents specifically
-(file rotation, emergency snapshot restore — see `scripts/file-rotate.py`):
+To rotate a protected record, use `/dzp-rotate`. The commit check accepts a finished rotation without any override.
+
+For an **authorized emergency restore** of a protected record from a snapshot:
 
 ```bash
-DZP_ALLOW_PROTECTED_REWRITE=1 git commit -m "chore: rotate dev-notes.md"
+DZP_ALLOW_PROTECTED_REWRITE=1 git commit -m "chore: restore dev-notes.md from snapshot"
 ```
 
 `DZP_ALLOW_PROTECTED_REWRITE=1` bypasses only the append-only guard; all other
-hook checks still run. `--no-verify` skips the entire hook.
+hook checks still run. `git commit --no-verify` skips the entire hook, the secret scan included.
 
 **Important**: `--no-verify` bypasses are sanctioned only through the Sukuna
 (System Update Adversary) via Gojo coordination or by explicit User authorization.
@@ -475,32 +701,8 @@ workflow:
 
 #### Step 2: Add Protocol to Your Project
 
-1. **Copy protocol files** to your VS Code workspace:
-   ```bash
-   cd /your-project
-   mkdir -p protocol
-   cp -r /path/to/DZP-vX.Y.Z/protocol/* ./protocol/
-   cp /path/to/DZP-vX.Y.Z/protocol.config.yaml ./
-   ```
-
-2. **Create `.protocol-state` directory** (for state management):
-   ```bash
-   mkdir .protocol-state
-   ```
-
-3. **Update `.gitignore`**:
-   ```gitignore
-   # Domain Zero Protocol state (local only)
-   .protocol-state/
-   .protocol-state/trigger-19.md
-   .protocol-state/research/*.raw.log
-
-   # Keep these (project state tracking)
-   !.protocol-state/project-state.json
-   !.protocol-state/dev-notes.md
-   !.protocol-state/security-review.md
-   !.protocol-state/research/*.summary.md
-   ```
+Follow the [Fresh Install Flow](#fresh-install-flow-new-projects). It copies the whole release and adds its ignore rules.
+To update an existing install, use the [In-Place Upgrade Flow](#in-place-upgrade-flow-existing-projects) instead.
 
 #### Step 3: Configure Claude Code Custom Instructions
 
@@ -527,25 +729,10 @@ I use the Domain Zero Protocol for AI-assisted development. Protocol files are i
 **Default Tier**: Standard (TDD + Security Review)
 ```
 
-#### Step 4: Initialize Project State
+#### Step 4: Describe Your Project
 
-Create `.protocol-state/project-state.json`:
-
-```json
-{
-  "protocol_version": "9.3.0",
-  "project_metadata": {
-    "name": "YOUR_PROJECT_NAME",
-    "description": "Your project description",
-    "created": "2025-12-22T00:00:00Z",
-    "last_updated": "2025-12-22T00:00:00Z"
-  },
-  "current_feature_tier": "none",
-  "current_state": "STANDBY",
-  "active_role": "None",
-  "version": "9.3.0"
-}
-```
+The install added `.protocol-state/project-state.json`. Open it and change only your project's name and description. Don't
+replace the file: the commit check needs its other fields.
 
 #### Step 5: Test Your Setup
 
@@ -576,11 +763,12 @@ Create `.protocol-state/project-state.json`:
 1. **Copy protocol files** to your repo:
    ```bash
    mkdir -p .github/domain-zero
-   cp -r /path/to/DZP-vX.Y.Z/protocol .github/domain-zero/
-   cp /path/to/DZP-vX.Y.Z/protocol.config.yaml .github/domain-zero/
+   cp -rn /path/to/DZP-vX.Y.Z/protocol .github/domain-zero/
+   cp -n /path/to/DZP-vX.Y.Z/protocol.config.yaml .github/domain-zero/
    ```
+   `-n` skips files that already exist. If you are updating, compare and merge them by hand.
 
-2. **Create agent instruction summaries** in `.github/copilot-instructions.md`:
+2. **Create agent instruction summaries** in `.github/copilot-instructions.md`. If you already have this file, add the text below to it and keep your own instructions:
 
 ```markdown
 # Domain Zero Protocol - Copilot Instructions
@@ -793,7 +981,7 @@ Domain Zero includes `gojo.prompt.md`, a meta prompt that generates orchestrated
 Copy `gojo.prompt.md` to your project root:
 
 ```bash
-cp /path/to/DZP-vX.Y.Z/gojo.prompt.md your-project/
+cp -n /path/to/DZP-vX.Y.Z/gojo.prompt.md your-project/   # -n keeps an existing file
 ```
 
 #### Step 2: Configure IDE AI
@@ -1012,15 +1200,11 @@ domain_record:
     - gojo
     - sukuna
 
-  # Auto-Rotation Settings
-  rotation:
-    enabled: true
-    threshold_lines: 5000                # Archive at 5,000 lines
-    archive_location: ".dzp-domain/archive/"
-    keep_archives: 10                     # Keep last 10 rotations
+  # Rotation is set for all protected records under `record_rotation:`
 
   # Git Tracking
-  git_tracked: false  # true = commit to repo, false = gitignored (DEFAULT)
+  # A note only: it does not make Git ignore the record. See "Private or in Git" in docs/guides/RECORD_ROTATION.md
+  git_tracked: false
 
   # Content Types
   content_types:
@@ -1034,13 +1218,16 @@ domain_record:
   integrity_monitoring: true  # Track in file-integrity.json
 ```
 
-**Purpose**: domain.record.md stores session notes, strategic decisions, and crash recovery checkpoints for Gojo and Sukuna. It auto-rotates at 5,000 lines to prevent bloat.
+**Purpose**: domain.record.md stores session notes, strategic decisions, and crash recovery checkpoints for Gojo and Sukuna. It never rotates by itself. You run the rotation when the session warns that
+it is due.
 
-**Manual rotation**:
+**Rotation**:
 ```bash
-python scripts/domain-record-rotate.py --check   # Check size
-python scripts/domain-record-rotate.py --rotate  # Force rotation
+python scripts/dzp-rotate.py check                  # Is any record due?
+python scripts/dzp-rotate.py rotate domain-record
 ```
+
+See [Record rotation](../guides/RECORD_ROTATION.md).
 
 ---
 
@@ -1333,13 +1520,13 @@ research:
 
 ```bash
 # Linux/macOS
-./scripts/init-research-dirs.sh
+bash scripts/init-research-dirs.sh
 
 # With cleanup of malformed directories
-./scripts/init-research-dirs.sh --clean
+bash scripts/init-research-dirs.sh --clean
 
 # Verify only (no changes)
-./scripts/init-research-dirs.sh --verify
+bash scripts/init-research-dirs.sh --verify
 ```
 
 **Correct directory structure**:
@@ -1954,57 +2141,11 @@ ls protocol/skills/
 # Should show: session.md, ts.md, dzp-roe.md, SKILL_REGISTRY.md
 ```
 
-**In-Place Upgrade**:
-1. **Backup current state**:
-   ```bash
-   cp .protocol-state/project-state.json .protocol-state/backups/project-state-$(date +%Y%m%d).json
-   ```
+**In-Place Upgrade**: follow the current
+[In-Place Upgrade Flow](#in-place-upgrade-flow-existing-projects). The steps that were here
+applied only to v9.3.0 and could replace customized skills. Do not set your project to that version.
 
-2. **Update protocol files** (pull latest from repo or copy from release):
-   ```bash
-   cp -r DZP-vX.Y.Z/protocol/skills/* protocol/skills/
-   ```
-
-3. **Update project-state.json** (manual or via script):
-   ```json
-   {
-     "protocol_version": "9.3.0",
-     "troubleshooting_session": {
-       "session_id": null,
-       "active": false,
-       "current_tier": 0,
-       "attempts_count": 0,
-       "bug_description": "",
-       "affected_files": [],
-       "selected_support_agents": [],
-       "escalation_history": [],
-       "plan_mode_active": false,
-       "started_at": null
-     },
-     "troubleshooting_statistics": {
-       "total_sessions": 0,
-       "sessions_by_tier": {
-         "tier1": 0,
-         "tier2": 0,
-         "tier3": 0,
-         "tier4": 0,
-         "codered": 0
-       },
-       "average_resolution_minutes": {
-         "tier1": 0,
-         "tier2": 0,
-         "tier3": 0,
-         "tier4": 0,
-         "codered": 0
-       },
-       "total_escalations": 0,
-       "auto_escalations": 0,
-       "manual_escalations": 0
-     }
-   }
-   ```
-
-4. **Test skills**:
+**Test skills**:
    ```bash
    /session start
    /ts tier1

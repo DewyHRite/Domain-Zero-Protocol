@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # Session Management Skill
 ## Unified Interface for Work Session Tracking
 
@@ -108,6 +108,11 @@ the full two-tier model (this is the "session-start recall" leg of that exceptio
 Cortex integration in this file that is NOT one of the four named session-lifecycle events remains
 unchanged and fail-soft).
 
+**A store that was never indexed does not fail session start**
+(`ISS-EMPTYSTORESTART-9.13.1-P1-001`): recall says there is nothing to read yet, creates nothing, and
+the session starts. Run `brain index` to build the first index. A configured `data_dir` that is
+missing, or an empty store beside earlier data, still fails, because that can mean lost data.
+
 **Implementation**:
 ```bash
 # Step 0 (v9.11.0, FEAT-TRANSFER-9.11.0-001): if .protocol-state/session-handoff.md
@@ -129,8 +134,7 @@ unchanged and fail-soft).
 # "fresh", "none", "not_transferred" (a session ended with no transfer and
 # nothing stale to trust) and "unknown" need no warning.
 
-# Step 0b (v9.13.0, FEAT-DZPTRAINPARK-9.13.0-001, train Amendment 16; maintainer repository only,
-# `/dzp-train` refuses on a consumer install, where no park exists): if
+# Step 0b (v9.13.0, FEAT-DZPTRAINPARK-9.13.0-001, train Amendment 16): if
 # train_tracking.active_train.park exists with closed_utc null, print
 # dzp_train.park_status_line(active_train, now_utc=<measured>) VERBATIM.
 #   OPEN    -> report the resume instant and continue; the wake-up (if its

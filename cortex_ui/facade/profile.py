@@ -66,7 +66,7 @@ simpler one since no aliasing is otherwise needed here.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from cortex.control import owner_identity as _owner_identity
 from cortex.control import profile as _profile_mod
@@ -154,6 +154,7 @@ class ChangePasswordRequest:
     conn: Any  # sqlite3.Connection, already opened against control.db
     current_password: str
     new_password: str
+    before_write: "Callable[[], None]" = lambda: None  # may raise to refuse the write
 
 
 @dataclass(frozen=True)
@@ -166,7 +167,9 @@ def change_password(request: ChangePasswordRequest) -> ChangePasswordResult:
     # `owner_identity.change_password()` performs the REAL current-password
     # verification itself (raises `OwnerVerificationFailedError` on
     # mismatch) before writing any new verifier row -- see module docstring.
-    _owner_identity.change_password(request.conn, request.current_password, request.new_password)
+    _owner_identity.change_password(
+        request.conn, request.current_password, request.new_password, before_write=request.before_write
+    )
     return ChangePasswordResult(changed=True)
 
 

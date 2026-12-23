@@ -1,4 +1,4 @@
-﻿# Domain Zero Protocol - Unified Pre-commit Hook (FEAT-GUARD-001, v9.13.0)
+﻿# Domain Zero Protocol - Unified Pre-commit Hook (FEAT-GUARD-001, v9.13.1)
 # PowerShell equivalent of scripts/git-hooks/pre-commit for PowerShell-driven git
 # hook setups.
 #
@@ -254,6 +254,7 @@ if ($status) {
             '.protocol-state/brain/cortex_trigger.py',
             '.protocol-state/brain/brain.py',
             '.protocol-state/brain/cortex/ingest.py',
+            '.protocol-state/brain/cortex/secret_values.py',
             '.protocol-state/rotation.py',
             'scripts/check_agents_md_sync.py'
         )

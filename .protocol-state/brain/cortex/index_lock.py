@@ -106,6 +106,9 @@ KIND_INDEXER = "indexer"
 KIND_REBUILD_JOB = "rebuild-job"  # the Cortex UI's background rebuild (AMD10-102a2)
 LOCK_FILE_NAME = "index.lock"
 INFLIGHT_MARKER_NAME = "index-inflight.json"
+PROGRESS_FILE_NAME = "index-progress.json"
+PROGRESS_INTERVAL_S = 2.0  # the least time between two writes in one phase
+PROGRESS_PHASES = ("discover", "window", "waiting_for_store", "finalize")
 _CREATE_TIME_TOLERANCE_SECONDS = 2.0
 # AMD10-140 Part C (ISS-KILLEDSERVICEINDEXLOCK-9.13.0-001): POSIX computes a process creation time as
 # `btime + start_ticks / hz`, and `btime` moves when the wall clock is stepped, so a creation-time MISMATCH alone is
@@ -347,6 +350,55 @@ def inflight_marker_holder(data_dir) -> "dict | None":
     except OSError:
         age = 0.0
     return {"pid": pid, "age_s": age}
+
+
+def write_progress(data_dir, *, phase: str, files_done: int, files_total: int) -> bool:
+    """ISS-INDEXBLIND-9.13.1-P2-001: publish how far THIS process's index run has got, beside `index.lock`, so
+    another process can read it. Numbers and a fixed phase word only; `files_done` counts from 1 and is the file
+    being worked on. Best effort: never raises, because telemetry must not stop an index; False = not saved.
+    Nothing removes the file; `read_progress` decides whose run it describes."""
+    path = Path(data_dir) / PROGRESS_FILE_NAME
+    tmp = path.with_name(f"{PROGRESS_FILE_NAME}.{uuid.uuid4().hex}.tmp")
+    created = False
+    try:
+        with open(tmp, "x", encoding="utf-8") as handle:  # "x": never follow or reuse an existing name
+            created = True
+            json.dump({"pid": os.getpid(), "phase": phase, "files_done": files_done, "files_total": files_total}, handle)
+        os.replace(tmp, path)
+        return True
+    except Exception:  # noqa: BLE001 - includes a reader holding the file open on Windows; the next write retries
+        if created:  # only this call's own file
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        return False
+
+
+def read_progress(data_dir) -> "dict | None":
+    """`{phase, files_done, files_total, age_s}` for the run holding `index.lock`, or None. The file must name the
+    lock holder's pid and be no older than the lock (one second allows for file-time rounding), so an earlier run's
+    numbers are never shown for a new one. Anything malformed is None. No pid is returned."""
+    path = Path(data_dir) / PROGRESS_FILE_NAME
+    try:
+        lock = read_lock_info(Path(data_dir) / LOCK_FILE_NAME)
+        with open(path, "rb") as handle:
+            data = json.loads(handle.read(4096))
+            written = os.fstat(handle.fileno()).st_mtime
+        started = datetime.fromisoformat(lock["started_utc"]).timestamp()
+        done, total, phase = data["files_done"], data["files_total"], data["phase"]
+        if (
+            data["pid"] != lock["pid"]
+            or written < started - 1.0
+            or phase not in PROGRESS_PHASES
+            or type(done) is not int
+            or type(total) is not int
+            or not 0 <= done <= total
+        ):
+            return None
+        return {"phase": phase, "files_done": done, "files_total": total, "age_s": max(0, int(time.time() - written))}
+    except Exception:  # noqa: BLE001 - an advisory signal
+        return None
 
 
 ARBITER_SUFFIX = ".arbiter"

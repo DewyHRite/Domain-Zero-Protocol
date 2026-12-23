@@ -725,10 +725,9 @@ def create_launch_socket(
 
     Task IMPL-CORTEXUIFIXEDORIGIN-9.13.0-001 (fixed-origin design, piece 1):
     a NON-ZERO `port` that is already bound by some OTHER process (`OSError`
-    with `errno.EADDRINUSE` -- this project's own idempotence check,
-    `is_launcher_running()`, already prevents a second DZP-tracked instance
-    from ever reaching this call in the first place, so this is always a
-    non-DZP occupant) falls back to an OS-assigned ephemeral port (`port=0`)
+    with `errno.EADDRINUSE` -- `is_launcher_running()` already prevents a
+    second instance of THIS project from reaching this call, so the occupant
+    is another project's Cortex UI or an unrelated program) falls back to an OS-assigned ephemeral port (`port=0`)
     for THIS launch, with a loud, visible `stderr` notice -- never a hard
     launch failure just because the configured fixed port happened to be
     taken. `port=0` itself is excluded from this fallback path (requesting
@@ -736,13 +735,11 @@ def create_launch_socket(
     fall back FROM), and every other `OSError`/exception still propagates
     unchanged, matching this function's pre-existing contract.
 
-    WINDOWS NOTE (confirmed by direct experiment, not assumed): `create_
-    bound_socket()`'s own `SO_REUSEADDR` (set to satisfy the loopback-bind
-    contract this function reuses unchanged) makes Windows report a
-    same-host port conflict as `WSAEACCES` (`errno.EACCES`, "access forbidden
-    by its permissions") rather than `WSAEADDRINUSE` when the OTHER socket
-    holding the port did NOT itself set `SO_REUSEADDR` -- the common case
-    for most listening services. `errno.EACCES` is therefore ALSO treated as
+    WINDOWS NOTE: `create_bound_socket()` binds with `SO_EXCLUSIVEADDRUSE`
+    there, and Windows can report a same-host port conflict as `WSAEACCES`
+    (`errno.EACCES`, "access forbidden by its permissions") rather than
+    `WSAEADDRINUSE`, depending on the options the OTHER socket set.
+    `errno.EACCES` is therefore ALSO treated as
     a port-conflict signal here, not just `errno.EADDRINUSE`. This is scoped
     narrowly enough to stay safe: this function only ever binds to a
     loopback host (`ALLOWED_LOOPBACK_HOSTS`, never privilege-gated) at a
@@ -751,13 +748,9 @@ def create_launch_socket(
     `EACCES` reaching this exact call site is never a legitimate
     "insufficient privilege for a low port" condition the way it could be
     on an arbitrary bind elsewhere -- it is, in practice, always a conflict.
-    A SEPARATE Windows quirk (confirmed, NOT mitigated by this fallback, out
-    of this task's scope): if the OTHER process's socket also has
-    `SO_REUSEADDR` set, Windows allows the bind to silently SUCCEED with no
-    exception at all (both sockets coexist, traffic delivery becomes
-    non-deterministic) -- there is no exception here to fall back FROM in
-    that case; that pre-existing `SO_REUSEADDR` characteristic predates this
-    task and is not solved by an except-clause."""
+    The exclusive option is what makes the conflict visible at all: with
+    `SO_REUSEADDR` on both sockets Windows let two projects' servers share one
+    port with no error (`ISS-UIPORTSHARE-9.13.1-P1-001`)."""
     # Lazily imported (AMD10-134 part 2): see `_LAZY_ATTRS`.
     _bind_config = _lazy("bind_config")
     _create_bound_socket = _lazy("create_bound_socket")
@@ -768,10 +761,8 @@ def create_launch_socket(
         if port != 0 and exc.errno in (errno.EADDRINUSE, errno.EACCES):
             print(
                 f"[cortex-ui] NOTICE: the configured fixed port {port} is already in "
-                "use by another process (not a tracked cortex-ui instance -- this "
-                "project's own idempotence check already rules that out before a new "
-                "launch is ever attempted). Falling back to an OS-assigned ephemeral "
-                "port for this launch only; protocol.config.yaml's cortex_ui.port is "
+                "use, probably by another project's Cortex UI. Both can stay open. "
+                "Falling back to an OS-assigned ephemeral port for this launch only; protocol.config.yaml's cortex_ui.port is "
                 "unchanged for next time.",
                 file=stderr,
             )
@@ -1245,7 +1236,7 @@ async def _post_ready(
     against the live app (no longer merely "any HTTP request to reach the
     live app") -- the expected real source being a previously-parked
     browser tab's own same-origin revival probe (frontend
-    `useServerRevivalProbe`, itself calling `POST /auth/revive` as of A5.4)
+    `useServerRevivalProbe`, itself calling `POST /auth/rejoin` as of A5.4)
     reconnecting to THIS launch because it landed on the SAME fixed origin
     (piece 1) as the one it parked against, claiming the pending bootstrap
     fragment, and completing `/auth/bootstrap` with it. If one arrives in
@@ -4468,6 +4459,12 @@ def _resolve_effective_config(
         merged["install_group"] = pc["install_group"]
 
     overlay = pc.get("cortex_ui")
+    if overlay is not None and not isinstance(overlay, dict):
+        print(
+            "[cortex-ui] WARNING: the cortex_ui section of protocol.config.yaml is not a mapping; "
+            "ignoring it, so all its settings take their defaults.",
+            file=sys.stderr,
+        )
     merged["cortex_ui"] = dict(overlay) if isinstance(overlay, dict) else {}
     return merged
 

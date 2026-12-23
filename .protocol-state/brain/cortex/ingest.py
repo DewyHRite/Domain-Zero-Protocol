@@ -13,10 +13,24 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
-from . import paths
+from . import index_lock, paths
 from .config import DEFAULT_CONFIG
 from .errors import CortexError
 from .index_admission import require_grant
+from .secret_values import (  # RULES_COMPLETE: its import fails when that file was cut short
+    RULES_COMPLETE,
+    _BRACKET_PAIRS,
+    _ESCAPE_RE,
+    _ESCAPED_TEMPLATE_RE,
+    _LEADING_PUNCTUATION,
+    _OUTER_PUNCTUATION,
+    _PLACEHOLDER_WORDS,
+    _TYPE_ANNOTATION_RE,
+    _TYPE_ANNOTATION_TOKENS,
+    _is_placeholder_trimmed,
+    _is_placeholder_value,
+    keyword_value_is_secret,
+)
 from .store import Chunk, Store, _SCOPED_PREFIX_RE
 
 
@@ -86,49 +100,7 @@ _SECRET_KEYWORD_RE = re.compile(
     r"(?i)(?:secret[_-]?access[_-]?key|access[_-]?key[_-]?id|api[_-]?key|"
     r"secret|password|passwd|token)\s*[:=]\s*(\S+)"
 )
-_PLACEHOLDER_WORDS = {
-    "your", "example", "changeme", "change-me", "placeholder", "redacted",
-    "tbd", "todo", "dummy", "none", "null", "xxx", "sample",
-}
-
-# SEC-DZPUP-9.9.4-010 (Megumi-ruled, mirrors SEC-DZPUP-9.9.4-005/-006/-007 in
-# scan_protected_records.py): a BOUNDED, exact/regex recognizer for TypeScript/
-# JSON-schema type-annotation tokens. Value-side ONLY — deliberately NOT added
-# to _PLACEHOLDER_WORDS, which is substring-matched (`word in low`, below) and
-# would therefore mask any value merely CONTAINING one of these tokens (e.g.
-# `password: correcthorse_string_x9`), a real detection weakening. This set is
-# matched via fullmatch only, so it cannot widen the substring-match surface.
-_TYPE_ANNOTATION_TOKENS = {
-    "string", "number", "boolean", "any", "unknown", "void", "object",
-    "undefined", "null", "bigint", "symbol", "never", "date",
-    "array", "record", "map", "set", "buffer",
-    "encryptedstring",
-}
-_TYPE_ANNOTATION_RE = re.compile(
-    r"^(?:" + "|".join(sorted(_TYPE_ANNOTATION_TOKENS, key=len, reverse=True)) + r")(\[\])?$",
-    re.IGNORECASE,
-)
-
-
-def _is_placeholder_value(value: str) -> bool:
-    """True when a keyword's value is an obvious placeholder, not a real secret."""
-    v = value.strip().strip("\"'`,;")
-    if not v:
-        return True
-    # Templated/bracketed placeholders: [..], <..>, {..}, $ENV, %VAR%
-    if v[0] in "[<{$%" or v[-1] in "]>}%":
-        return True
-    # Masks / dummies: ****, ----, xxxx, and embedded x-runs (re_xxxx, sk_xxxx)
-    if re.fullmatch(r"[x*\-_.]{3,}", v, re.I) or re.search(r"x{4,}", v, re.I):
-        return True
-    low = v.lower()
-    if any(word in low for word in _PLACEHOLDER_WORDS):
-        return True
-    if len(v) < 6:  # too short to be a credible secret
-        return True
-    if _TYPE_ANNOTATION_RE.fullmatch(v):
-        return True
-    return False
+# The rules that judge a keyword's value are shared with scripts/scan_protected_records.py: see cortex/secret_values.py.
 
 
 # ISS-LONGLINESECRETSCAN-9.13.0-001: SEGMENTED SCANNING of long texts.
@@ -193,8 +165,9 @@ SCAN_STEP = SCAN_WINDOW - SCAN_OVERLAP  # the stretch a window owns: 24576
 SCAN_YIELD_S = 0.0005
 _WHITESPACE_RE = re.compile(r"\s")  # a plain class scan: no nested quantifier, linear
 # SEC-LONGLINESCAN-9.13.0-P2-001: a whitespace run longer than this is shortened to exactly this many characters in the
-# scan-only copy. It must stay at least 2 (see the note above); 8 leaves ordinary indentation and column padding alone.
-SCAN_WS_RUN_CAP = 8
+# scan-only copy. It must stay at least 2 (see the note above) and above the widest gap between two
+# words of a passphrase (8, `secret_values._WORD_RUN_RE`); 9 leaves ordinary indentation and column padding alone.
+SCAN_WS_RUN_CAP = 9
 _LONG_WS_RE = re.compile(r"(?<!\s)\s{%d,}" % (SCAN_WS_RUN_CAP + 1))  # a run's real start (the lookbehind sees past `pos`)
 _NON_WS_RE = re.compile(r"\S")
 _NOT_SPACE_RE = re.compile(r"[^ ]")
@@ -430,6 +403,15 @@ def _strip_bounds(value: str, lo: int, hi: int, chars) -> tuple:
     return lo, hi
 
 
+def _in_pieces(value: str, char: str) -> bool:
+    """`char in value`, one bounded piece at a time."""
+    for a in range(0, len(value), _PLACEHOLDER_CHUNK):
+        if char in value[a : a + _PLACEHOLDER_CHUNK]:
+            return True
+        _yield_gil()
+    return False
+
+
 def _is_placeholder_long_value(value: str) -> bool:
     r"""`_is_placeholder_value` for a value longer than SCAN_WINDOW, with the two regex calls that scale badly replaced by
     exactly equivalent C string operations (measured at 6 MB: `re.search("x{4,}", v, re.I)` held the GIL for 0.13 s) and every
@@ -442,11 +424,20 @@ def _is_placeholder_long_value(value: str) -> bool:
     The test is not monotone (last character, trailing strip, length), so the strips run over the WHOLE value (piece by piece)
     and the other rules judge the stripped range, never a window of it. Used only by the windowed scan; values of SCAN_WINDOW
     characters or fewer keep the original function."""
-    lo, hi = _strip_bounds(value, 0, len(value), None)  # v = value.strip().strip("\"'`,;"), as index bounds
-    lo, hi = _strip_bounds(value, lo, hi, "\"'`,;")
+    lo, hi = _strip_bounds(value, 0, len(value), None)  # v = trim_outer_punctuation(value), as index bounds
+    hi = _strip_bounds(value, lo, hi, _OUTER_PUNCTUATION)[1]
+    if lo < hi and value[hi - 1] in _BRACKET_PAIRS:  # see `trim_outer_punctuation`
+        unpaired = "".join(c for c, opening in _BRACKET_PAIRS.items() if not _in_pieces(value, opening))
+        hi = _strip_bounds(value, lo, hi, _OUTER_PUNCTUATION + unpaired)[1]
+    lo = _strip_bounds(value, lo, hi, _LEADING_PUNCTUATION)[0]
+    escape = _ESCAPE_RE.match(value, lo, hi)
+    if escape:
+        lo = _strip_bounds(value, escape.end(), hi, _LEADING_PUNCTUATION)[0]
+    if hi - lo <= min(SCAN_WINDOW, _PLACEHOLDER_CHUNK):  # little is left: the ordinary rules, on a bounded slice
+        return _is_placeholder_trimmed(value[lo:hi])
     if lo >= hi:
         return True
-    if value[lo] in "[<{$%" or value[hi - 1] in "]>}%":
+    if value[lo] in "[<{$%" or value[hi - 1] in _BRACKET_PAIRS or _ESCAPED_TEMPLATE_RE.match(value, lo, hi):
         return True
     size = hi - lo
     if size >= 3:  # every character in the mask class [x*-_.] (either case of x): no piece holds a character outside it
@@ -487,7 +478,8 @@ def _extend_to_whitespace(text: str, v_end: int) -> int:
 
 
 def _keyword_secret_windows(text: str) -> bool:
-    """`any(not _is_placeholder_value(m.group(1)) for m in _SECRET_KEYWORD_RE.finditer(text))`, one window at a time."""
+    """`any(keyword_value_is_secret(text, m.start(), *m.span(1)) for m in _SECRET_KEYWORD_RE.finditer(text))`, one window at a
+    time."""
     n = len(text)
     resume = 0  # nothing before this position may start a match: it lies inside a value already judged
     for pos in range(0, n, SCAN_STEP):
@@ -506,8 +498,8 @@ def _keyword_secret_windows(text: str) -> bool:
             v_start, v_end = m.span(1)
             if not last and v_end >= end:
                 v_end = _extend_to_whitespace(text, v_end)
-            value = text[v_start:v_end]
-            if not (_is_placeholder_value(value) if v_end - v_start <= SCAN_WINDOW else _is_placeholder_long_value(value)):
+            judge = _is_placeholder_value if v_end - v_start <= SCAN_WINDOW else _is_placeholder_long_value
+            if keyword_value_is_secret(text, m.start(), v_start, v_end, judge):
                 return True
             scan = resume = v_end
         if not last:
@@ -527,7 +519,7 @@ def _contains_secret(text: str, squeezed_copy: bool) -> bool:
             # gives the regex's exact verdict in linear time (SEC-JWTREDOS-9.13.0-P2-001)
             if _jwt_token(text, True) if pattern is _JWT_PATTERN else pattern.search(text):
                 return True
-        return any(not _is_placeholder_value(m.group(1)) for m in _SECRET_KEYWORD_RE.finditer(text))
+        return any(keyword_value_is_secret(text, m.start(), *m.span(1)) for m in _SECRET_KEYWORD_RE.finditer(text))
     try:
         # the JWT regex is quadratic on a run of valid openings, so a long text is judged by _jwt_token instead (see the note above);
         # the two strict tail patterns come last: the ordinary patterns get every window first
@@ -631,7 +623,7 @@ def _safe_candidate(repo: Path, path: Path, cfg: dict) -> bool:
     # index_extensions with data_dir inside the repo.
     generated = (
         "brain.db", "cortex-snapshot.md", "model-cache", "index.log",
-        "index-stderr.log", "index-stdout.log", "memories/",
+        "index-stderr.log", "index-stdout.log", "index-progress.json", "memories/",
     )
     # Generated-files guard: hardcoded Cortex artefacts that must never be indexed.
     # Listed separately from exclude_tokens so they fire unconditionally and cannot
@@ -944,9 +936,11 @@ class _WindowCtl:
     """Run-scoped state shared by `index()` and `_flush_windowed()`: the hook, the batch size in force, the
     retry policy and the counters the hook is told. One per `index()` call; `hook` is None for a plain run."""
 
-    __slots__ = ("hook", "batch_size", "max_batch_size", "backoffs", "files_scanned", "files_done", "chunks_upserted")
+    __slots__ = ("hook", "batch_size", "max_batch_size", "backoffs", "files_scanned", "files_done", "chunks_upserted",
+                 "progress_dir", "_progress_at", "_progress_phase")
 
-    def __init__(self, hook: "Optional[WindowHook]", batch_size: int, backoffs: "tuple[float, ...]") -> None:
+    def __init__(self, hook: "Optional[WindowHook]", batch_size: int, backoffs: "tuple[float, ...]",
+                 progress_dir: "Optional[Path]" = None) -> None:
         self.hook = hook
         self.batch_size = batch_size
         self.max_batch_size = batch_size  # the CONFIGURED size: the ceiling a restore may reach, never exceeded
@@ -954,8 +948,24 @@ class _WindowCtl:
         self.files_scanned = 0
         self.files_done = 0
         self.chunks_upserted = 0
+        self.progress_dir = progress_dir  # where other processes read this run's progress; None = not published
+        self._progress_at = 0.0
+        self._progress_phase = ""
+
+    def publish(self, phase: str) -> None:
+        """Save the counts for other processes: on every change of phase, else at most every PROGRESS_INTERVAL_S."""
+        if self.progress_dir is None:
+            return
+        now = time.monotonic()
+        if phase == self._progress_phase and now - self._progress_at < index_lock.PROGRESS_INTERVAL_S:
+            return
+        if index_lock.write_progress(
+            self.progress_dir, phase=phase, files_done=self.files_done, files_total=self.files_scanned
+        ):  # a write that failed is retried at the next call, not after the interval
+            self._progress_at, self._progress_phase = now, phase
 
     def call(self, phase: str, window_chunks: int = 0) -> None:
+        self.publish(phase)
         if self.hook is None:
             return
         decision = self.hook(
@@ -1074,6 +1084,7 @@ def index(repo_root: str | Path, cfg: dict, store: Store, embedder, *, dry_run: 
         None if dry_run else window_hook,
         batch_size,
         tuple(float(b) for b in (flush_retry_backoffs or ())),
+        None if dry_run or getattr(store, "db_path", None) is None else Path(store.db_path).parent,
     )
     files: "list[Path]" = []
     all_chunks = upserted = skipped = removed = 0
@@ -1142,6 +1153,7 @@ def index(repo_root: str | Path, cfg: dict, store: Store, embedder, *, dry_run: 
         discovered_sources: set[str] = set()
         for file_index, path in enumerate(files, 1):
             ctl.files_done = file_index
+            ctl.publish("window")  # a long stretch of unchanged files flushes nothing and calls no hook
             rel = path.relative_to(Path(repo_root).resolve()).as_posix()
             skey = _storage_key(scope, rel)
             # AMD14-2: a tombstoned source is skipped BEFORE it is ever added to
@@ -1795,9 +1807,10 @@ def freshness_summary(repo_root: str | Path, cfg: dict, store: Store, install_sc
     indexed = {s for s in store.list_indexed_sources() if _belongs_to_scope(s, scope)}
     changed = []
     missing = sorted(indexed - set(discovered))
+    recorded = store.source_states(discovered)
     for skey, path in discovered.items():
         stat = path.stat()
-        if store.source_state(skey) != (stat.st_mtime_ns, stat.st_size):
+        if recorded.get(skey) != (stat.st_mtime_ns, stat.st_size):
             changed.append(skey)
     return {
         "files_discovered": len(discovered),

@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # DZP Record Rotation Skill
 
 **Name:** dzp-rotate
@@ -66,8 +66,8 @@ Placed after the subcommand it fails with an argument error.
 | `check [--json]` | Advisory-only: reports which of the three records are due for rotation (byte-size threshold, derived from Cortex's `max_file_bytes`). Never mutates anything. | `0` = none due, `1` = at least one due |
 | `status` | Read-only summary: chain link count + last-rotation timestamp per record, plus the same advisory lines as `check`. | always `0` |
 | `verify [--json]` | Read-only on-disk chain-integrity check across all three chains. | `0` = all chains verified, `1` = one or more problems found |
-| `rotate <record>` | Archives the named record, verifies archive integrity, resets the live file, extends the hash chain, and **stages** (never commits) the result. | `0` = success, `1` = refused (not due, and no `--force`), `2` = failed mid-operation |
-| `rotate --all` | Rotates every configured record; a per-record refusal (not due) is a routine skip under `--all`, not a batch failure. | `0` unless a hard failure (`2`) occurs |
+| `rotate <record>` | Archives the named record, verifies archive integrity, resets the live file, extends the hash chain, and **stages** (never commits) the result. | `0` = success, `1` = refused, nothing changed (not due and no `--force`, uncommitted edits, or git would not stage the result), `2` = failed mid-operation |
+| `rotate --all` | Rotates every configured record; a record that is not due is a routine skip under `--all`, not a batch failure. A due record that is refused does not stop the others. | `0` = every due record rotated, `2` = a due record was refused, or a hard failure |
 | `rotate <record> --force --confirm-irreversible` | Rotates even if not due. Both flags are required together — `--force` alone still exits `1`. | see above |
 | `genesis [--accept-disk-hash]` | One-time chain-initialization for a record with no prior chain (spec s9). | `0` = success, `2` = refused |
 
@@ -101,20 +101,24 @@ recovery procedures.
 
 - **Never commits or pushes** (REQ-12). Every `rotate` invocation stages its changes; review
   `git diff --cached --stat` and commit as a separate, USER-gated step. `genesis` does NOT stage:
-  run `git add .protocol-state/archive .protocol-state/rotation-anchors.json` first (`domain-record`
-  is gitignored and has nothing to stage), then review and commit.
+  stage its outputs first, as listed under "Genesis staging" in `docs/guides/RECORD_ROTATION.md`, then
+  review and commit. Always stage `.protocol-state/rotation-anchors.json`, even when only `domain-record`
+  changed.
 - **`verify`/`status`/`check` are provably read-only** (REQ-13) — they never touch mtimes or file
   contents.
 - **Output never contains record body text** (REQ-14).
-- **`domain.record.md` is untracked/gitignored** — its chain is disk-only proof (no git backing);
-  `verify` reports this explicitly rather than silently treating it the same as the two tracked
-  records.
+- **`domain.record.md` can be private or in Git; the project decides, and nothing ignores it by default.**
+  Before writing private notes in it or rotating it, check `git ls-files -- .dzp-domain`, and see "Private or
+  in Git" in `docs/guides/RECORD_ROTATION.md`. A private record's chain is disk-only proof. One that is in
+  Git gets the same commit-time checks as the other two. `verify` says which applies, and `rotate` refuses
+  when the `tracked` setting and Git disagree.
 - **`--force` alone is refused** — rotating a record that is not yet due requires BOTH `--force`
   and `--confirm-irreversible`, since a forced rotation cannot be undone.
 - This skill composes with, and does not replace, `protocol.config.yaml`'s
   `protected_documents`/`record_rotation` sections and the `DZP_ALLOW_PROTECTED_REWRITE` override
-  documented in the root `CLAUDE.md` (rotation is exactly the authorized-rewrite case that override
-  exists for).
+  documented in the root `CLAUDE.md`. Rotation needs no override, and must not use one: the override
+  turns off the check that proves the rotation. It is for an emergency restore or another change the owner
+  approved, such as removing a password.
 
 ---
 
@@ -124,6 +128,11 @@ recovery procedures.
   --confirm-irreversible` is given.
 - A hard failure mid-rotation (e.g. archive integrity mismatch): `rotate` exits `2` and prints the
   on-disk archive path + its SHA-256 to stderr for manual recovery.
+- Git would not stage the result (an ignore rule covers the archive, the chain or
+  `.protocol-state/rotation-anchors.json`, or the project is not a git repository): `rotate` checks
+  this before it writes anything, exits `1`, and prints git's message and what to do. `genesis` makes
+  the same check and exits `2`; outside a git repository it still back-fills, because nothing there
+  can be committed.
 - `genesis` on a record whose disk hash doesn't match an expected value, without
   `--accept-disk-hash`: exits `2` (refused).
 - Post-rotation Cortex re-index (`dzp.py event post-rotation`) is fail-soft by design — a Cortex

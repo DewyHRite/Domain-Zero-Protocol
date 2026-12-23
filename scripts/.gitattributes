@@ -1,0 +1,7 @@
+# ISS-PAYLOADCRLF-9.13.1-P1-001: shell scripts and git hooks must stay LF in a Windows checkout, or they do not run.
+# This file covers scripts/ only, so a project's own line-ending settings stay as they are.
+*.sh text eol=lf
+git-hooks/pre-commit text eol=lf
+git-hooks/commit-msg text eol=lf
+git-hooks/pre-push text eol=lf
+hooks/pre-commit text eol=lf

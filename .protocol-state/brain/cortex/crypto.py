@@ -322,10 +322,24 @@ def _keyring_set_real(account: str, value_b64: str) -> None:
     keyring.set_password(owner_pepper_service(account) or KEYRING_SERVICE, account, value_b64)
 
 
+def _keyring_forget_real(account: str) -> None:
+    """Best-effort removal of an owner-pepper entry the caller has just made and will not use. Other accounts are left alone."""
+    service = owner_pepper_service(account)
+    if service is None:
+        return
+    try:
+        refuse_real_keyring_without_test_guards()
+        import keyring
+        keyring.delete_password(service, account)
+    except Exception:  # noqa: BLE001 - an unused entry is harmless
+        pass
+
+
 # The names every caller and test patches. The `_real` implementations exist so a test can put the genuine routing
 # back after the suite-wide unmocked-write guard (tests/conftest.py) replaced `_keyring_set`.
 _keyring_get = _keyring_get_real
 _keyring_set = _keyring_set_real
+keyring_forget = _keyring_forget_real
 
 
 _WINDOWS_DRIVE_LETTER_NETLOC_RE = re.compile(r"^[A-Za-z]:$")
@@ -476,7 +490,7 @@ def _closing_sqlcipher_connection_class(sqlcipher3_module):
     return _CLOSING_SQLCIPHER_CLASS
 
 
-def open_encrypted_connection(db_path, key: bytes):
+def open_encrypted_connection(db_path, key: bytes, *, read_only: bool = False):
     """Open a SQLCipher connection, apply the key, load sqlite_vec, and mirror the
     plaintext Store.connect() setup. ``key`` is 32 raw bytes — SQLCipher raw-key hex.
 
@@ -487,6 +501,8 @@ def open_encrypted_connection(db_path, key: bytes):
     SEC-CORTEX-ENC-004 (v9.8.0): key must be exactly 32 bytes.  A shorter key
     (e.g. 16 bytes for AES-128) or a longer key would silently produce a different
     cipher configuration; reject early with a clear error.
+
+    ``read_only``: the driver itself refuses writes and never creates a missing file.
     """
     # SEC-CORTEX-ENC-004: validate key length before opening any connection.
     if not isinstance(key, (bytes, bytearray)) or len(key) != 32:
@@ -497,9 +513,18 @@ def open_encrypted_connection(db_path, key: bytes):
         raise DependencyError("sqlcipher3 not installed; install requirements-enc.txt") from exc
     # ISS-STORECONNCLOSE-9.13.0-001: the closing subclass, so `with store.connect() as conn:` closes the encrypted
     # connection at the end of the block exactly as the plaintext path does.
+    target = Path(db_path).resolve().as_uri() + "?mode=ro" if read_only else str(db_path)
     conn = sqlcipher3.connect(
-        str(db_path), timeout=10.0, factory=_closing_sqlcipher_connection_class(sqlcipher3)
+        target, uri=read_only, timeout=10.0, factory=_closing_sqlcipher_connection_class(sqlcipher3)
     )
+    try:
+        return _prepare_encrypted_connection(conn, sqlcipher3, key)
+    except BaseException:
+        conn.close()
+        raise
+
+
+def _prepare_encrypted_connection(conn, sqlcipher3, key: bytes):
     conn.row_factory = sqlcipher3.Row
     # Raw key (no KDF inside SQLCipher): PRAGMA key = "x'<hex>'". Parameterized form
     # is not supported for PRAGMA key in SQLCipher, so we build the hex literal from

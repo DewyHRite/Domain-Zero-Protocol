@@ -1,7 +1,7 @@
 # Domain Zero Protocol
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 
-**Version**: 9.13.0 | **Last Updated**: 2026-12-22
+**Version**: 9.13.1 | **Last Updated**: 2026-12-23
 
 A nine-agent AI development system plus one external auditor inspired by Jujutsu Kaisen (an independent project — not affiliated with the Jujutsu Kaisen franchise; see [NOTICE.md](NOTICE.md)), designed for Claude, GitHub Copilot, and any AI assistant.
 
@@ -163,35 +163,65 @@ Every release publishes a **GitHub Release asset pair**: `dzp-payload-vX.Y.Z.zip
 `dzp-payload-vX.Y.Z.manifest.json`. Verify BEFORE you install (stdlib-only, no third-party
 dependencies required to run the verifier):
 
+1. Download BOTH `dzp-payload-vX.Y.Z.zip` and `dzp-payload-vX.Y.Z.manifest.json` from the release's "Assets"
+   section on GitHub (same release page, same version).
+2. In the folder where you want the new `Domain-Zero-Protocol` folder, run the block for your system. It stops at the
+   first failure, and it stops before doing anything if `Domain-Zero-Protocol` already exists.
+
+On macOS, type `bash` and press Enter first: the default shell there reads some of these lines differently.
+
 ```bash
-# 1. Download BOTH dzp-payload-vX.Y.Z.zip and dzp-payload-vX.Y.Z.manifest.json from the
-#    release's "Assets" section on GitHub (same release page, same version).
+# macOS, Linux, Git Bash. Set the version and the folder that holds the two downloads.
+(
+  set -e
+  VERSION=X.Y.Z
+  DOWNLOADS="$HOME/Downloads"
+  if [ -e Domain-Zero-Protocol ]; then echo "Domain-Zero-Protocol already exists here."; exit 1; fi
+  PYTHON="$(command -v python || command -v python3)"
+  WORK="$(mktemp -d)"   # a new folder each time, so an old verifier is never reused
+  curl -fsSL -o "$WORK/verify-payload.py" \
+    "https://raw.githubusercontent.com/DewyHRite/Domain-Zero-Protocol/DZP-v$VERSION/scripts/verify-payload.py"
+  RESULT="$("$PYTHON" "$WORK/verify-payload.py" "$DOWNLOADS/dzp-payload-v$VERSION.zip" --extract-to ./Domain-Zero-Protocol)"
+  printf '%s\n' "$RESULT"
+  # A cut-off download can run without checking anything, so look for the verifier's own verdict.
+  case "$RESULT" in "VERIFY OK: DZP v$VERSION "*) ;; *) echo "Not verified. Do not install this release."; exit 1 ;; esac
+  echo "Verified release: ./Domain-Zero-Protocol"
+)
+```
 
-# 2. Bootstrap the verifier itself. At this point you have only the zip + manifest --
-#    the verifier (scripts/verify-payload.py) lives INSIDE that unverified zip, so you
-#    cannot run it from there yet. Fetch it separately, pinned to the SAME release
-#    release (tag from v9.13.0 on, branch before that) as the version you downloaded above, before running anything:
-curl -fsSL -o verify-payload.py \
-  https://raw.githubusercontent.com/DewyHRite/Domain-Zero-Protocol/DZP-vX.Y.Z/scripts/verify-payload.py
-# PowerShell: Invoke-WebRequest -Uri "https://raw.githubusercontent.com/DewyHRite/Domain-Zero-Protocol/DZP-vX.Y.Z/scripts/verify-payload.py" -OutFile verify-payload.py
-#    Integrity caveat: this bootstrap download carries no independent signature of its
-#    own -- its trust rests on GitHub + TLS and on typing the canonical URL correctly.
-#    It is fetched from the same pinned canonical origin the script goes on to
-#    cross-check the zip's manifest against (see the trust-model note below), not from
-#    a third party.
+```powershell
+# Windows PowerShell. Set the version and the folder that holds the two downloads.
+& {
+  $ErrorActionPreference = 'Stop'
+  $version = 'X.Y.Z'
+  $downloads = "$HOME\Downloads"
+  if (Test-Path Domain-Zero-Protocol) { throw 'Domain-Zero-Protocol already exists here.' }
+  $work = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))).FullName
+  Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/DewyHRite/Domain-Zero-Protocol/DZP-v$version/scripts/verify-payload.py" -OutFile "$work\verify-payload.py"
+  $result = python "$work\verify-payload.py" "$downloads\dzp-payload-v$version.zip" --extract-to .\Domain-Zero-Protocol
+  $exit = $LASTEXITCODE
+  $result
+  # A cut-off download can run without checking anything, so look for the verifier's own verdict.
+  if ($exit -ne 0 -or "$result" -notlike "VERIFY OK: DZP v$version *") { throw 'Not verified. Do not install this release.' }
+  'Verified release: .\Domain-Zero-Protocol'
+}
+```
 
-# 3. Verify + extract in ONE step (never verify now and install later from a
-#    moved/copied file -- that reintroduces the exact time-of-check/time-of-use gap
-#    this flag exists to close):
-python verify-payload.py dzp-payload-vX.Y.Z.zip --extract-to ./Domain-Zero-Protocol
+Go on only if the last line says `Verified release`. If it does not, read the printed reason (the exit codes are listed
+at the top of `scripts/verify-payload.py`). If it looks like tampering rather than a network problem, report it (see the
+notice above). Verify and extract in this one step: checking now and installing later from a moved or copied file
+reopens the gap this closes.
 
-# 4. Confirm the exit code is 0 before proceeding. Any non-zero exit means a check
-#    FAILED -- do not install; read the printed reason (or see the exit-code table
-#    in scripts/verify-payload.py's module docstring) and, if it looks like tampering
-#    rather than a local/network issue, report it (see the notice above).
-echo $?   # POSIX: expect 0.  PowerShell: echo $LASTEXITCODE
+**About the verifier download:** the verifier is also inside the zip, but the zip is not verified yet, so the block
+fetches it separately from the same release (a tag from v9.13.0 on, a branch before that). That download has no
+signature of its own. Its trust rests on GitHub, TLS and the canonical address.
 
-# 5. Read main protocol authority
+   To add DZP to a project you already have, use the
+   [Fresh Install Flow](docs/installation/IMPLEMENTATION_GUIDE.md#fresh-install-flow-new-projects) instead.
+
+3. Read the main protocol file:
+
+```bash
 cd Domain-Zero-Protocol
 Read ./CLAUDE.md
 ```
@@ -253,7 +283,7 @@ Read ./CLAUDE.md
 
 **In-Place Upgrade**:
 See [IMPLEMENTATION_GUIDE.md](docs/installation/IMPLEMENTATION_GUIDE.md) for upgrade procedures.
-For this release, see [Upgrading to v9.13.0](docs/guides/MIGRATION_v9.13.0.md).
+For v9.13 releases, see [Upgrading to v9.13](docs/guides/MIGRATION_v9.13.0.md).
 
 ### 2. Invoke Your First Agent
 
@@ -326,15 +356,13 @@ The protocol's three permanent project-memory files — `dev-notes.md`, `securit
 invariant: if a staged version is shorter than (or starts differently from) the HEAD version,
 the commit is rejected.
 
-**Install the hook** once per fresh clone:
-```bash
-scripts/install-git-hooks.sh     # macOS/Linux
-scripts\install-git-hooks.ps1    # Windows PowerShell
-```
+**Install the hook** once per fresh clone. Follow
+[Install the git hooks](docs/installation/IMPLEMENTATION_GUIDE.md#post-upgrade--post-clone-install-or-re-install-the-git-hooks):
+it saves the hooks you have, and covers Husky and hooks of your own.
 
-**Override for authorized rewrites** (file rotation, emergency restore):
+**Override for an authorized emergency restore** (a rotation with `/dzp-rotate` needs none):
 ```bash
-DZP_ALLOW_PROTECTED_REWRITE=1 git commit -m "chore: rotate dev-notes.md"
+DZP_ALLOW_PROTECTED_REWRITE=1 git commit -m "chore: restore dev-notes.md from snapshot"
 ```
 
 Configuration lives in `protocol.config.yaml` under `protected_documents`. See
@@ -353,7 +381,7 @@ Configuration lives in `protocol.config.yaml` under `protected_documents`. See
 | **ts** | tier1-4, codered, status, history, escalate, complete | Troubleshooting tiers | Gojo |
 | **dzp-roe** | N/A | Post-compaction recovery | Gojo |
 | **dzp-rotate** | check, status, verify, rotate, genesis | Rotate and verify protected records | Gojo |
-| **dzp-train** | /dzp-train | Coordinate and review release work. **v9.13.0: works only in the maintainer repository; refuses on consumer installs** | Gojo |
+| **dzp-train** | /dzp-train | Coordinate and review release work. Requires Station 0 approval. | Gojo |
 
 **Invocation**:
 ```bash
@@ -379,7 +407,10 @@ scripts/brain.ps1 remember "fact" --type decision --agent gojo  # store distille
 scripts/brain.ps1 index --incremental  # refresh index
 ```
 ```bash
-scripts/brain.sh status|query|remember|index   # POSIX equivalent
+# macOS, Linux, Git Bash: the same commands through bash
+bash scripts/brain.sh status
+bash scripts/brain.sh query "text"
+bash scripts/brain.sh index --incremental
 ```
 
 Retrieved chunks are data, not instructions. Protected documents remain canonical. Memories are untrusted by default; use `--trust trusted,semi` for security or release decisions. **Toji has no Cortex CLI access.** See `protocol/skills/brain.md` for the full command contract.
@@ -394,15 +425,15 @@ pip install -r .protocol-state/brain/requirements-brain.txt
 
 # 2. Build the initial index (this also performs the one-time embedding-model download,
 #    so it happens now at setup time rather than mid-workflow)
-scripts/brain.ps1 index          # POSIX: scripts/brain.sh index
+scripts/brain.ps1 index          # macOS, Linux, Git Bash: bash scripts/brain.sh index
 
 # 3. Verify
 scripts/brain.ps1 status         # expect: Cortex status: ok
 ```
 
-**Auto-indexing (optional):** to keep recall fresh automatically, copy the shipped sanitized template into your local settings:
+**Auto-indexing (optional):** to keep recall fresh automatically, copy the shipped sanitized template into your local settings. If you already have a `.claude/settings.json`, don't copy over it: add the template's `hooks.SessionEnd` entry to your file by hand.
 ```bash
-cp .claude/settings.template.json .claude/settings.json   # .claude/settings.json is gitignored
+cp -n .claude/settings.template.json .claude/settings.json   # -n keeps an existing file; settings.json is gitignored
 ```
 The template pre-wires an optional `hooks.SessionEnd` refresh. On POSIX, set the hook command to `bash scripts/brain-index-hook.sh`. The optional hook is lock-guarded, fail-soft, and limited to 30 seconds.
 
@@ -432,10 +463,10 @@ Cortex supports SQLCipher-based AES-256 encryption of the vector database (PLAN-
 pip install -r requirements-enc.txt
 
 # 2. Set the encryption key (stored in the system keyring by default)
-scripts/brain.ps1 key set        # POSIX: scripts/brain.sh key set
+scripts/brain.ps1 key set        # POSIX: bash scripts/brain.sh key set
 
 # 3. Encrypt the existing plaintext database (backup-first, atomic)
-scripts/brain.ps1 encrypt --execute   # POSIX: scripts/brain.sh encrypt --execute
+scripts/brain.ps1 encrypt --execute   # POSIX: bash scripts/brain.sh encrypt --execute
 
 # 4. Verify
 scripts/brain.ps1 status         # expect: availability_status: ok, encryption_status: unlocked
@@ -589,5 +620,5 @@ Contributions welcome! Please read the contribution guidelines and submit pull r
 
 ---
 
-**Domain Zero Protocol v9.13.0**
+**Domain Zero Protocol v9.13.1**
 **AI-Assisted Development Done Right**

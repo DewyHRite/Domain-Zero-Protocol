@@ -212,7 +212,7 @@ security-design.md` §2/§3, `@approved`), remediating Toji finding `UX-001`
 (`audits/2026-08-24-toji-cortex-ui-usability-session-lifecycle-external-
 users.md`). The route remains STRICTLY NON-TOUCHING -- reuses
 `validate_authenticated_session()` UNCHANGED; `SEC-AUTH-9.13.0-001`'s own
-guarantee (a status poll must never itself slide the 30-minute idle
+guarantee (a status poll must never itself slide the idle
 window it is merely reporting on) is extended, not reopened, by this
 task. See `AuthService.session_status_fields()`'s own docstring for the
 `next_action` priority-ordering formula and the binding time-authority
@@ -221,7 +221,7 @@ discipline (Megumi §2: every wall-clock deadline is computed from
 monotonic deltas, never a monotonic float reinterpreted as an epoch
 instant). Scope discipline: this task touches ONLY this module (plus its
 test suite) -- A5.2 through A5.7 (`/auth/continue`, the bounded
-reauthentication tombstone, `/auth/revive`, logout CSRF, etc.) are
+reauthentication tombstone, `/auth/rejoin`, logout CSRF, etc.) are
 serialized behind this row precisely because they all edit this same
 file, and are DELIBERATELY NOT implemented here.
 
@@ -277,12 +277,12 @@ password form to `login()`, which cannot succeed once a session has
 genuinely expired (`_require_pre_auth_session` finds nothing to
 promote -- a doomed form shown to the owner). Governing design: Megumi's
 2026-08-24 security design doc §5 (5.1-5.4), `@approved`,
-`SEC-CORTEXUI-9.13.0-059` candidate, implemented verbatim EXCEPT for one
-USER-directed constant override: `REAUTH_GRACE_WINDOW_SECONDS` is
-`900.0` (15 minutes) per USER decision D9, superseding §5.2's own
-proposed `300.0` (5 minutes) -- `SIGNED_OUT_MARKER_TTL_SECONDS` follows
-the same 900.0 window (same duration, separate name for clarity, per
-§5.2's own text).
+`SEC-CORTEXUI-9.13.0-059` candidate, implemented verbatim EXCEPT for
+one since-changed constant: `REAUTH_GRACE_WINDOW_SECONDS` is now 12 hours by
+default and configurable (ISS-UISESSIONTIMES-9.13.1-P2-001), replacing §5.2's
+`300.0` and decision D9's `900.0`. `SIGNED_OUT_MARKER_TTL_SECONDS` stays at
+900.0: sign-out deletes the session, so nothing becomes recoverable when the
+marker lapses.
 
 ONE MECHANISM SERVES BOTH IDLE AND ABSOLUTE EXPIRY (design §5.1, ruling
 on Nobara's own §12.3 open question -- resolved, not deferred): a
@@ -375,7 +375,7 @@ owns, not the population task A5.6 owns.
 `IMPL-IDTRACE-9.13.0-001`, same id A5.2's docstring already cites for
 its own, narrower share of the same design section -- Megumi's review
 assigns the final registry id). Scope discipline unchanged: A5.4 through
-A5.7 (`/auth/revive`, logout CSRF, timezone persistence) remain
+A5.7 (`/auth/rejoin`, logout CSRF, timezone persistence) remain
 DELIBERATELY NOT implemented here.
 
 AMENDMENT 5, TASK A5.4 (v9.13.0, fourth row of the Amendment 5 `auth.py`
@@ -383,7 +383,7 @@ serial chain in this task's dispatch order -- dependency A5.1's
 `process_instance_id`, dispatched after A5.6 in Mission Control's actual
 train ordering; see Megumi's 2026-08-24 plan-review Task 1 Sec3.1 for the
 `auth.py`-shared-file serialization concern this row is one link of):
-`POST /api/v1/auth/revive`, plus the launcher-side half of the fix
+`POST /api/v1/auth/rejoin`, plus the launcher-side half of the fix
 (module `cortex_ui.launcher`'s `_wait_for_revival_signal()`) and the
 frontend half (`frontend/cortex-ui/src/hooks/useServerRevivalProbe.ts`).
 Governing design: Megumi's 2026-08-24 security design doc Sec6 (6.1-6.3),
@@ -417,7 +417,7 @@ revival probe is what distinguishes "the SAME process had a transient
 blip" from "a GENUINELY NEW process is now running" -- something mere
 request arrival can never distinguish.
 
-`POST /api/v1/auth/revive` (design Sec6.2) -- deliberately `POST`, not
+`POST /api/v1/auth/rejoin` (design Sec6.2) -- deliberately `POST`, not
 `GET`, even though no request body is required: this route has a
 mutating side effect (it can single-claim the one pending bootstrap
 grant, see `AuthService.claim_pending_bootstrap_fragment()` below), and a
@@ -644,7 +644,7 @@ test_a_reopen_secret_from_one_process_is_rejected_against_a_fresh_authservice`).
 `_REOPEN_SECRET_HEADER_NAME` (`X-Cortex-UI-Reopen-Secret`) -- a
 header-borne SHARED SECRET, not a session/CSRF token: no session exists
 for this route to have issued a CSRF token against (same reasoning as
-`/auth/reauthenticate`/`/auth/revive`), and a header-borne bearer
+`/auth/reauthenticate`/`/auth/rejoin`), and a header-borne bearer
 credential is inherently CSRF-resistant in a way a cookie-based route is
 not -- classic CSRF depends on an AMBIENT credential (a cookie) the
 browser attaches automatically; a custom header requires the attacker's
@@ -776,6 +776,7 @@ record: `.protocol-state/pending-appends/
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import secrets
 import threading
@@ -800,7 +801,8 @@ from cortex.errors import (
 from cortex_ui.bootstrap_ttl import (
     DEFAULT_BOOTSTRAP_TOKEN_TTL_SECONDS as _SHARED_DEFAULT_BOOTSTRAP_TOKEN_TTL_SECONDS,
 )
-from cortex_ui.fail_soft_log import log_fail_soft_exception_type
+from cortex_ui.fail_soft_log import log_fail_soft_exception_type, log_static_warning
+from cortex_ui.session_limits import DEFAULT_SESSION_LIMITS, SessionLimits
 from cortex_ui.service._verify_lockout import (
     LockedOutError,
     SessionLockRegistry,
@@ -828,6 +830,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 __all__ = [
     "DEFAULT_BOOTSTRAP_TOKEN_TTL_SECONDS",
     "SESSION_COOKIE_NAME",
+    "session_cookie_name_for",
     "SESSION_INACTIVITY_TIMEOUT_SECONDS",
     "SESSION_ABSOLUTE_TIMEOUT_SECONDS",
     "SESSION_IDLE_WARNING_THRESHOLD_SECONDS",
@@ -836,6 +839,9 @@ __all__ = [
     "LOGIN_RATE_LIMIT_WINDOW_SECONDS",
     "LOGIN_RATE_LIMIT_LOCKOUT_SECONDS",
     "REAUTH_GRACE_WINDOW_SECONDS",
+    "MAX_ENDED_SESSION_RECORDS",
+    "REAUTH_MAX_FAILURES_PER_RECORD",
+    "PRE_AUTH_SESSION_TIMEOUT_SECONDS",
     "SIGNED_OUT_MARKER_TTL_SECONDS",
     "REAUTH_RATE_LIMIT_MAX_ATTEMPTS",
     "REAUTH_RATE_LIMIT_WINDOW_SECONDS",
@@ -868,26 +874,19 @@ DEFAULT_BOOTSTRAP_TOKEN_TTL_SECONDS = _SHARED_DEFAULT_BOOTSTRAP_TOKEN_TTL_SECOND
 
 SESSION_COOKIE_NAME = "dzp_cortex_session"
 
-# Sliding-window inactivity timeout (governing Sec6.1: "Sessions expire
-# after inactivity"). 30 minutes -- a generous default for a local
-# single-owner tool; this task does not introduce a configurable-preference
-# surface for it (governing Sec7.2's preference allowlist is a separate,
-# later concern this task does not own).
-SESSION_INACTIVITY_TIMEOUT_SECONDS = 30 * 60.0
+# The DEFAULT sign-in time limits (ISS-UISESSIONTIMES-9.13.1-P2-001). A
+# running service uses `AuthService.limits`, which `create_app()` resolves from
+# the `cortex_ui.session_*` settings -- see `cortex_ui/session_limits.py`.
+# Idle (sliding window): "Sessions expire after inactivity" (governing Sec6.1).
+SESSION_INACTIVITY_TIMEOUT_SECONDS = DEFAULT_SESSION_LIMITS.idle_timeout_seconds
 
-# Absolute session lifetime regardless of activity -- a defense-in-depth
-# ceiling consistent with governing Sec6.1's "and at service shutdown"
-# language (a session must not silently outlive a reasonable bound even if
-# kept alive by uninterrupted low-frequency activity). 12 hours.
-SESSION_ABSOLUTE_TIMEOUT_SECONDS = 12 * 60 * 60.0
+# Absolute session lifetime regardless of activity.
+SESSION_ABSOLUTE_TIMEOUT_SECONDS = DEFAULT_SESSION_LIMITS.max_lifetime_seconds
 
-# Amendment 5 / task A5.1 (v9.13.0, Megumi's 2026-08-24 security design
-# doc, SEC-CORTEXUI-9.13.0-051): the extended `/auth/status`
-# contract's warning-window and final-announcement thresholds. See
-# `AuthService.session_status_fields()` for the closed 3-state `next_action`
-# formula these feed.
-SESSION_IDLE_WARNING_THRESHOLD_SECONDS = 300.0
-SESSION_IDLE_FINAL_WARNING_SECONDS = 60.0
+# The `/auth/status` warning-window and final-announcement thresholds
+# (SEC-CORTEXUI-9.13.0-051), see `AuthService.session_status_fields()`.
+SESSION_IDLE_WARNING_THRESHOLD_SECONDS = DEFAULT_SESSION_LIMITS.warning_seconds
+SESSION_IDLE_FINAL_WARNING_SECONDS = DEFAULT_SESSION_LIMITS.final_warning_seconds
 
 # Rate limiting on /auth/login -- see module docstring's RATE LIMITING
 # section for why "field-level" leakage does not apply to a single-owner,
@@ -897,21 +896,33 @@ LOGIN_RATE_LIMIT_MAX_ATTEMPTS = 5
 LOGIN_RATE_LIMIT_WINDOW_SECONDS = 60.0
 LOGIN_RATE_LIMIT_LOCKOUT_SECONDS = 30.0
 
-# Amendment 5 / task A5.3 (Megumi's 2026-08-24 security design doc §5.2,
-# `SEC-CORTEXUI-9.13.0-063`): the bounded reauthentication
-# tombstone's own grace window. `REAUTH_GRACE_WINDOW_SECONDS` is `900.0`
-# (15 minutes) per USER decision D9 -- this OVERRIDES §5.2's own proposed
-# `300.0` (5 minutes); D9 is a disclosed policy tradeoff, not a
-# security-mandated value (design §12 item 1: "a one-constant change with
-# no structural impact on this design"). `SIGNED_OUT_MARKER_TTL_SECONDS`
-# follows the SAME window, a separate name per §5.2's own text ("same
-# window, separate name for clarity"). Rate-limit constants mirror
-# `LOGIN_RATE_LIMIT_*` exactly (same shape, for operator-predictability)
-# but are a wholly INDEPENDENT counter -- see `AuthService._reauth_attempts`/
-# `_reauth_lockout_until` below.
-REAUTH_GRACE_WINDOW_SECONDS = 900.0
+# Amendment 5 / task A5.3 (`SEC-CORTEXUI-9.13.0-063`): after a session
+# expires, how long the same page accepts the password to sign back in (default
+# 12 h, ISS-UISESSIONTIMES-9.13.1-P2-001, replacing decision D9's 15 minutes).
+# Counted from the moment of expiry. A signed-out marker only labels
+# `reauth-status` as "signed_out"; it stays at 15 minutes, because sign-out
+# deletes the session outright and nothing becomes recoverable when it lapses.
+# Rate-limit constants mirror `LOGIN_RATE_LIMIT_*` but are a wholly
+# INDEPENDENT counter -- see `AuthService._reauth_attempts` below.
+REAUTH_GRACE_WINDOW_SECONDS = DEFAULT_SESSION_LIMITS.reauth_window_seconds
 SIGNED_OUT_MARKER_TTL_SECONDS = 900.0
+# Most ended-session records (and, separately, signed-out markers) kept at once.
+MAX_ENDED_SESSION_RECORDS = 64
+# Sign-in pages waiting for a password. Above this the least recently used is
+# dropped; signed-in sessions are never dropped to make room.
+MAX_PRE_AUTH_SESSIONS = 64
+# Signed-in sessions held at once. A sign-in above this is refused, never made
+# room for: dropping one would sign a working page out.
+MAX_AUTHENTICATED_SESSIONS = 64
 REAUTH_RATE_LIMIT_MAX_ATTEMPTS = 5
+# Lifetime cap on failed sign-back-ins against ONE ended-session record. The
+# per-30 s lockout alone allows thousands of guesses over a 12 h window.
+REAUTH_MAX_FAILURES_PER_RECORD = 20
+
+# Idle limit of a pre-auth (sign-in page) session, not configurable: it can be
+# used to guess at `/auth/login` or, on first run, to set the owner password.
+# A shorter configured idle limit or longest session applies too.
+PRE_AUTH_SESSION_TIMEOUT_SECONDS = 1800.0
 REAUTH_RATE_LIMIT_WINDOW_SECONDS = 60.0
 REAUTH_RATE_LIMIT_LOCKOUT_SECONDS = 30.0
 
@@ -943,7 +954,7 @@ class BootstrapTokenRecord:
 
     `claimed_for_revival` (Amendment 5 / task A5.4, design Sec6.2): `False`
     until `AuthService.claim_pending_bootstrap_fragment()` first hands this
-    record's fragment out to a `POST /auth/revive` caller -- single-claim,
+    record's fragment out to a `POST /auth/rejoin` caller -- single-claim,
     independent of (and never itself sufficient for) `consumed`, which
     still only ever flips inside `exchange_bootstrap_token()`. A fresh
     `issue_bootstrap_token()` call always builds a brand-new record, so
@@ -984,6 +995,7 @@ class ReauthTombstoneRecord:
 
     reason: str  # "idle_timeout" | "absolute_timeout"
     tombstone_expires_at: float
+    failed_attempts: int = 0  # at REAUTH_MAX_FAILURES_PER_RECORD the record reads as absent
 
 
 @dataclass
@@ -1018,6 +1030,10 @@ _GATE_PENDING = "pending"
 _REAL_GATES = frozenset({"enroll", "login"})
 
 
+class RetiredPageError(Exception):
+    """The page behind a password check has gone, and its lockout counters with it."""
+
+
 class AuthService:
     """In-process authentication state for one running cortex-ui service
     instance. Constructed once per app by
@@ -1033,6 +1049,8 @@ class AuthService:
         *,
         clock: "Callable[[], float]" = time.monotonic,
         project_name: str = "",
+        limits: SessionLimits = DEFAULT_SESSION_LIMITS,
+        revival_scope: str = "",
     ) -> None:
         """`conn_factory` is called ONCE PER CREDENTIAL OPERATION (never
         cached) and the returned connection is closed by this class after
@@ -1049,6 +1067,10 @@ class AuthService:
         self._conn_factory = conn_factory
         self._clock = clock
         self._project_name = project_name
+        self.limits = limits
+        # Told the id of a session with nothing left here, so that state held
+        # elsewhere (the CSRF token) goes with it. `create_app()` wires it.
+        self.on_session_retired: "Callable[[str], None] | None" = None
         # Amendment 5 / task A5.1 (Megumi §6.1): generated ONCE per process,
         # never persisted -- lets an authenticated tab know which process
         # generation it was last talking to (exposed via `/auth/status`'s
@@ -1090,6 +1112,10 @@ class AuthService:
         # (SESSION STORE docstring section): nothing here survives a
         # restart/new-instance either.
         self._login_verify_locks = SessionLockRegistry()
+        self._places_held = 0  # see hold_a_session_place()
+        self._revival_scope = revival_scope  # the repository: projects can share one store, and so one owner
+        self._revival_proof: "tuple[int, str] | None" = None  # see revival_proof()
+        self._credential_generation = 0  # raised by every password change made here
         # SEC-ARGONOFFLOAD-9.13.0-P3-006 (AMD10-100): the six per-session
         # counter dicts below (`_login_*`, `_reauth_*`) are mutated from
         # WORKER THREADS (the `on_success`/`on_failure` bookkeeping runs
@@ -1287,7 +1313,7 @@ class AuthService:
     def claim_pending_bootstrap_fragment(self) -> "str | None":
         """Single-claim delivery of the currently-pending, UNCONSUMED
         bootstrap token's URL FRAGMENT to the ONE caller (a `POST
-        /auth/revive` different-process branch) that asks first. This does
+        /auth/rejoin` different-process branch) that asks first. This does
         NOT exchange/consume the token itself -- `exchange_bootstrap_
         token()` remains the sole validating/consuming operation,
         unaffected by this method -- it only marks the record `claimed_
@@ -1350,13 +1376,73 @@ class AuthService:
             last_activity_at=now,
         )
         self._sessions[record.session_id] = record
+        self._sweep(now=now)
+        self._cap_pre_auth(keep=record.session_id)
         return record
 
-    @staticmethod
-    def _is_expired(record: SessionRecord, *, now: float) -> bool:
-        if now - record.last_activity_at > SESSION_INACTIVITY_TIMEOUT_SECONDS:
+    def _sweep(self, *, now: float) -> None:
+        """Ends every expired session. Run on issuance, because an abandoned
+        page is never looked up again."""
+        for session_id, record in list(self._sessions.items()):
+            if self._is_expired(record, now=now):
+                self._end_expired(session_id, record, now=now)
+        self._prune_ended_session_records(now=now)
+
+    def has_room_for_a_session(self) -> bool:
+        self._sweep(now=self._clock())
+        live = sum(1 for record in self._sessions.values() if record.stage == "authenticated")
+        return live + self._places_held < MAX_AUTHENTICATED_SESSIONS
+
+    @contextlib.contextmanager
+    def hold_a_session_place(self):
+        """Keeps one place free across an await. Sign in straight after the block, with no await between."""
+        self._places_held += 1
+        try:
+            yield
+        finally:
+            self._places_held -= 1
+
+    def _cap_pre_auth(self, *, keep: str) -> None:
+        waiting = sorted(
+            (r for r in self._sessions.values() if r.stage == "pre_auth" and r.session_id != keep),
+            key=lambda r: r.last_activity_at,
+        )
+        for record in waiting[: max(0, len(waiting) + 1 - MAX_PRE_AUTH_SESSIONS)]:
+            self.invalidate_session(record.session_id)
+
+    def _retire(self, session_id: str) -> None:
+        """Drops what else is held for an id that has neither a session nor a
+        return window."""
+        with self._counters_lock:
+            if session_id in self._sessions or session_id in self._reauth_tombstones:
+                return
+            self._login_attempts.pop(session_id, None)
+            self._login_lockout_until.pop(session_id, None)
+            self._reauth_attempts.pop(session_id, None)
+            self._reauth_lockout_until.pop(session_id, None)
+        if self.on_session_retired is not None:
+            self.on_session_retired(session_id)
+
+    def _expires_at(self, record: SessionRecord) -> float:
+        """The instant `record` stops being live: idle or longest-session, whichever is first."""
+        return min(
+            record.last_activity_at + self._idle_limit(record),
+            record.created_at + self.limits.max_lifetime_seconds,
+        )
+
+    def _idle_limit(self, record: SessionRecord) -> float:
+        if record.stage == "pre_auth":
+            return min(
+                PRE_AUTH_SESSION_TIMEOUT_SECONDS,
+                self.limits.idle_timeout_seconds,
+                self.limits.max_lifetime_seconds,
+            )
+        return self.limits.idle_timeout_seconds
+
+    def _is_expired(self, record: SessionRecord, *, now: float) -> bool:
+        if now - record.last_activity_at > self._idle_limit(record):
             return True
-        if now - record.created_at > SESSION_ABSOLUTE_TIMEOUT_SECONDS:
+        if now - record.created_at > self.limits.max_lifetime_seconds:
             return True
         return False
 
@@ -1390,22 +1476,31 @@ class AuthService:
             return None
         now = self._clock()
         if self._is_expired(record, now=now):
-            if record.stage == "authenticated":
-                reason = (
-                    "idle_timeout"
-                    if now - record.last_activity_at > SESSION_INACTIVITY_TIMEOUT_SECONDS
-                    else "absolute_timeout"
-                )
-                self._reauth_tombstones.setdefault(
-                    session_id,
-                    ReauthTombstoneRecord(
-                        reason=reason,
-                        tombstone_expires_at=now + REAUTH_GRACE_WINDOW_SECONDS,
-                    ),
-                )
-            del self._sessions[session_id]
+            self._end_expired(session_id, record, now=now)
             return None
         return record
+
+    def _end_expired(self, session_id: str, record: SessionRecord, *, now: float) -> None:
+        """Removes an expired session, leaving a signed-in one its return window."""
+        if record.stage == "authenticated":
+            reason = (
+                "idle_timeout"
+                if now - record.last_activity_at > self.limits.idle_timeout_seconds
+                else "absolute_timeout"
+            )
+            self._reauth_tombstones.setdefault(
+                session_id,
+                ReauthTombstoneRecord(
+                    reason=reason,
+                    # Counted from expiry, not from when it is first noticed:
+                    # otherwise a stale cookie presented days later would
+                    # open a fresh window.
+                    tombstone_expires_at=self._expires_at(record) + self.limits.reauth_window_seconds,
+                ),
+            )
+        self._sessions.pop(session_id, None)
+        self._prune_ended_session_records(now=now)
+        self._retire(session_id)
 
     def touch(self, session_id: str) -> None:
         record = self._sessions.get(session_id)
@@ -1424,9 +1519,10 @@ class AuthService:
         the attacker. Returns `None` if `pre_auth_session_id` is not a
         currently-live session (already expired/invalidated/unknown) --
         callers must treat this as "cannot promote," never crash."""
-        old = self._sessions.pop(pre_auth_session_id, None)
-        if old is None:
+        if self.get_session(pre_auth_session_id) is None:
             return None
+        self._sessions.pop(pre_auth_session_id, None)
+        self._retire(pre_auth_session_id)
         now = self._clock()
         new_record = SessionRecord(
             session_id=self._new_session_id(),
@@ -1441,6 +1537,38 @@ class AuthService:
     def invalidate_session(self, session_id: "str | None") -> None:
         if session_id:
             self._sessions.pop(session_id, None)
+            self._retire(session_id)
+
+    def end_sessions_for_password_change(self, changed_by: str) -> "SessionRecord | None":
+        """After a password change: ends every session, waiting page and return window, including the session that
+        made it, because a copy of its cookie would otherwise keep working. Returns that session's record if it
+        was still live, for `replace_after_password_change()`. A sign-in that was still checking the old
+        password finds its page gone and is refused. Event loop only."""
+        self._credential_generation += 1
+        writer = self.get_session(changed_by)
+        for session_id in list(self._sessions):
+            self._sessions.pop(session_id, None)
+            self._reauth_tombstones.pop(session_id, None)
+            self._retire(session_id)
+        for session_id in list(self._reauth_tombstones):
+            self.consume_reauth_tombstone(session_id)
+        return writer
+
+    def replace_after_password_change(self, ended: SessionRecord) -> "SessionRecord | None":
+        """A new session for the request that proved the password. Its longest-session deadline is still the one
+        of the session it replaces. None if that has passed. Send the cookie with no await after this."""
+        now = self._clock()
+        if self._is_expired(ended, now=now):
+            return None
+        record = SessionRecord(
+            session_id=self._new_session_id(),
+            stage="authenticated",
+            gate=None,
+            created_at=ended.created_at,
+            last_activity_at=now,
+        )
+        self._sessions[record.session_id] = record
+        return record
 
     def invalidate_all_sessions(self) -> None:
         """Governing Sec6.1: "Sessions expire ... at service shutdown."
@@ -1448,7 +1576,10 @@ class AuthService:
         `cortex_ui.service.app.create_app()`; also happens for free on a
         real OS process restart since `_sessions` is never persisted (see
         module docstring)."""
+        ended = list(self._sessions)
         self._sessions.clear()
+        for session_id in ended:
+            self._retire(session_id)
 
     # -- rate limiting (login only) --------------------------------------
     #
@@ -1483,13 +1614,45 @@ class AuthService:
             self._prune_login_attempts(session_id, now=now)
             return len(self._login_attempts.get(session_id, [])) >= LOGIN_RATE_LIMIT_MAX_ATTEMPTS
 
+    def is_signed_in(self, session_id: str) -> bool:
+        """Read-only, so a password worker can ask too."""
+        record = self._sessions.get(session_id)
+        return (
+            record is not None
+            and record.stage == "authenticated"
+            and not self._is_expired(record, now=self._clock())
+        )
+
+    def run_if_session_live(self, session_id: str, action: "Callable[[], None]") -> None:
+        """Runs `action` under the lock that retirement takes, only while the
+        session still exists."""
+        with self._counters_lock:
+            if session_id in self._sessions:
+                action()
+
+    def charge_login_failure(self, session_id: str) -> None:
+        """Counts a failure only while the sign-in page still exists, so a late
+        one cannot bring back a counter that has been dropped. Every request
+        path uses this."""
+        with self._counters_lock:
+            if session_id in self._sessions:
+                self._add_login_failure(session_id)
+
     def record_login_failure(self, session_id: str) -> None:
         with self._counters_lock:  # SEC-ARGONOFFLOAD-9.13.0-P3-006
-            now = self._clock()
-            self._prune_login_attempts(session_id, now=now)
-            self._login_attempts.setdefault(session_id, []).append(now)
-            if len(self._login_attempts[session_id]) >= LOGIN_RATE_LIMIT_MAX_ATTEMPTS:
-                self._login_lockout_until[session_id] = now + LOGIN_RATE_LIMIT_LOCKOUT_SECONDS
+            self._add_login_failure(session_id)
+
+    def _add_login_failure(self, session_id: str) -> None:
+        """Caller holds `_counters_lock`."""
+        now = self._clock()
+        if now < self._login_lockout_until.get(session_id, 0.0):
+            return  # already locked out: a request that overlapped the lockout adds nothing
+        self._prune_login_attempts(session_id, now=now)
+        if len(self._login_attempts.get(session_id, [])) >= LOGIN_RATE_LIMIT_MAX_ATTEMPTS:
+            return
+        self._login_attempts.setdefault(session_id, []).append(now)
+        if len(self._login_attempts[session_id]) >= LOGIN_RATE_LIMIT_MAX_ATTEMPTS:
+            self._login_lockout_until[session_id] = now + LOGIN_RATE_LIMIT_LOCKOUT_SECONDS
 
     def record_login_success(self, session_id: str) -> None:
         """A successful login clears the failure window -- the legitimate
@@ -1519,6 +1682,8 @@ class AuthService:
             return None
         if self._clock() >= record.tombstone_expires_at:
             return None
+        if record.failed_attempts >= REAUTH_MAX_FAILURES_PER_RECORD:
+            return None
         return record
 
     def consume_reauth_tombstone(self, session_id: str) -> None:
@@ -1527,6 +1692,7 @@ class AuthService:
         attempt), matching `exchange_bootstrap_token()`'s own
         consumed-on-success discipline. A harmless no-op if already absent."""
         self._reauth_tombstones.pop(session_id, None)
+        self._retire(session_id)
 
     def get_signed_out_marker(self, session_id: str) -> "SignedOutMarkerRecord | None":
         """Returns the live signed-out marker for `session_id`, or `None`
@@ -1561,6 +1727,26 @@ class AuthService:
                 marker_expires_at=self._clock() + SIGNED_OUT_MARKER_TTL_SECONDS
             ),
         )
+        self._prune_ended_session_records(now=self._clock())
+
+    def _prune_ended_session_records(self, *, now: float) -> None:
+        """Keeps the two ended-session stores bounded: drops lapsed entries,
+        then the soonest-to-lapse ones above `MAX_ENDED_SESSION_RECORDS`. A
+        dropped tombstone takes its counters and CSRF token with it."""
+        tombstones = self._reauth_tombstones
+        by_age = sorted(list(tombstones.items()), key=lambda item: item[1].tombstone_expires_at)
+        excess = len(by_age) - MAX_ENDED_SESSION_RECORDS
+        for index, (session_id, tombstone) in enumerate(by_age):
+            if index < excess or now >= tombstone.tombstone_expires_at:
+                tombstones.pop(session_id, None)
+                self._retire(session_id)
+
+        markers = self._signed_out_markers
+        by_age_markers = sorted(list(markers.items()), key=lambda item: item[1].marker_expires_at)
+        excess = len(by_age_markers) - MAX_ENDED_SESSION_RECORDS
+        for index, (session_id, marker) in enumerate(by_age_markers):
+            if index < excess or now >= marker.marker_expires_at:
+                markers.pop(session_id, None)
 
     def _prune_reauth_attempts(self, session_id: str, *, now: float) -> None:
         attempts = self._reauth_attempts.get(session_id, [])
@@ -1590,13 +1776,35 @@ class AuthService:
             self._prune_reauth_attempts(session_id, now=now)
             return len(self._reauth_attempts.get(session_id, [])) >= REAUTH_RATE_LIMIT_MAX_ATTEMPTS
 
+    def charge_reauth_failure(self, session_id: str) -> None:
+        """As `charge_login_failure()`, for a page whose return window is open."""
+        with self._counters_lock:
+            if session_id in self._reauth_tombstones:
+                self._add_reauth_failure(session_id)
+
     def record_reauth_failure(self, session_id: str) -> None:
         with self._counters_lock:  # SEC-ARGONOFFLOAD-9.13.0-P3-006
-            now = self._clock()
-            self._prune_reauth_attempts(session_id, now=now)
+            self._add_reauth_failure(session_id)
+
+    def _add_reauth_failure(self, session_id: str) -> None:
+        """Caller holds `_counters_lock`."""
+        now = self._clock()
+        locked_out = now < self._reauth_lockout_until.get(session_id, 0.0)
+        self._prune_reauth_attempts(session_id, now=now)
+        if not locked_out and len(self._reauth_attempts.get(session_id, [])) < REAUTH_RATE_LIMIT_MAX_ATTEMPTS:
             self._reauth_attempts.setdefault(session_id, []).append(now)
             if len(self._reauth_attempts[session_id]) >= REAUTH_RATE_LIMIT_MAX_ATTEMPTS:
                 self._reauth_lockout_until[session_id] = now + REAUTH_RATE_LIMIT_LOCKOUT_SECONDS
+        record = self._reauth_tombstones.get(session_id)
+        if record is None or record.failed_attempts >= REAUTH_MAX_FAILURES_PER_RECORD:
+            return
+        record.failed_attempts += 1
+        # Not deleted here: this can run on a worker thread. Pruning removes it.
+        if record.failed_attempts == REAUTH_MAX_FAILURES_PER_RECORD:
+            log_static_warning(
+                "too many failed sign-back-in attempts; that page can no longer sign back in. "
+                "Run `python dzp.py cortex-ui --reopen`."
+            )
 
     def record_reauth_success(self, session_id: str) -> None:
         """Clears this OLD session id's own failure window -- scoped to
@@ -1691,6 +1899,7 @@ class AuthService:
         session id, not a currently-live pre-auth one, so there is nothing
         in `_sessions` to remove before inserting the new record."""
         now = self._clock()
+        self._sweep(now=now)
         new_record = SessionRecord(
             session_id=self._new_session_id(),
             stage="authenticated",
@@ -1743,7 +1952,13 @@ class AuthService:
         `enroll_owner_offloaded()` and `api/profile.py::_change_password()`."""
         return self._owner_credential_write_locks.acquire(_OWNER_CREDENTIAL_WRITE_KEY)
 
-    async def enroll_owner_offloaded(self, password: str, *, audit_install_id: "str | None" = None) -> dict:
+    async def enroll_owner_offloaded(
+        self,
+        password: str,
+        *,
+        audit_install_id: "str | None" = None,
+        at_dispatch: "Callable[[], None]" = lambda: None,
+    ) -> dict:
         """ISS-ARGONSYNCREST-9.13.0-001 (AMD10-100): `enroll_owner()` with its
         Argon2id hash OFF the event loop, via the SAME shield-and-rejoin
         primitive as the verify sites (`_verify_lockout.run_argon2_offloaded`,
@@ -1753,10 +1968,11 @@ class AuthService:
         on a worker thread. A cancelled caller never aborts the write: it
         completes in the pool and the caller waits (bounded) before
         re-raising. Exceptions (`OwnerAlreadyEnrolledError`, `ValueError`, ...)
-        propagate unchanged for `_enroll()` to map."""
+        propagate unchanged for `_enroll()` to map. `at_dispatch` can refuse
+        the write after the waits for the lock and a worker."""
         async with self.owner_credential_write_lock():
             return await run_argon2_offloaded(
-                lambda: self.enroll_owner(password, audit_install_id=audit_install_id)
+                lambda: self.enroll_owner(password, audit_install_id=audit_install_id), at_dispatch=at_dispatch
             )
 
     def owner_keyring_pepper_used(self) -> bool:
@@ -1797,6 +2013,31 @@ class AuthService:
         finally:
             conn.close()
 
+    def revival_proof(self) -> "str | None":
+        """See `owner_identity.revival_proof()`. Remembered once an owner exists, together with the
+        password generation it was read under, so a slow read can't bring back the one from before a change."""
+        remembered = self._revival_proof
+        generation = self._credential_generation
+        if remembered is not None and remembered[0] == generation:
+            return remembered[1]
+        conn = self._conn()
+        try:
+            proof = _owner_identity.revival_proof(conn, self._revival_scope)
+        finally:
+            conn.close()
+        if proof is not None:
+            self._revival_proof = (generation, proof)
+        return proof
+
+    @property
+    def credential_generation(self) -> int:
+        return self._credential_generation
+
+    def revival_ticket(self) -> "str | None":
+        """What a signed-in tab sends to `/auth/rejoin` after a restart: this process and this install."""
+        proof = self.revival_proof()
+        return None if proof is None else f"{self.process_instance_id}.{proof}"
+
     async def verify_login_password_locked(self, session_id: str, password: str) -> bool:
         """SEC-ARGONOFFLOAD-9.13.0-P1-001 / -P2-001 remediation (AMD10-94
         round 1): the cancellation-safe, per-`session_id`-serialized wrapper
@@ -1811,14 +2052,23 @@ class AuthService:
         `OwnerKeyringPepperUnavailableError` unchanged, exactly like
         `verify_owner_password()` itself. On a normal (non-exception)
         return, `record_login_success`/`record_login_failure` has ALREADY
-        been called -- the caller must not call either again."""
+        been called -- the caller must not call either again.
+
+        Raises `RetiredPageError`, before any hash, if the page has gone by
+        the time the lock is held or a worker is free."""
+        def _require_page() -> None:
+            page = self.get_session(session_id)
+            if page is None or page.stage != "pre_auth":
+                raise RetiredPageError()
+
         return await verify_with_lockout(
             lock_registry=self._login_verify_locks,
             key=session_id,
+            require_eligible=_require_page,
             is_locked_out=lambda: self.is_login_locked_out(session_id),
             verify=lambda: self.verify_owner_password(password),
             on_success=lambda: self.record_login_success(session_id),
-            on_failure=lambda: self.record_login_failure(session_id),
+            on_failure=lambda: self.charge_login_failure(session_id),
         )
 
     async def verify_reauth_password_locked(self, old_session_id: str, password: str) -> bool:
@@ -1830,14 +2080,22 @@ class AuthService:
         SEPARATE registry -- see that attribute's own comment in
         `__init__`). `old_session_id` is the OLD, already-expired session id
         `_reauthenticate()` already correlates every other reauth counter
-        against -- never a new id minted by this method."""
+        against -- never a new id minted by this method. Raises
+        `RetiredPageError`, before any hash, if the return window has been
+        used, dropped, lapsed or guessed out by the time the lock is held or
+        a worker is free."""
+        def _require_window() -> None:
+            if self.get_reauth_tombstone(old_session_id) is None:
+                raise RetiredPageError()
+
         return await verify_with_lockout(
             lock_registry=self._reauth_verify_locks,
             key=old_session_id,
+            require_eligible=_require_window,
             is_locked_out=lambda: self.is_reauth_locked_out(old_session_id),
             verify=lambda: self.verify_owner_password(password),
             on_success=lambda: self.record_reauth_success(old_session_id),
-            on_failure=lambda: self.record_reauth_failure(old_session_id),
+            on_failure=lambda: self.charge_reauth_failure(old_session_id),
         )
 
     # -- Amendment 5 / task A5.1: extended /auth/status fields ------------
@@ -1940,10 +2198,10 @@ class AuthService:
         now_monotonic = self._clock()
         wall_now = datetime.now(timezone.utc)
 
-        absolute_remaining = SESSION_ABSOLUTE_TIMEOUT_SECONDS - (
+        absolute_remaining = self.limits.max_lifetime_seconds - (
             now_monotonic - session.created_at
         )
-        idle_remaining = SESSION_INACTIVITY_TIMEOUT_SECONDS - (
+        idle_remaining = self.limits.idle_timeout_seconds - (
             now_monotonic - session.last_activity_at
         )
         continue_available = absolute_remaining > idle_remaining
@@ -1951,7 +2209,7 @@ class AuthService:
 
         if not continue_available:
             next_action = "continue_unavailable_absolute_ceiling"
-        elif effective_remaining <= SESSION_IDLE_WARNING_THRESHOLD_SECONDS:
+        elif effective_remaining <= self.limits.warning_seconds:
             next_action = "warn"
         else:
             next_action = "continue_available"
@@ -1960,8 +2218,8 @@ class AuthService:
             "process_instance_id": self.process_instance_id,
             "idle_expires_at": _wall_clock_deadline(wall_now, idle_remaining),
             "absolute_expires_at": _wall_clock_deadline(wall_now, absolute_remaining),
-            "warning_threshold_seconds": SESSION_IDLE_WARNING_THRESHOLD_SECONDS,
-            "final_warning_seconds": SESSION_IDLE_FINAL_WARNING_SECONDS,
+            "warning_threshold_seconds": self.limits.warning_seconds,
+            "final_warning_seconds": self.limits.final_warning_seconds,
             "next_action": next_action,
         }
         if self._project_name:
@@ -2027,9 +2285,23 @@ def _cookie_secure_for_request(request: Request) -> bool:
     return request.url.scheme == "https"
 
 
-def _set_session_cookie(response: JSONResponse, session_id: str, *, secure: bool) -> None:
+def session_cookie_name_for(security_policy: "object | None") -> str:
+    """The session cookie's name for one server: the base name plus the port it is bound to.
+
+    Cookies are shared by every port on a host, so with one name a second project's sign-in would replace the first
+    project's cookie. A server with no exact bound port (the coarse default policy) keeps the base name."""
+    allowed_host = getattr(security_policy, "allowed_host", None)
+    port = allowed_host.rpartition(":")[2] if isinstance(allowed_host, str) else ""
+    return f"{SESSION_COOKIE_NAME}_{port}" if port.isdigit() else SESSION_COOKIE_NAME
+
+
+def _cookie_name(request: Request) -> str:
+    return getattr(request.app.state, "session_cookie_name", SESSION_COOKIE_NAME)
+
+
+def _set_session_cookie(request: Request, response: JSONResponse, session_id: str, *, secure: bool) -> None:
     response.set_cookie(
-        key=SESSION_COOKIE_NAME,
+        key=_cookie_name(request),
         value=session_id,
         httponly=True,
         samesite="Strict",
@@ -2038,12 +2310,12 @@ def _set_session_cookie(response: JSONResponse, session_id: str, *, secure: bool
     )
 
 
-def _clear_session_cookie(response: JSONResponse) -> None:
-    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+def _clear_session_cookie(request: Request, response: JSONResponse) -> None:
+    response.delete_cookie(key=_cookie_name(request), path="/")
 
 
 def _session_id_from_request(request: Request) -> "str | None":
-    return request.cookies.get(SESSION_COOKIE_NAME)
+    return request.cookies.get(_cookie_name(request))
 
 
 def _wall_clock_deadline(wall_now: "datetime", remaining_seconds: float) -> str:
@@ -2082,7 +2354,7 @@ def _wall_clock_deadline(wall_now: "datetime", remaining_seconds: float) -> str:
 # constant follows.
 _CSRF_HEADER_NAME = "X-CSRF-Token"
 
-# Amendment 5 / task A5.4 (design Sec6.2): the `POST /auth/revive`
+# Amendment 5 / task A5.4 (design Sec6.2): the `POST /auth/rejoin`
 # comparison header -- deliberately a CUSTOM header (never a body field
 # alone), see `_revive()`'s own docstring for why a custom header buys a
 # second, independent CORS-preflight defense layer on top of the outermost
@@ -2091,7 +2363,7 @@ _PROCESS_ID_HEADER_NAME = "X-Cortex-UI-Last-Process-Id"
 
 # Amendment 5 / task A5.5 (design §1): a header-borne shared secret, NOT a
 # session/CSRF token -- no session exists for this route to have issued one
-# against (same reasoning as `/auth/reauthenticate`/`/auth/revive`), and a
+# against (same reasoning as `/auth/reauthenticate`/`/auth/rejoin`), and a
 # header-borne bearer credential is inherently CSRF-resistant in a way a
 # cookie-based route is not (design §1's own "classic CSRF depends on an
 # AMBIENT credential" paragraph).
@@ -2121,7 +2393,7 @@ async def _bootstrap_exchange(request: Request) -> JSONResponse:
 
     session = auth.create_pre_auth_session(gate)
     response = JSONResponse({"gate": gate})
-    _set_session_cookie(response, session.session_id, secure=_cookie_secure_for_request(request))
+    _set_session_cookie(request, response, session.session_id, secure=_cookie_secure_for_request(request))
     return response
 
 
@@ -2421,6 +2693,46 @@ def _audit_install_id(request: Request) -> "str | None":
         return None
 
 
+async def _enroll_and_save(
+    request: Request, auth: AuthService, password: str, timezone_value: "str | None"
+) -> "tuple[dict, int | None]":
+    """The two writes of a first run: the password, then the time zone if one was sent."""
+    def _require_page() -> None:
+        try:
+            _require_pre_auth_session(request, auth, "enroll")
+        except CortexUIError:
+            raise RetiredPageError() from None
+
+    try:
+        # ISS-ARGONSYNCREST-9.13.0-001 (AMD10-100): the enroll Argon2id hash
+        # (64 MiB x3) used to run inline here and stall every other request.
+        # Off the loop via `enroll_owner_offloaded()` (AMD10-94 pattern).
+        # `_audit_install_id(request)` is read on the loop thread first: it
+        # touches the request, which must not cross into the worker.
+        enroll_result = await auth.enroll_owner_offloaded(
+            password, audit_install_id=_audit_install_id(request), at_dispatch=_require_page
+        )
+    except RetiredPageError:
+        raise CortexUIError(ErrorCode.AUTHENTICATION_REQUIRED) from None
+    except Exception:
+        # Covers `OwnerAlreadyEnrolledError` (a genuine race: enrolled by a
+        # concurrent request between the bootstrap gate decision and this
+        # call) and any other owner_identity failure -- never surfaced with
+        # detail past the stable code (governing Sec11.1).
+        raise CortexUIError(ErrorCode.OPERATION_CONFLICT) from None
+
+    profile_revision: "int | None" = None
+    if timezone_value is not None:
+        # ISS-AUTHLOOPRESIDUAL-9.13.0-001 (AMD10-152): `_persist_enroll_timezone()` opens control.db (a full
+        # `store.connect()`) twice; it now runs on the dedicated pool (the AMD10-120 pattern for the login and
+        # bootstrap reads). It reads only `request.app.state.profile` (a plain attribute read), so it is safe to hand
+        # the request through; the connection is opened and closed inside the worker.
+        profile_revision = await run_argon2_offloaded(
+            lambda: _persist_enroll_timezone(request, auth, timezone_value)
+        )
+    return enroll_result, profile_revision
+
+
 async def _enroll(request: Request) -> JSONResponse:
     auth: AuthService = request.app.state.auth
     session = _require_pre_auth_session(request, auth, "enroll")
@@ -2442,32 +2754,15 @@ async def _enroll(request: Request) -> JSONResponse:
     # Amendment 5 / task A5.7: validated BEFORE enroll_owner() below -- see
     # _validate_enroll_timezone()'s own docstring.
     timezone_value = _validate_enroll_timezone(body)
+    # The body read yields, so the page can expire meanwhile; nothing may be written for it then.
+    # The room check clears out expired pages, which can include this one, so look for the page after it.
+    has_room = auth.has_room_for_a_session()
+    session = _require_pre_auth_session(request, auth, "enroll")
+    if not has_room:
+        raise _too_many_sessions()
 
-    try:
-        # ISS-ARGONSYNCREST-9.13.0-001 (AMD10-100): the enroll Argon2id hash
-        # (64 MiB x3) used to run inline here and stall every other request.
-        # Off the loop via `enroll_owner_offloaded()` (AMD10-94 pattern).
-        # `_audit_install_id(request)` is read on the loop thread first: it
-        # touches the request, which must not cross into the worker.
-        enroll_result = await auth.enroll_owner_offloaded(
-            password, audit_install_id=_audit_install_id(request)
-        )
-    except Exception:
-        # Covers `OwnerAlreadyEnrolledError` (a genuine race: enrolled by a
-        # concurrent request between the bootstrap gate decision and this
-        # call) and any other owner_identity failure -- never surfaced with
-        # detail past the stable code (governing Sec11.1).
-        raise CortexUIError(ErrorCode.OPERATION_CONFLICT) from None
-
-    profile_revision: "int | None" = None
-    if timezone_value is not None:
-        # ISS-AUTHLOOPRESIDUAL-9.13.0-001 (AMD10-152): `_persist_enroll_timezone()` opens control.db (a full
-        # `store.connect()`) twice; it now runs on the dedicated pool (the AMD10-120 pattern for the login and
-        # bootstrap reads). It reads only `request.app.state.profile` (a plain attribute read), so it is safe to hand
-        # the request through; the connection is opened and closed inside the worker.
-        profile_revision = await run_argon2_offloaded(
-            lambda: _persist_enroll_timezone(request, auth, timezone_value)
-        )
+    with auth.hold_a_session_place():  # other pages can sign in as soon as the password exists
+        enroll_result, profile_revision = await _enroll_and_save(request, auth, password, timezone_value)
 
     new_session = auth.promote_to_authenticated(session.session_id)
     if new_session is None:  # pragma: no cover - defensive, see docstring
@@ -2497,8 +2792,17 @@ async def _enroll(request: Request) -> JSONResponse:
         # that never adopt the new field.
         response_body["profile_revision"] = profile_revision
     response = JSONResponse(response_body)
-    _set_session_cookie(response, new_session.session_id, secure=_cookie_secure_for_request(request))
+    _set_session_cookie(request, response, new_session.session_id, secure=_cookie_secure_for_request(request))
     return response
+
+
+def _too_many_sessions() -> CortexUIError:
+    return CortexUIError(ErrorCode.RATE_LIMITED, detail="too many signed-in sessions", reason="too_many_sessions")
+
+
+def _require_room_for_a_session(auth: AuthService) -> None:
+    if not auth.has_room_for_a_session():
+        raise _too_many_sessions()
 
 
 async def _login(request: Request) -> JSONResponse:
@@ -2509,6 +2813,8 @@ async def _login(request: Request) -> JSONResponse:
         raise CortexUIError(ErrorCode.RATE_LIMITED)
 
     body = await _read_json_body(request)
+    # Each await below can outlive the page; every answer after one starts by looking for it again.
+    session = _require_pre_auth_session(request, auth, "login")
     password = body.get("password")
     if not isinstance(password, str) or not password:
         # Uniform failure -- a missing/malformed password field is treated
@@ -2516,13 +2822,13 @@ async def _login(request: Request) -> JSONResponse:
         # leakage), not a distinct validation_failed response, and still
         # counts against the rate-limit budget like any other failed
         # attempt. Scoped to THIS session (SEC-CORTEXUI-9.13.0-009).
-        auth.record_login_failure(session.session_id)
+        auth.charge_login_failure(session.session_id)
         raise CortexUIError(ErrorCode.AUTHENTICATION_FAILED)
     if password_exceeds_cap(password):
         # SEC-AUTHINPUTBOUND-9.13.0-P3-001 (AMD10-152): a password being CHECKED that is longer than any password this
         # service accepts cannot be correct, so it gets the SAME uniform failure and the SAME rate-limit count as a wrong
         # one, before any hash or control.db read (no length oracle, and not free to probe with).
-        auth.record_login_failure(session.session_id)
+        auth.charge_login_failure(session.session_id)
         raise CortexUIError(ErrorCode.AUTHENTICATION_FAILED)
 
     try:
@@ -2568,6 +2874,8 @@ async def _login(request: Request) -> JSONResponse:
         ok = await retry_on_pepper_unavailable(
             lambda: auth.verify_login_password_locked(session.session_id, password), label="login"
         )
+    except RetiredPageError:
+        raise CortexUIError(ErrorCode.AUTHENTICATION_REQUIRED) from None
     except LockedOutError:
         raise CortexUIError(ErrorCode.RATE_LIMITED) from None
     except (
@@ -2581,11 +2889,13 @@ async def _login(request: Request) -> JSONResponse:
         # problem that is not their fault.
         raise CortexUIError(ErrorCode.INTERNAL_FAILURE) from None
 
+    _require_pre_auth_session(request, auth, "login")  # the same answer whether or not the password was right
     if not ok:
         # record_login_failure already ran inside verify_login_password_locked.
         raise CortexUIError(ErrorCode.AUTHENTICATION_FAILED)
 
     # record_login_success already ran inside verify_login_password_locked.
+    _require_room_for_a_session(auth)
     new_session = auth.promote_to_authenticated(session.session_id)
     if new_session is None:  # pragma: no cover - defensive, see _enroll's twin comment
         raise CortexUIError(ErrorCode.SESSION_EXPIRED)
@@ -2618,9 +2928,16 @@ async def _login(request: Request) -> JSONResponse:
     # on the loop above, in the same order as before; the verdict only ADDS
     # fields to an already-successful login (and is fail-soft inside), so a
     # slow or failed read can never change whether the login succeeded.
-    password_recently_reset, reset_at, reset_event_id, resets_since_ack = await run_argon2_offloaded(
-        lambda: _login_reset_notice(auth, request)
-    )
+    try:
+        password_recently_reset, reset_at, reset_event_id, resets_since_ack = await run_argon2_offloaded(
+            lambda: _login_reset_notice(auth, request)
+        )
+    except BaseException:
+        # Cancelled or failed: the cookie is never sent, so this session would hold a place nobody can use.
+        auth.invalidate_session(new_session.session_id)
+        raise
+    if auth.get_session(new_session.session_id) is None:
+        raise CortexUIError(ErrorCode.AUTHENTICATION_REQUIRED)  # a password change ended it meanwhile
     response_body["password_recently_reset"] = password_recently_reset
     if password_recently_reset and reset_at is not None:
         response_body["reset_at"] = reset_at
@@ -2628,7 +2945,7 @@ async def _login(request: Request) -> JSONResponse:
             response_body["reset_event_id"] = reset_event_id
     response_body["resets_since_ack"] = resets_since_ack
     response = JSONResponse(response_body)
-    _set_session_cookie(response, new_session.session_id, secure=_cookie_secure_for_request(request))
+    _set_session_cookie(request, response, new_session.session_id, secure=_cookie_secure_for_request(request))
     return response
 
 
@@ -2662,7 +2979,7 @@ def require_authenticated_session(request: Request) -> SessionRecord:
     NOT used by this module's own `/auth/status` route as of
     SEC-AUTH-9.13.0-001 (Toji 2026-08-13 audit finding SEC-001) -- a status
     poll is mere LIVENESS CHECKING, not user action, and touching here made
-    the 30-minute inactivity timeout unreachable for as long as a tab
+    the inactivity timeout unreachable for as long as a tab
     stayed open and kept polling. See `validate_authenticated_session()`
     for the read-only counterpart `/auth/status` uses instead."""
     session = _resolve_authenticated_session(request)
@@ -2725,6 +3042,16 @@ async def _apply_owner_pepper_state(payload: "dict[str, object]", auth: AuthServ
     # poll could queue behind four hashes or a hung keyring worker with no bound. The connection is opened and closed inside
     # the worker; an exception propagates as it did inline; a timeout is `cortex_degraded`.
     payload["keyring_pepper_used"] = await run_status_read_offloaded(auth.owner_keyring_pepper_used)
+    payload["revival_ticket"] = await _read_or_none(auth.revival_ticket)
+
+
+async def _read_or_none(read: "Callable[[], str | None]") -> "str | None":
+    """Only decides whether a tab can come back by itself after a restart, so a failed read never fails the request."""
+    try:
+        return await run_status_read_offloaded(read)
+    except Exception as exc:  # noqa: BLE001 - logged by type, never surfaced
+        log_fail_soft_exception_type("could not read the restart proof; a parked tab will not come back by itself", exc)
+        return None
 
 
 async def _status(request: Request) -> JSONResponse:
@@ -2749,6 +3076,7 @@ async def _status(request: Request) -> JSONResponse:
     payload = {"authenticated": True, "csrf_token": csrf_token}
     payload.update(auth.session_status_fields(session))
     await _apply_owner_pepper_state(payload, auth)
+    validate_authenticated_session(request)  # the reads yield, and a session that ended meanwhile gets no ticket
     return JSONResponse(payload)
 
 
@@ -2858,6 +3186,7 @@ async def _continue(request: Request) -> JSONResponse:
     payload = {"authenticated": True, "csrf_token": csrf_token}
     payload.update(fields)
     await _apply_owner_pepper_state(payload, auth)
+    validate_authenticated_session(request)  # as in `_status()`
     return JSONResponse(payload)
 
 
@@ -2927,7 +3256,7 @@ async def _logout(request: Request) -> JSONResponse:
         authz.clear_step_up_confirmation(session_id)
     auth.invalidate_session(session_id)
     response = JSONResponse({"authenticated": False})
-    _clear_session_cookie(response)
+    _clear_session_cookie(request, response)
     return response
 
 
@@ -2995,6 +3324,14 @@ async def _step_up_submit(request: Request) -> JSONResponse:
         # naturally rejects any wrong value; validating shape further
         # would only leak a shape oracle for no benefit.
         raise CortexUIError(ErrorCode.VALIDATION_FAILED, detail="code is required")
+
+    # The body read yields: sign-out, expiry or a lockout can land meanwhile. Repeat gates (a) to (c), with no
+    # await before the compare, so a dead session can neither spend the code nor leave a counter behind.
+    session = validate_authenticated_session(request)
+    if not authz.verify_csrf_token(session.session_id, candidate_csrf):
+        raise CortexUIError(ErrorCode.CSRF_REJECTED)
+    if authz.is_step_up_code_locked_out(session.session_id):
+        raise CortexUIError(ErrorCode.RATE_LIMITED)
 
     # Gate (d)/(e): constant-time compare, TTL-checked, globally single-use.
     if authz.submit_step_up_code(session.session_id, code):
@@ -3070,13 +3407,24 @@ async def _reauthenticate(request: Request) -> JSONResponse:
 
     body = await _read_json_body(request)
     password = body.get("password")
+    def _require_same_window() -> None:
+        if auth.get_reauth_tombstone(old_session_id) is not tombstone:
+            raise CortexUIError(ErrorCode.AUTHENTICATION_REQUIRED)
+
+    def _refusal(code: ErrorCode) -> CortexUIError:
+        # A record that has used up its guesses answers like one that is gone.
+        if auth.get_reauth_tombstone(old_session_id) is None:
+            return CortexUIError(ErrorCode.AUTHENTICATION_REQUIRED)
+        return CortexUIError(code)
+
+    _require_same_window()
     if not isinstance(password, str) or not password:
-        auth.record_reauth_failure(old_session_id)
-        raise CortexUIError(ErrorCode.AUTHENTICATION_FAILED)
+        auth.charge_reauth_failure(old_session_id)
+        raise _refusal(ErrorCode.AUTHENTICATION_FAILED)
     if password_exceeds_cap(password):
         # SEC-AUTHINPUTBOUND-9.13.0-P3-001 (AMD10-152): same uniform, counted failure as `_login()`'s over-cap branch.
-        auth.record_reauth_failure(old_session_id)
-        raise CortexUIError(ErrorCode.AUTHENTICATION_FAILED)
+        auth.charge_reauth_failure(old_session_id)
+        raise _refusal(ErrorCode.AUTHENTICATION_FAILED)
 
     try:
         # AMD10-94: SAME off-event-loop move as `_login()`'s identically-
@@ -3095,8 +3443,10 @@ async def _reauthenticate(request: Request) -> JSONResponse:
         ok = await retry_on_pepper_unavailable(
             lambda: auth.verify_reauth_password_locked(old_session_id, password), label="reauthenticate"
         )
+    except RetiredPageError:
+        raise CortexUIError(ErrorCode.AUTHENTICATION_REQUIRED) from None
     except LockedOutError:
-        raise CortexUIError(ErrorCode.RATE_LIMITED) from None
+        raise _refusal(ErrorCode.RATE_LIMITED) from None
     except (
         OwnerNotEnrolledError,
         OwnerVerifierCorruptError,
@@ -3104,6 +3454,7 @@ async def _reauthenticate(request: Request) -> JSONResponse:
     ):
         raise CortexUIError(ErrorCode.INTERNAL_FAILURE) from None
 
+    _require_same_window()  # the same answer whether or not the password was right
     if not ok:
         # record_reauth_failure already ran inside verify_reauth_password_locked.
         raise CortexUIError(ErrorCode.AUTHENTICATION_FAILED)
@@ -3111,12 +3462,20 @@ async def _reauthenticate(request: Request) -> JSONResponse:
     # Finish the status read before consuming the one-time grant, so a
     # transient failure leaves the same cookie eligible for retry.
     pepper_state: dict[str, object] = {}
-    await _apply_owner_pepper_state(pepper_state, auth)
+    try:
+        await _apply_owner_pepper_state(pepper_state, auth)
+    except Exception:
+        _require_same_window()  # a window that has gone answers as gone, not with the read's own error
+        raise
 
     # Password verification and the status read yield to the event loop.
     # In one synchronous step, require and consume the same live tombstone.
-    if auth.get_reauth_tombstone(old_session_id) is not tombstone:
-        raise CortexUIError(ErrorCode.AUTHENTICATION_REQUIRED)
+    # The room check comes first because it clears out ended sessions, which
+    # can drop this very tombstone.
+    has_room = auth.has_room_for_a_session()
+    _require_same_window()
+    if not has_room:
+        raise _too_many_sessions()  # before the one-time grant is used up
     auth.consume_reauth_tombstone(old_session_id)
     new_session = auth._mint_authenticated_session()
     csrf_token = authz.issue_csrf_token(new_session.session_id)
@@ -3124,7 +3483,7 @@ async def _reauthenticate(request: Request) -> JSONResponse:
     payload.update(auth.session_status_fields(new_session))
     payload.update(pepper_state)
     response = JSONResponse(payload)
-    _set_session_cookie(response, new_session.session_id, secure=_cookie_secure_for_request(request))
+    _set_session_cookie(request, response, new_session.session_id, secure=_cookie_secure_for_request(request))
     return response
 
 
@@ -3158,7 +3517,7 @@ async def _reauth_status(request: Request) -> JSONResponse:
 
 
 async def _revive(request: Request) -> JSONResponse:
-    """Amendment 5 / task A5.4 (`POST /api/v1/auth/revive`), Megumi's
+    """Amendment 5 / task A5.4 (`POST /api/v1/auth/rejoin`), Megumi's
     2026-08-24 security design doc Sec6 (6.1-6.3), `@approved`. The direct
     fix for Toji finding `DESIGN-001` -- see module docstring's AMENDMENT
     5, TASK A5.4 section for the full rationale (why POST not GET, why no
@@ -3192,7 +3551,14 @@ async def _revive(request: Request) -> JSONResponse:
     exactly as the pre-this-task blind reload always was for this one
     case; nothing else changes.
 
-    NOT EQUAL -> a genuine new process: `auth.claim_pending_bootstrap_
+    NOT EQUAL -> a genuine new process. The header is a `revival_ticket`
+    (`<process id>.<install proof>`, from the status responses of a signed-in
+    tab). Without the proof of THIS install's owner record the answer is a null
+    fragment: another project's parked tab, a client that was never signed in,
+    and an install with no owner yet all get nothing
+    (ISS-REVIVEFIRSTCALLER-9.13.0-P3-001). v9.13.0 answered at `/auth/revive`
+    and gave its link to any caller. This route has its own name so that a
+    page that needs the proof checked never asks a server that doesn't check it. With it, `auth.claim_pending_bootstrap_
     fragment()` is consulted (single-claim; see that method's own
     docstring for the CONFIDENTIALITY/INDISTINGUISHABILITY requirement --
     `bootstrap_fragment: null` must be timing- and shape-indistinguishable
@@ -3202,10 +3568,18 @@ async def _revive(request: Request) -> JSONResponse:
     per design Sec6.2's closing paragraph). Response:
     `{"same_process": false, "bootstrap_fragment": <fragment-or-None>}`."""
     auth: AuthService = request.app.state.auth
-    candidate_process_id = request.headers.get(_PROCESS_ID_HEADER_NAME) or ""
+    candidate_process_id, _dot, proof = (request.headers.get(_PROCESS_ID_HEADER_NAME) or "").partition(".")
     if candidate_process_id == auth.process_instance_id:
         return JSONResponse({"same_process": True})
-    fragment = auth.claim_pending_bootstrap_fragment()
+    # The port can now belong to another project, or to one with no owner yet, where the link would let the caller set
+    # the first password. So the link goes only to a tab that was signed in to this same install.
+    generation = auth.credential_generation
+    expected = await _read_or_none(auth.revival_proof) if proof else None
+    if generation != auth.credential_generation:
+        expected = None  # the password changed during the read, so this proof may be the old one
+    fragment = None
+    if expected is not None and hmac.compare_digest(proof.encode("utf-8", errors="surrogateescape"), expected.encode()):
+        fragment = auth.claim_pending_bootstrap_fragment()
     return JSONResponse({"same_process": False, "bootstrap_fragment": fragment})
 
 
@@ -3390,7 +3764,7 @@ def auth_routes() -> "list[Route]":
         Route("/api/v1/auth/continue", _continue, methods=["POST"]),
         Route("/api/v1/auth/reauthenticate", _reauthenticate, methods=["POST"]),
         Route("/api/v1/auth/reauth-status", _reauth_status, methods=["GET"]),
-        Route("/api/v1/auth/revive", _revive, methods=["POST"]),
+        Route("/api/v1/auth/rejoin", _revive, methods=["POST"]),
         Route("/api/v1/auth/bootstrap/reopen", _reopen_bootstrap, methods=["POST"]),
         Route("/api/v1/auth/step-up/reopen", _reopen_step_up, methods=["POST"]),
     ]

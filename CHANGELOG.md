@@ -9,9 +9,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-(no unreleased changes)
+Nothing yet.
 
 ## [Released]
+
+## [9.13.1] - 2026-12-23
+
+### Patch release: upgrade problems, Cortex UI and secret checks
+
+Fixes the problems reported from the first v9.13.0 installs and upgrades. Test results are in the GitHub release
+notes for `DZP-v9.13.1`, each with the commit it was measured on.
+
+#### Installing and upgrading
+
+- Shell files in the release zip have LF line endings, so the commit hook runs on Linux and macOS, and
+  `scripts/.gitattributes` keeps them that way (`ISS-PAYLOADCRLF-9.13.1-P1-001`).
+- A new install can commit. The state file it ships with failed the commit check until it was edited by hand
+  (`ISS-NEWINSTALLSTATE-9.13.1-P1-001`).
+- The time migration fills in a session setting that older state files lack. Without it every commit was blocked
+  (`ISS-LATENIGHTMIGRATE-9.13.1-P1-001`).
+- `upgrade-schema` refuses to run on a store shared through an install group until the owner confirms the group
+  (`ISS-SCHEMAGROUPPEER-9.13.1-P1-001`).
+- A session starts when the Cortex store is empty, and the recall at session start no longer creates a store
+  (`ISS-EMPTYSTORESTART-9.13.1-P1-001`). Recall prints characters outside the Windows console code page
+  (`ISS-RECALLCODEPAGE-9.13.1-P3-001`).
+- The upgrade instructions no longer overwrite a project's own files, and they cover projects with their own
+  `CLAUDE.md`, the time migration and old integrity baselines (`ISS-AIINSTRUPGRADE-9.13.1-P1-001`,
+  `ISS-PROJECTCLAUDEMD-9.13.1-P2-001`, `ISS-MIGRATIONGUIDEGAPS-9.13.1-P3-001`, `ISS-GUIDEOLDFOLDER-9.13.1-P3-001`).
+- The setup guides use one tested install block that copies the whole release and adds its ignore rules first. The hook
+  steps no longer replace a project's own commit hook. The guides now say that Git keeps the domain record unless the
+  project ignores it.
+- `validate-protocol.py --check` names each failing file (`ISS-CHECKNAMESFILE-9.13.1-P3-001`).
+- `/dzp-train` works in consumer installs. The project's own approval record decides first
+  (`ISS-DZPTRAINGATE-9.13.1-P2-001`).
+
+#### Cortex
+
+- An install inside another git repository uses its own memory, and the update check reads its own version
+  (`ISS-NESTEDINSTALLROOT-9.13.1-P2-001`).
+- `brain status` shows how far a running index has got (`ISS-INDEXBLIND-9.13.1-P2-001`).
+
+#### Cortex UI
+
+- Two projects can have Cortex UI open at the same time, each with its own port and sign-in
+  (`ISS-UIPORTSHARE-9.13.1-P1-001`, `ISS-UICOOKIESHARE-9.13.1-P2-001`).
+- Start-up no longer stays on "migrating", and the health check reads the database less often
+  (`ISS-MIGRATINGSTUCK-9.13.1-P1-001`, `ISS-HEALTHSLOW-9.13.1-P2-001`).
+- Forget says when the store needs a format upgrade first (`ISS-FORGETSCHEMA-9.13.1-P2-001`).
+- **Changed defaults:** sign-out after 2 hours without activity (was 30 minutes), a warning 30 minutes before, a final
+  warning 2 minutes before, and 12 hours to sign back in on the same page (was 15 minutes). The longest session stays at
+  12 hours. All are settings under `cortex_ui` in `protocol.config.yaml` (`ISS-UISESSIONTIMES-9.13.1-P2-001`).
+- A refused rebuild gives the real reason when another index is running (`ISS-LEASECODEUI-9.13.0-001`).
+- Changing the owner password ends every session and closes sign-ins that were waiting. The browser that made the
+  change gets a new session and stays signed in; other open sign-in pages must be reloaded
+  (`ISS-PWCHANGESESSIONS-9.13.1-P2-001`).
+- After a restart, an open tab reconnects only to the install it was signed in to.
+- Mission Control shows "Since you were last here" above System health.
+
+#### Security and fixed checks
+
+- Sensitive changes to log export settings now require owner confirmation.
+- The commit check and Cortex indexing share one set of secret rules, which cover more cases and raise fewer false alarms
+  (`ISS-SCANEXPECTED-9.13.1-P3-001`, `ISS-INGESTFALSEPOS-9.13.1-P3-001`).
+- A domain record that a project commits gets the same commit checks as the other two records
+  (`ISS-SCANDOMAINRECORD-9.13.1-P2-001`, `ISS-DOMAINARCHIVEGUARD-9.13.1-P3-001`).
+- Record rotation checks for a git-ignored archive folder, linked files and an incomplete archive history before it
+  changes anything (`ISS-ROTATEIGNOREDARCHIVE-9.13.1-P2-001`). If a rotation is interrupted, running the same command again finishes it.
+  Rotation also stops, with nothing changed, when an earlier rotation is not committed yet.
+  An unfinished rotation no longer blocks commits.
+- The commit check blocks the commit when Git can't read the protected records, instead of treating them as absent.
+- Frontend development tools updated; none of them ship (`ISS-FRONTENDDEVDEPAUDIT-9.13.0-001`).
 
 ## [9.13.0] - 2026-12-22
 
@@ -4191,10 +4258,9 @@ If you created custom agents, update them to .agent.md format:
 ```
 
 #### Step 7: Optional - Enable MCP Integration
-```bash
-# Create MCP configuration (if desired)
-mkdir -p ~/.config/claude-code
-cat > ~/.config/claude-code/mcp.json <<EOF
+Add this entry to the `mcpServers` section of `~/.config/claude-code/mcp.json`, and keep the servers already there.
+Create the file only if it does not exist. See `protocol/MCP_INTEGRATION.md` for more examples.
+```json
 {
   "mcpServers": {
     "database": {
@@ -4206,9 +4272,6 @@ cat > ~/.config/claude-code/mcp.json <<EOF
     }
   }
 }
-EOF
-
-# See protocol/MCP_INTEGRATION.md for more examples
 ```
 
 ### Breaking Change Impact Assessment

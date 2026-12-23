@@ -1,5 +1,5 @@
 # Engineering Practices & Project Management Guide
-<!-- Domain Zero Protocol v9.13.0 - Offline Reference -->
+<!-- Domain Zero Protocol v9.13.1 - Offline Reference -->
 
 **Agent**: Gojo (Mission Control & Protocol Guardian)
 **Last Updated**: 2025-12-26
@@ -332,7 +332,7 @@ npm start
 ### Setup
 
 1. Clone the repository
-2. Copy `.env.example` to `.env`
+2. Copy `.env.example` to `.env`. If you already have a `.env`, keep it and add only the missing settings
 3. Run `npm install`
 4. Run `npm run db:migrate`
 5. Run `npm run dev`

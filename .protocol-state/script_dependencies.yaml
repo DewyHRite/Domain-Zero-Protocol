@@ -778,6 +778,10 @@ events:
         command: ["python", "scripts/distro/check_sukuna_report_currency.py", "--root", "."]
         timeout_seconds: 30
         required: true
+      - name: check-train-approval
+        command: ["python", ".protocol-state/dzp_train.py", "--check-release"]
+        timeout_seconds: 30
+        required: true
       - name: check-notice-presence
         # v9.13.0 (IMPL-NOTICE-9.13.0-001): fail-closed affiliation-disclaimer gate — NOTICE.md
         # must exist with the non-affiliation statement, ship via publish-manifest.yaml, and
@@ -961,6 +965,10 @@ events:
         # merely relied upon transitively, so a publish invoked without a
         # preceding pre-release run still cannot ship a missed entry.
         command: ["python", "scripts/distro/check_sukuna_report_currency.py", "--root", "."]
+        timeout_seconds: 30
+        required: true
+      - name: check-train-approval
+        command: ["python", ".protocol-state/dzp_train.py", "--check-release"]
         timeout_seconds: 30
         required: true
       - name: check-notice-presence

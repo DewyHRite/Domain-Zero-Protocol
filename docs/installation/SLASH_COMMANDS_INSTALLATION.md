@@ -1,7 +1,7 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # Slash Commands Installation Guide
 
-> **Protocol Version**: v9.13.0
+> **Protocol Version**: v9.13.1
 > **Purpose**: Set up `.claude/commands/` for quick agent invocation
 > **Target Environment**: Claude Code CLI
 > **Last Updated**: 2026-08-07
@@ -14,8 +14,8 @@ Domain Zero Protocol agents can be invoked via **slash commands** in Claude Code
 
 This guide shows you how to set up `.claude/commands/` for the Domain Zero Protocol command set:
 **9 resident-agent shortcuts** (`/gojo`, `/yuuji`, `/megumi`, `/nobara`, `/todo`, `/maki`,
-`/panda`, `/inumaki`, `/sukuna`) plus **~21 session-lifecycle, troubleshooting-tier, and utility
-commands** (`/session-start`, `/dzp-roe`, `/brain`, `/ts-tier1`, etc.) — **30 commands total**.
+`/panda`, `/inumaki`, `/sukuna`) plus **session-lifecycle, troubleshooting-tier, and utility
+commands** (`/session-start`, `/dzp-roe`, `/brain`, `/ts-tier1`, etc.).
 (Toji, the 10th/external auditor agent, has no slash command by design — Toji is external to the
 Domain Zero hierarchy and is invoked via a direct instruction rather than a shortcut, per
 `protocol/toji.agent.md` and the root `CLAUDE.md` agent roster.)
@@ -29,13 +29,15 @@ Copy the pre-built slash commands from the `slash-commands/` folder:
 ```bash
 # From your project root (where protocol/ is located)
 mkdir -p .claude/commands
-cp -r slash-commands/* .claude/commands/
+cp -rn slash-commands/* .claude/commands/
 ```
 
-That's it! All 30 commands are now ready to use. For the complete, current command list (grouped
+`-n` skips commands you already have. To update them, compare the files and merge any changes of your own.
+
+That's it! The commands are now ready to use. For the complete, current command list (grouped
 by agent shortcuts vs. session/troubleshooting/utility commands), see
 **[`slash-commands/README.md`](../../slash-commands/README.md)** — it is maintained as the
-authoritative list of all 30 commands and is the list this guide summarizes below.
+authoritative list and is the list this guide summarizes below.
 
 ---
 
@@ -53,7 +55,7 @@ mkdir -p .claude/commands
 ### Step 2: Create Command Files
 
 Create these 9 agent-shortcut files in `.claude/commands/` (this is the resident-agent subset
-only — see the note below the table for the ~21 additional session/utility/troubleshooting
+only — see the note below the table for the additional session/utility/troubleshooting
 commands):
 
 | Agent | File | Shortcut |
@@ -72,14 +74,14 @@ commands):
 (`/session-start`, `/session-status`, `/session-update`, `/session-break`, `/session-continue`,
 `/session-end`, `/session-transfer`, `/session-check`), troubleshooting-tier commands
 (`/ts-tier1` through `/ts-tier4`, `/ts-codered`, `/ts-status`, `/ts-escalate`, `/ts-complete`,
-`/ts-history`), and utility commands (`/dzp-roe`, `/brain`, `/input`, `/sys-update`) — **30
-commands in total**. If you're doing Manual Setup instead of the Quick Setup copy above, create
+`/ts-history`), and utility commands (`/dzp-roe`, `/brain`, `/input`, `/sys-update`),
+and more over time. If you're doing Manual Setup instead of the Quick Setup copy above, create
 these the same way (content mirrors each file in `slash-commands/`); see
 `slash-commands/README.md` for the full, current table.
 
 ### Step 3: Add Content to Each File
 
-Copy the appropriate content below into each file:
+Copy the appropriate content below into each file. If you already have a command with the same name, keep yours and merge by hand:
 
 #### `.claude/commands/gojo.md`
 ```markdown
@@ -238,7 +240,7 @@ Usage:
 
 ## Directory Structure
 
-After setup, your project should have (the 9 agent shortcuts shown; the ~21 session/
+After setup, your project should have (the 9 agent shortcuts shown; the session/
 troubleshooting/utility command files sit alongside them — see `slash-commands/README.md`
 for the complete list):
 

@@ -15,7 +15,12 @@ from pathlib import Path
 _STATE = Path(__file__).resolve().parent.parent / ".protocol-state"
 if str(_STATE) not in sys.path:
     sys.path.insert(0, str(_STATE))
-import rotation as rot  # noqa: E402
+try:
+    import rotation as rot  # noqa: E402
+except ModuleNotFoundError as exc:
+    if exc.name != "rotation":
+        raise
+    rot = None  # main() says what to do
 
 BANNER = "[dzp-rotate] convention: this command is intended to be Gojo/USER-invoked; agents never rotate on their own initiative."
 
@@ -47,8 +52,12 @@ def _cmd_rotate(root: Path, args) -> int:
             # every configured record is due at once) and must not fail the
             # batch; for a single explicitly-named record the refusal IS the
             # answer to what the user asked for, so it is surfaced as rc=1.
+            # Any other refusal is not a routine skip: the batch goes on, but
+            # must not report success.
             if not args.all:
                 rc = max(rc, 1)
+            elif not isinstance(exc, rot.RotationNotDue):
+                rc = 2
             continue
         except rot.RotationFailed as exc:
             print("=" * 66, file=sys.stderr)
@@ -70,8 +79,9 @@ def _cmd_verify(root: Path, args) -> int:
         print(json.dumps([p.__dict__ for p in problems], indent=2))
     else:
         for p in problems:
-            print(f"[chain] {p.key}: {p.kind}: {p.detail}")
-        print("[chain] OK -- all three chains verified on disk (domain-record: disk-only proof, no git backing)" if not problems
+            print(f"[chain] {p.key}: {p.kind}: {p.detail}{rot.chain_advice(p, problems)}")
+        domain_note = rot.domain_chain_note(root)
+        print(f"[chain] OK -- all three chains verified on disk ({domain_note})" if not problems
               else f"[chain] {len(problems)} problem(s)")
     return 1 if problems else 0
 
@@ -90,17 +100,27 @@ def _cmd_status(root: Path, args) -> int:
 
 
 def _cmd_genesis(root: Path, args) -> int:
-    try:
-        for key in rot.load_rotation_config(root).records:
+    for key in rot.load_rotation_config(root).records:
+        try:
             written = rot.genesis(root, key, accept_disk_hash=args.accept_disk_hash)
-            print(f"{key}: {len(written)} genesis link(s) written" if written else f"{key}: no-op")
-    except rot.RotationRefused as exc:
-        print(f"[dzp-rotate] genesis REFUSED: {exc}", file=sys.stderr)
-        return 2
+        except rot.RotationRefused as exc:
+            print(f"[dzp-rotate] genesis REFUSED for {key}: {exc}", file=sys.stderr)
+            print("  Links listed above for other records were written.", file=sys.stderr)
+            return 2
+        except rot.RotationFailed as exc:
+            print(f"[dzp-rotate] genesis FAILED for {key}: {exc}", file=sys.stderr)
+            print("  Links listed above for other records were written.", file=sys.stderr)
+            return 2
+        print(f"{key}: {len(written)} genesis link(s) written" if written else f"{key}: no-op")
     return 0
 
 
 def main(argv=None) -> int:
+    if not hasattr(rot, "domain_chain_note") or not hasattr(rot, "chain_advice"):
+        print("[dzp-rotate] .protocol-state/rotation.py is missing or from another release than scripts/. Nothing was changed. "
+              "Copy the release's files in .protocol-state/ again (docs/installation/IMPLEMENTATION_GUIDE.md, upgrade Step 2)",
+              file=sys.stderr)
+        return 2
     p = argparse.ArgumentParser(prog="dzp-rotate", description=__doc__)
     p.add_argument("--repo", default=".", help="repo root (default: cwd)")
     sub = p.add_subparsers(dest="cmd", required=True)

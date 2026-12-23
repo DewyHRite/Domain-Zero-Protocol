@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # Session Check Skill
 ## Automatic Work Session Alert Enforcement
 
@@ -262,48 +262,12 @@ if should_block:
 
 ## Rollback Procedure
 
-**If auto-invocation causes issues**, follow these steps to disable:
+The original rollback steps are withdrawn. They removed parts of `protocol/gojo.agent.md` by line number, and those lines
+now hold something else. This check protects the user's wellbeing and stays on.
 
-**Estimated Time**: 3-5 minutes
-
-**Steps**:
-1. **Disable Auto-Invocation in Gojo Agent**:
-   - Edit `protocol/gojo.agent.md`
-   - Remove or comment out lines 603-619 (AUTO-INVOKED SESSION ALERT CHECK section)
-   - Save changes
-
-2. **Verify Skill Still Exists** (manual invocation remains available):
-   ```bash
-   ls protocol/skills/session-check.md  # Should exist
-   ```
-
-3. **Test Manual Invocation** (optional):
-   ```bash
-   # Skill can still be called manually if needed
-   skill: "session-check"
-   ```
-
-4. **Verification Checklist**:
-   - [ ] Gojo invocation does NOT auto-trigger session-check
-   - [ ] Skill file still exists for manual use
-   - [ ] Session monitoring still works (original workflow)
-   - [ ] No errors on Gojo invocation
-
-**To Fully Remove Skill**:
-```bash
-# Delete skill file
-rm protocol/skills/session-check.md
-
-# Delete slash command
-rm slash-commands/session-check.md
-
-# Update SKILL_REGISTRY.md (remove session-check entry)
-# Revert version from 3.2.1 → 3.2.0
-```
-
-**Backup Location**: `.protocol-state/backups/patch-session-003_20251229_102931/`
-
-**Note**: Disabling auto-invocation restores pre-PATCH-SESSION-003 behavior where session alerts depend on manual Gojo workflow compliance.
+- **To change when it warns**, edit the limits under `safety` in `protocol.config.yaml`.
+- **If it fails or gives wrong warnings**, report it as a bug. To go back to an earlier release, follow the rollback in
+  `docs/guides/MIGRATION_v9.13.0.md`.
 
 ---
 
@@ -320,7 +284,7 @@ rm slash-commands/session-check.md
 
 ---
 
-**Protocol Version**: 9.13.0
+**Protocol Version**: 9.13.1
 **Created**: 2025-12-29
 **Last Updated**: 2026-08-06
 **Status**: ACTIVE
