@@ -1,6 +1,6 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # Escape Path Protocol
-## Domain Zero Protocol v9.13.0
+## Domain Zero Protocol v9.13.1
 
 > **Module Type:** Shared Protocol Behavior
 > **Referenced By:** 4 core agents (Yuuji, Megumi, Nobara, Gojo)

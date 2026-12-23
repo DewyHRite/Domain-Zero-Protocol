@@ -1,7 +1,7 @@
 ---
 description: Ryomen Sukuna - System Update Adversary (invoked via Gojo or the USER only)
 ---
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 
 Read protocol/sukuna.agent.md and $ARGUMENTS
 

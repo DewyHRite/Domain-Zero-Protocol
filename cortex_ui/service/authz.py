@@ -446,6 +446,11 @@ class AuthzService:
     def __init__(self, *, clock: "Callable[[], float]" = time.monotonic) -> None:
         self._clock = clock
         self._csrf_tokens: "dict[str, str]" = {}
+        # Runs an action only while the session still exists, so a late failed
+        # re-check cannot bring back a dropped counter. `create_app()` wires it.
+        self.run_if_session_live: "Callable[[str, Callable[[], None]], None] | None" = None
+        # Whether a session is still signed in. `create_app()` wires it too.
+        self.is_signed_in: "Callable[[str], bool]" = lambda _session_id: True
         self._password_reverify_attempts: "dict[str, list[float]]" = {}
         self._password_reverify_lockout_until: "dict[str, float]" = {}
         # SEC-ARGONOFFLOAD-9.13.0-P2-001 (AMD10-94 round 1): serializes
@@ -557,6 +562,16 @@ class AuthzService:
     def clear_csrf_token(self, session_id: str) -> None:
         self._csrf_tokens.pop(session_id, None)
 
+    def retire_session(self, session_id: str) -> None:
+        """Drops everything held for a session that no longer exists."""
+        self.clear_csrf_token(session_id)
+        self._step_up_confirmed.pop(session_id, None)
+        self._step_up_code_attempts.pop(session_id, None)
+        self._step_up_code_lockout_until.pop(session_id, None)
+        with self._counters_lock:
+            self._password_reverify_attempts.pop(session_id, None)
+            self._password_reverify_lockout_until.pop(session_id, None)
+
     # -- fresh-password re-verification lockout, per session --------------
     # (SEC-CORTEXUI-9.13.0-009's per-source scoping principle applied here
     # from this gate's first line of code -- see module docstring.)
@@ -621,15 +636,32 @@ class AuthzService:
         propagates whatever `verify_fn` itself raises unchanged. On a normal
         (non-exception) return, `record_password_reverify_success`/
         `record_password_reverify_failure` has ALREADY been called -- the
-        caller must not call either again."""
-        return await verify_with_lockout(
+        caller must not call either again.
+
+        Raises `SESSION_EXPIRED` if the session has ended: before the check
+        (nothing is then verified), and after it whatever the verdict was, so
+        an ended session never learns whether a password is right."""
+        verified = await verify_with_lockout(
             lock_registry=self._password_reverify_locks,
             key=session_id,
+            require_eligible=lambda: self.require_signed_in(session_id),
             is_locked_out=lambda: self.is_password_reverify_locked_out(session_id),
             verify=verify_fn,
             on_success=lambda: self.record_password_reverify_success(session_id),
-            on_failure=lambda: self.record_password_reverify_failure(session_id),
+            on_failure=lambda: self._charge_password_reverify_failure(session_id),
         )
+        self.require_signed_in(session_id)
+        return verified
+
+    def require_signed_in(self, session_id: str) -> None:
+        if not self.is_signed_in(session_id):
+            raise CortexUIError(ErrorCode.SESSION_EXPIRED)
+
+    def _charge_password_reverify_failure(self, session_id: str) -> None:
+        if self.run_if_session_live is None:
+            self.record_password_reverify_failure(session_id)
+        else:
+            self.run_if_session_live(session_id, lambda: self.record_password_reverify_failure(session_id))
 
     # -- terminal step-up (governing Sec6.3/Sec8; design A4, REVERSED by
     # ISS-STEPUPNOCHANNEL-9.13.0-001 / SEC-CORTEXUISTEPUP-9.13.0-001) ------

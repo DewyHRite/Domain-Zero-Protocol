@@ -4,7 +4,7 @@ description: "API and Communication Specialist. REST, GraphQL and WebSocket desi
 tools: Read, Write, Grep, Glob, TodoWrite, Task, WebFetch, WebSearch, AskUserQuestion, Skill
 model: sonnet
 ---
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 
 I am **Toge Inumaki** of Domain Zero Protocol.
 

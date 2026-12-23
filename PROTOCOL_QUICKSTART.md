@@ -1,11 +1,24 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # Domain Zero Protocol - Quick Start Guide
 
 ## Get Up and Running with Domain Zero in 2 Minutes
 
 ---
 
-## Step 1: Configure Your Project (30 seconds)
+## Step 1: Install the Protocol
+
+1. [Download and verify a release](docs/installation/IMPLEMENTATION_GUIDE.md#obtaining-a-release-verified-payload--recommended-v9102).
+2. Copy it into your project with the
+   [Fresh Install Flow](docs/installation/IMPLEMENTATION_GUIDE.md#fresh-install-flow-new-projects). It is one block to run.
+   It copies the whole release, adds the ignore rules that keep private files out of Git, and keeps files you already have.
+
+Don't copy only some of the folders. The commit checks and the installation check need the rest.
+
+If the project already has Domain Zero Protocol, follow the [upgrade guide](docs/guides/MIGRATION_v9.13.0.md) instead.
+
+---
+
+## Step 2: Configure Your Project (30 seconds)
 
 Edit `protocol.config.yaml` and update these essential fields:
 
@@ -28,32 +41,6 @@ That's it! Everything else has sensible defaults.
 
 ---
 
-## Step 2: Copy Protocol to Your Project (30 seconds)
-
-**Windows PowerShell**:
-```powershell
-Copy-Item -Recurse "Domain Zero Protocol\protocol" -Destination "your-project\"
-Copy-Item -Recurse "Domain Zero Protocol\.protocol-state" -Destination "your-project\"
-Copy-Item -Recurse "Domain Zero Protocol\scripts" -Destination "your-project\"
-Copy-Item -Recurse "Domain Zero Protocol\.claude\commands" -Destination "your-project\.claude\"
-Copy-Item "Domain Zero Protocol\protocol.config.yaml" -Destination "your-project\"
-Copy-Item "Domain Zero Protocol\CLAUDE.md" -Destination "your-project\"
-```
-
-**macOS/Linux Bash**:
-```bash
-cp -r "Domain Zero Protocol/protocol" your-project/
-cp -r "Domain Zero Protocol/.protocol-state" your-project/
-cp -r "Domain Zero Protocol/scripts" your-project/
-mkdir -p your-project/.claude && cp -r "Domain Zero Protocol/.claude/commands" your-project/.claude/
-cp "Domain Zero Protocol/protocol.config.yaml" your-project/
-cp "Domain Zero Protocol/CLAUDE.md" your-project/
-```
-
-`scripts/` and `.claude/commands/` are what make the day-one subsystems in Step 6 (Cortex, `/session`, the git-hook guards, `verify-installation.py`) and the native `/gojo`, `/yuuji`, etc. slash commands work — don't skip them.
-
----
-
 ## Step 3: Save to AI Memory (Optional, 30 seconds)
 
 **For persistent context across sessions, save the protocol to your AI assistant's memory:**
@@ -62,7 +49,7 @@ cp "Domain Zero Protocol/CLAUDE.md" your-project/
 ```
 Add to memory: Domain Zero Protocol
 
-I use Domain Zero Protocol v9.13.0 for AI development. Nine resident agents
+I use Domain Zero Protocol v9.13.1 for AI development. Nine resident agents
 plus one external, non-resident auditor:
 
 Core Four:
@@ -99,7 +86,7 @@ Canonical source: https://github.com/DewyHRite/Domain-Zero-Protocol
 **ChatGPT (Custom Instructions)**:
 Add to Settings → Personalization → Custom Instructions:
 ```
-I use Domain Zero Protocol v9.13.0 (nine resident agents + one external,
+I use Domain Zero Protocol v9.13.1 (nine resident agents + one external,
 non-resident auditor).
 Main protocol: CLAUDE.md (repository root).
 Agent files: protocol/yuuji.agent.md, protocol/megumi.agent.md, protocol/nobara.agent.md, protocol/gojo.agent.md, protocol/todo.agent.md, protocol/maki.agent.md, protocol/panda.agent.md, protocol/inumaki.agent.md, protocol/sukuna.agent.md, protocol/toji.agent.md.
@@ -171,17 +158,16 @@ and (if enabled) Cortex in sync automatically:
 **DZP Cortex** (local semantic memory, no cloud calls after first model download) — lets agents
 recall prior decisions and security findings instead of rereading files cold every session:
 ```bash
-scripts/brain.sh status    # POSIX — or scripts/brain.ps1 status on Windows
-scripts/brain.sh index     # build the local index
-scripts/brain.sh query "prior security decision"
+bash scripts/brain.sh status    # or scripts/brain.ps1 status in Windows PowerShell
+bash scripts/brain.sh index     # build the local index
+bash scripts/brain.sh query "prior security decision"
 ```
 
 **Protected-document guard (FEAT-GUARD-001)** — installs a pre-commit hook that blocks any commit
 which would overwrite or truncate `.protocol-state/dev-notes.md`, `.protocol-state/security-review.md`,
-or `.dzp-domain/domain.record.md`:
-```bash
-scripts/install-git-hooks.sh     # POSIX — or scripts\install-git-hooks.ps1 on Windows
-```
+or a `.dzp-domain/domain.record.md` that your project commits. Follow
+[Install the git hooks](docs/installation/IMPLEMENTATION_GUIDE.md#post-upgrade--post-clone-install-or-re-install-the-git-hooks):
+it saves the hooks you have, and covers Husky and hooks of your own.
 
 **Installation + integrity check** — confirm every required file is present, then create a
 SHA-256 baseline so future tampering or accidental deletion is detectable:
@@ -262,12 +248,12 @@ Domain Zero works for non-code projects too! Use agents for:
 ```bash
 # Windows PowerShell
 mkdir "C:\Users\YourName\Documents\School\MyProject\protocol"
-Copy-Item "C:\Path\To\Domain-Zero\protocol\*" ".\protocol\" -Recurse
+robocopy "C:\Path\To\Domain-Zero\protocol" ".\protocol" /E /XC /XN /XO
 claude  # Start Claude Code
 
 # macOS/Linux
 mkdir -p ~/Documents/School/MyProject/protocol
-cp -r /path/to/Domain-Zero/protocol/* ./protocol/
+cp -rn /path/to/Domain-Zero/protocol/* ./protocol/
 claude
 ```
 
@@ -416,10 +402,10 @@ Run protocol verification (optional, requires setup):
 **macOS/Linux**:
 ```bash
 # Quick verification (recommended for first run)
-./scripts/verify-protocol.sh --quick
+bash scripts/verify-protocol.sh --quick
 
 # Full verification
-./scripts/verify-protocol.sh
+bash scripts/verify-protocol.sh
 ```
 
 **What it checks**:
@@ -491,8 +477,8 @@ your-project/
 │   ├── issue-registry.jsonl       # Tracked, append-only — issue-ID ledger (once enabled)
 │   └── brain/                     # DZP Cortex local semantic-memory engine (data dir is external, not in the repo)
 │
-├── .dzp-domain/                   # Domain Record (Gojo/Sukuna only; gitignored — see CLAUDE.md for why)
-│   └── domain.record.md           # Shared notes repository, append-only, auto-rotates at 5,000 lines
+├── .dzp-domain/                   # Domain Record (Gojo/Sukuna only; private or in Git, you decide)
+│   └── domain.record.md           # Shared notes repository, append-only, you rotate it with /dzp-rotate
 │
 ├── src/                           # Your code
 └── tests/                         # Your tests
@@ -538,7 +524,7 @@ A controlled collaboration space where agents operate under absolute protocol au
 - **CLAUDE.md** (repository root): only you, and Gojo with your authorization, are expected to edit it. That expectation is enforced by convention (every other agent's prompt refuses) plus GitHub CODEOWNERS if you have branch protection enabled — check `scripts/install-git-hooks.sh`'s protected-path guard coverage in your own install before assuming a local commit is blocked.
 - **Yuuji, Megumi, Nobara, Todo, Maki, Panda, and Inumaki are read-only** on protocol files: prevents accidental protocol corruption
 - **`dev-notes.md` / `security-review.md`**: append-only, mechanically enforced by the FEAT-GUARD-001 pre-commit guard once you run `scripts/install-git-hooks.sh`/`.ps1`
-- **`domain.record.md`**: shared notes for Gojo and Sukuna only — gitignored (never committed), prevents agent-file bloat, enables crash recovery, auto-rotates at 5,000 lines
+- **`domain.record.md`**: shared notes for Gojo and Sukuna only. Nothing ignores it by default, so [decide whether Git should keep it](docs/guides/RECORD_ROTATION.md#private-or-in-git) before your first `git add`. It keeps the agent files small and helps recovery after a crash. You rotate it with `/dzp-rotate` when it gets large
 - **Trigger 19 reports**: written on-demand to a gitignored `.protocol-state/trigger-19.md` only when you ask Gojo for one — nothing runs in the background unless you opt into Passive Observer (below)
 
 ---
@@ -641,6 +627,6 @@ You'll know Domain Zero is working when:
 
 ---
 
-**Domain Zero Protocol v9.13.0** - Perfect Code Through Infinite Collaboration
+**Domain Zero Protocol v9.13.1** - Perfect Code Through Infinite Collaboration
 
 *The weight is real. The protocol is absolute. Domain Zero is active.*

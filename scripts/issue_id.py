@@ -26,7 +26,51 @@ if str(_HERE) not in sys.path:
 from idgov import engine  # noqa: E402
 
 REPO_ROOT = _HERE.parent
-DEFAULT_REGISTRY = REPO_ROOT / ".protocol-state" / "issue-registry.jsonl"
+
+
+def _default_registry() -> pathlib.Path:
+    """The registry the commit gate enforces (issue_governance.registry_path), so an ID minted
+    here lands in the file the gate and /dzp-train read. A config that is there but cannot be used is an
+    error: it may name another registry, and an ID written to the default one would be missed."""
+    from check_issue_ids import _MAX_CONFIG_BYTES, DEFAULT_REGISTRY_PATH
+
+    default = REPO_ROOT / DEFAULT_REGISTRY_PATH
+    fix = "Fix it, or name the registry with --registry"
+    # Read once: a second read could fail or differ, and a fallback would send the ID to another file.
+    try:
+        with (REPO_ROOT / "protocol.config.yaml").open("rb") as handle:
+            raw = handle.read(_MAX_CONFIG_BYTES + 1)
+    except FileNotFoundError:
+        return default
+    except OSError as exc:
+        raise RuntimeError(f"protocol.config.yaml cannot be read ({type(exc).__name__}), so the registry it names is "
+                           f"unknown. {fix}") from exc
+    try:
+        import yaml
+    except ImportError:
+        raise RuntimeError("PyYAML is not installed, so the registry that protocol.config.yaml names is unknown. "
+                           "Install PyYAML, or name the registry with --registry") from None
+    try:
+        config = yaml.safe_load(raw.decode("utf-8")) if len(raw) <= _MAX_CONFIG_BYTES else None
+    except (UnicodeError, yaml.YAMLError):
+        config = None
+    if not isinstance(config, dict):
+        raise RuntimeError("protocol.config.yaml is damaged or larger than 1 MB, so the registry it names is "
+                           f"unknown. {fix}")
+    block = config.get("issue_governance", {})
+    name = block.get("registry_path") if isinstance(block, dict) else 0
+    if name is None or name == "":
+        return default
+    try:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError
+        (REPO_ROOT / name).resolve().relative_to(REPO_ROOT.resolve())
+    except (OSError, RuntimeError, ValueError):
+        raise RuntimeError("issue_governance.registry_path in protocol.config.yaml does not name a file in this "
+                           f"project. {fix}") from None
+    return REPO_ROOT / name
+
+
 ORIGIN = "Domain Zero Protocol"
 _VERSION_RE = re.compile(r"\*\*Version:\*\*\s*v?(\d+\.\d+\.\d+)")
 
@@ -156,8 +200,8 @@ def _cmd_validate(args) -> int:
 
 def _add_registry_arg(p: argparse.ArgumentParser) -> None:
     p.add_argument(
-        "--registry", default=DEFAULT_REGISTRY,
-        help="path to the JSONL registry (default: .protocol-state/issue-registry.jsonl)",
+        "--registry", default=None,
+        help="path to the JSONL registry (default: issue_governance.registry_path in protocol.config.yaml)",
     )
 
 
@@ -237,6 +281,8 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     args = _build_parser().parse_args(argv)
     try:
+        if args.registry is None:
+            args.registry = _default_registry()
         return args.func(args)
     # SEC-IDGOV-D-001 (P2, CWE-703): OSError covers PermissionError/TimeoutError plus
     # every other OS-level failure (NotADirectoryError, disk-full ENOSPC/EIO, etc.)

@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # DZP Protected-Record Rotation — Complete Guide
 
 **Version**: 1.0.0
@@ -31,11 +31,52 @@ history has not been tampered with — all without ever committing or pushing on
 5. **Every rotation extends a hash chain.** Each record has its own chain (dev-notes,
    security-review, domain-record); a chain link records the previous link's hash, the archive's
    SHA-256, and the rotation timestamp — tamper-evident, not merely logged.
-6. **`domain.record.md` is untracked/gitignored.** Its chain is disk-only proof (no git backing) —
-   `verify` reports this explicitly rather than silently treating it the same as the two
-   git-tracked records.
+6. **`domain.record.md` can be private or in Git. Your project decides.** Nothing ignores it for you. If it is not in
+   Git, its chain is proven only by the files on disk. If it is in Git, its chain, archives and text are checked at
+   commit like the other two records (v9.13.1). `verify` says which of the two applies. See
+   [Private or in Git](#private-or-in-git).
 7. **Convention, not a hard block: Gojo/USER-invoked.** `scripts/dzp-rotate.py` prints a reminder
    to stderr on every invocation that agents should not rotate on their own initiative.
+
+### Private or in Git
+
+The domain record holds planning notes. The release contains a starter copy and does **not** ignore it, so the first
+`git add -A` puts it in Git. Decide before you write anything private in it.
+
+Check what Git does with it now:
+
+```bash
+git ls-files -- .dzp-domain                                             # prints the files that are already in Git
+git check-ignore -v .dzp-domain/domain.record.md .dzp-domain/archive/x  # prints the ignore rule for each path, if any
+```
+
+**Keep it private.** This works only while the record and its archives have never been committed. Add these two lines to
+`.gitignore`, and leave `tracked: false` for `domain-record` under `record_rotation.records` in `protocol.config.yaml`
+(the default):
+
+```gitignore
+.dzp-domain/domain.record.md
+.dzp-domain/archive/
+```
+
+If you already ran `git add` but have not committed, take the record out again with
+`git rm --cached -f .dzp-domain/domain.record.md`. The file stays on your disk: `--cached` changes only what Git will commit,
+and `-f` is needed if you edited the record after adding it.
+
+If the record is **already committed**, don't remove it. The commit guard refuses that, because the history is
+append-only, and older commits would still show the text. Keep it in Git, and ask the project owner before you try
+anything else.
+
+A private record has one more limit. Rotating it, or running `genesis` for it, commits a hash of its history. Every other
+checkout of the project then needs the same `.dzp-domain/` files, or its commits are refused with `anchor_regression`.
+So before you rotate a private record, check that you use one checkout only, or that you have a secure way to copy
+`.dzp-domain/` to the others. If you have neither, don't rotate it yet. Keep a backup: Git has no copy.
+
+**Keep it in Git.** Commit the record and set `tracked: true` for `domain-record`. The archives and
+`.dzp-domain/archive/chain.jsonl` must be in Git too, and no ignore rule may cover them.
+
+Rotation compares the setting with what Git really does and refuses if they differ. It also refuses if the record is
+private but its archives are in Git.
 
 ---
 
@@ -95,14 +136,31 @@ git commit -m "chore: rotate dev-notes.md (dzp-rotate)"
 `genesis` back-fills chain links for existing archives and updates `.protocol-state/rotation-anchors.json`,
 but it does not stage anything. Stage the outputs yourself before reviewing and committing:
 
-```powershell
+```bash
 python scripts/dzp-rotate.py genesis
-git add .protocol-state/archive .protocol-state/rotation-anchors.json
-git diff --cached --stat
+git status --short -uall -- .protocol-state .dzp-domain/archive
 ```
 
-`domain-record` is gitignored, so its genesis output has nothing to stage. `genesis` does not fire the
-`post-rotation` event; run `python dzp.py event post-rotation` yourself if you want Cortex to re-index.
+If every record says `no-op`, there is nothing to stage. Otherwise stage each path from that list that belongs to a record
+with new links:
+
+- `.protocol-state/rotation-anchors.json`, always, even when only a private domain record changed. It holds a hash, not the
+  text.
+- the record's `chain.jsonl`.
+- its archives. `genesis` renames some older ones, so the list then shows the old name as deleted (` D`) and the new name as
+  untracked (`??`). Stage **both** names, or other checkouts keep the old file and fail the check.
+- `.rotation-metadata.json`, if it is listed as changed.
+
+```bash
+git add -- .protocol-state/rotation-anchors.json <each path from the list>
+git status --short -uall -- .protocol-state .dzp-domain/archive     # nothing of that record may be left unstaged
+```
+
+Leave out `.lock` files and anything you don't recognise. A private domain record's archives are ignored and don't appear.
+
+`genesis` handles one record at a time: if it refuses a later record, the links it already listed for earlier records were
+written. It does not fire the `post-rotation` event; run `python dzp.py event post-rotation` yourself if you want Cortex to
+re-index.
 
 ---
 
@@ -140,7 +198,16 @@ never an automatic one.
 |---|---|
 | `verify` reports `archive_missing` | The archive file referenced by a chain link no longer exists on disk. Restore it from a backup (`.protocol-state/backups/`) or from git history if the archive directory is git-tracked, then re-run `verify`. |
 | `verify` reports a hash mismatch | The archive file's content no longer matches the SHA-256 recorded in the chain link — investigate before trusting the archive; do not silently re-hash and move on. |
-| `rotate` exits `2` mid-operation | The failure message includes the on-disk archive path and its SHA-256 — the archive itself is still intact even though the rotation did not complete; use that information to recover manually. |
+| `rotate` exits `2` mid-operation | The failure message includes the on-disk archive path and its SHA-256 — the archive itself is still intact. If it says the live file was not replaced, for example because a sync tool held it, run the same command again: it finishes that rotation. |
+| `rotate` says the chain has changes that are not committed | One commit can hold only one new link. Nothing was changed. Commit the archive folder and `.protocol-state/rotation-anchors.json`, then rotate. |
+| `rotate` or `genesis` says git will not stage a file | An ignore rule covers the archive, the chain or `.protocol-state/rotation-anchors.json`, or the project is not a git repository. Nothing was changed for that record. Add an exception in `.gitignore` (un-ignore the parent folder first), or run `git init` and commit, then run the command again. A private `domain.record.md` and its archive stay ignored on purpose; only the anchor file must not be. |
+| `rotate` says config declares `tracked=…` but git says otherwise | The `tracked` setting and Git disagree. Nothing was changed. See [Private or in Git](#private-or-in-git). |
+| `rotate` says a record is not in git, but its archive history is | Part of the history is in Git and part is not. Nothing was changed. Add the record to Git and set `tracked: true`, then run it again. |
+| `verify` or the commit check reports `orphan_archive` | A rotation stopped before it recorded its archive, or the archive is older than the chain. Nothing is lost. If it is that record's only problem, run `python scripts/dzp-rotate.py genesis`, commit what it changed, then rotate. If the record has other problems too, such as `anchor_regression`, its `chain.jsonl` may have lost lines: restore that file from your last commit or backup first, and don't run `genesis`. |
+| `verify` or the commit check reports `unfinished_rotation` | Usually a rotation stopped before it replaced the live file. Commit any new entries, then run `rotate` again. If that rotation had finished, a sync tool or backup put an older copy back: look for the newer entries before you rotate. |
+| `rotate` says to run `genesis` first | There are archives from before the chain existed. Nothing was changed. Run `python scripts/dzp-rotate.py genesis`, commit its outputs, then rotate. |
+| A lock file, an old archive or `chain.jsonl` "is a hard link to another file" | Two names point at one file, so writing the lock would write into the other file. Nothing was changed. Delete a linked lock file; replace a linked archive or `chain.jsonl` with a separate copy of itself. |
+| `genesis` says an archive is a link | It accepts only the archive file itself. Replace the link with the file it points to. |
 | A record has no chain yet | Run `genesis` once (see §3) to initialize its chain from the record's current on-disk state. |
 
 ---

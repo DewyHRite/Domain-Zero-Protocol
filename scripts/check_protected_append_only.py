@@ -342,11 +342,19 @@ def _rotation_module():
     return rotation
 
 
+# The archive folders, spelled out so an install without the rotation engine can still commit. A test keeps the list
+# equal to rotation.ARCHIVE_DIRS. The domain record is normally git-ignored; an install that commits it gets the same
+# protection, decided by what is in HEAD and not by the `tracked:` setting (ISS-DOMAINARCHIVEGUARD-9.13.1-P3-001).
+_ARCHIVE_DIRECTORIES = (
+    ".protocol-state/archive/dev-notes", ".protocol-state/archive/security-review", ".dzp-domain/archive",
+)
+_DOMAIN_CHAIN = ".dzp-domain/archive/chain.jsonl"
+
+
 def changed_historical_archives(repo_root: Path) -> list[str]:
     """Return previously chained archives whose index blob or mode changed."""
     manifests = {
-        directory: head_blob(repo_root, f"{directory}/chain.jsonl")
-        for directory in (".protocol-state/archive/dev-notes", ".protocol-state/archive/security-review")
+        directory: head_blob(repo_root, f"{directory}/chain.jsonl") for directory in _ARCHIVE_DIRECTORIES
     }
     manifests = {directory: blob for directory, blob in manifests.items() if blob is not None}
     if not manifests:
@@ -1054,6 +1062,10 @@ def main(
         )
         return 0
 
+    domain_chain_committed = head_blob(repo_root, _DOMAIN_CHAIN) is not None
+    if domain_chain_committed and _DOMAIN_CHAIN not in protected:
+        protected = (*protected, _DOMAIN_CHAIN)
+
     exit_code = 0
     overrides_fired: list[str] = []
 
@@ -1082,8 +1094,12 @@ def main(
             file=sys.stderr,
         )
     print(
-        "[protected-guard] .dzp-domain/domain.record.md rotation chain: verified "
-        "ON DISK by validate-protocol.py (validate_rotation_chains), not from git",
+        "[protected-guard] .dzp-domain/domain.record.md rotation chain: "
+        + (
+            "committed in this repository, so its chain and archives are checked here"
+            if domain_chain_committed
+            else "verified ON DISK by validate-protocol.py (validate_rotation_chains), not from git"
+        ),
         file=sys.stderr,
     )
 

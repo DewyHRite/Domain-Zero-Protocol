@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -732,29 +732,15 @@
 
                 <div class="setup-section">
                     <h3 style="color: var(--color-megumi);">Step 2: Install Domain Zero Protocol</h3>
-                    <p>Clone the Domain Zero Protocol repository and set up the project structure:</p>
+                    <p>Add a verified release to your project:</p>
 
                     <div class="setup-subsection">
-                        <h4>2.1 Clone the Repository</h4>
-                        <div class="code-block">
-                            <span class="code-label">Clone DZP Repository</span>
-                            <code>git clone https://github.com/DewyHRite/Domain-Zero-Protocol.git
-cd Domain-Zero-Protocol</code>
-                            <button class="copy-button" onclick="copyCode(this)">Copy</button>
-                        </div>
+                        <h4>2.1 Install the Release</h4>
+                        <p>Follow <a href="https://github.com/DewyHRite/Domain-Zero-Protocol/blob/main/docs/installation/IMPLEMENTATION_GUIDE.md#obtaining-a-release-verified-payload--recommended-v9102">Obtaining a Release</a>, then the <a href="https://github.com/DewyHRite/Domain-Zero-Protocol/blob/main/docs/installation/IMPLEMENTATION_GUIDE.md#fresh-install-flow-new-projects">Fresh Install Flow</a>. It copies the whole release, adds the ignore rules that keep private files out of Git, and keeps files you already have.</p>
                     </div>
 
                     <div class="setup-subsection">
-                        <h4>2.2 Install Dependencies</h4>
-                        <div class="code-block">
-                            <span class="code-label">Install Project Dependencies</span>
-                            <code>npm install</code>
-                            <button class="copy-button" onclick="copyCode(this)">Copy</button>
-                        </div>
-                    </div>
-
-                    <div class="setup-subsection">
-                        <h4>2.3 Configure Protocol Settings</h4>
+                        <h4>2.2 Configure Protocol Settings</h4>
                         <p>Open <code>protocol.config.yaml</code> and update the following:</p>
                         <div class="code-block">
                             <span class="code-label">protocol.config.yaml - Minimum Configuration</span>
@@ -766,40 +752,16 @@ cd Domain-Zero-Protocol</code>
 
 project:
   name: "Your Project Name"
-  repo: "https://github.com/yourusername/yourrepo"
-
-versioning:
-  protocol_version: "9.12.0"
-  last_updated: "2026-08-06"</code>
+  repo: "https://github.com/yourusername/yourrepo"</code>
                             <button class="copy-button" onclick="copyCode(this)">Copy</button>
                         </div>
                     </div>
 
                     <div class="setup-subsection">
-                        <h4>2.4 Initialize State Directory</h4>
-                        <div class="code-block">
-                            <span class="code-label">Create State Directory</span>
-                            <code>mkdir -p .protocol-state
-mkdir -p .dzp-killswitch</code>
-                            <button class="copy-button" onclick="copyCode(this)">Copy</button>
-                        </div>
-                    </div>
-
-                    <div class="setup-subsection">
-                        <h4>2.5 Copy Protocol Files to Project</h4>
-                        <div class="code-block">
-                            <span class="code-label">Copy Protocol to Your Project</span>
-                            <code>cp -r protocol /path/to/your/project/
-cp protocol.config.yaml /path/to/your/project/</code>
-                            <button class="copy-button" onclick="copyCode(this)">Copy</button>
-                        </div>
-                    </div>
-
-                    <div class="setup-subsection">
-                        <h4>2.6 Verify Installation</h4>
+                        <h4>2.3 Verify Installation</h4>
                         <div class="code-block">
                             <span class="code-label">Verify Protocol Files</span>
-                            <code>./scripts/verify-protocol.sh  # Linux/Mac
+                            <code>bash scripts/verify-protocol.sh  # Linux/Mac
 # OR
 ./scripts/verify-protocol.ps1  # Windows PowerShell</code>
                             <button class="copy-button" onclick="copyCode(this)">Copy</button>
@@ -822,7 +784,7 @@ cp protocol.config.yaml /path/to/your/project/</code>
 
                     <div class="setup-subsection">
                         <h4>3.2 Create Global CLAUDE.md File</h4>
-                        <p>Create <code>~/.claude/CLAUDE.md</code> with the following lightweight, universal DZP pointer content:</p>
+                        <p>Add the following lightweight, universal DZP pointer content to <code>~/.claude/CLAUDE.md</code>. If you already have this file, keep your own instructions and add this text below them:</p>
                         <div class="code-block" style="max-height: 400px; overflow-y: auto;">
                             <span class="code-label">~/.claude/CLAUDE.md - Universal DZP Context</span>
                             <code># Domain Zero Protocol - Multi-Installation Setup
@@ -1150,7 +1112,7 @@ claude plugin install claude-code-plugins/keybindings-help</code>
                         <h4>6.2 Test Protocol Files</h4>
                         <div class="code-block">
                             <span class="code-label">Verify Protocol Integrity</span>
-                            <code>./scripts/verify-protocol.sh  # Linux/Mac
+                            <code>bash scripts/verify-protocol.sh  # Linux/Mac
 # OR
 ./scripts/verify-protocol.ps1  # Windows</code>
                             <button class="copy-button" onclick="copyCode(this)">Copy</button>
@@ -1742,8 +1704,8 @@ project:
                                 <td>Emergency stop state. Kill switch status, checkpoints, activation history.</td>
                             </tr>
                             <tr>
-                                <td><code>scripts/file-rotate.py</code></td>
-                                <td>File rotation utility. Automatically archives dev-notes.md and security-review.md at 25k characters with SHA-256 verification.</td>
+                                <td><code>scripts/dzp-rotate.py</code></td>
+                                <td>Record rotation. Archives a protected record when you run <code>/dzp-rotate</code>, with SHA-256 verification. It never runs by itself.</td>
                             </tr>
                             <tr>
                                 <td><code>protocol/skills/</code></td>

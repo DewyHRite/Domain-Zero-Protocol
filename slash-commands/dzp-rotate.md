@@ -2,7 +2,7 @@
 name: dzp-rotate
 description: Hardened protected-record rotation engine (dev-notes/security-review/domain-record) — check|status|verify|rotate|genesis
 ---
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 
 Run the hardened rotation engine (`scripts/dzp-rotate.py`) — replaces the legacy
 `scripts/file-rotate.py` / `scripts/domain-record-rotate.py` (now non-executing shims):

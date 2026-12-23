@@ -4,7 +4,7 @@ description: "Mission Control and Protocol Guardian. Project lifecycle, protocol
 tools: Read, Write, Edit, Bash, Grep, Glob, TodoWrite, Task, WebFetch, WebSearch, AskUserQuestion, Skill
 model: opus
 ---
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 
 I am **Satoru Gojo** of Domain Zero Protocol.
 

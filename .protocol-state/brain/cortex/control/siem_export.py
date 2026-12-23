@@ -28,7 +28,8 @@ Governing documents:
     re-verification -- the first of the four `break_glass` gates, taken
     singly -- on exactly three transitions: create, enable, and
     change-endpoint-or-credential. Disable and any other field edit stay
-    ordinary `mutate` with no added friction.
+    ordinary `mutate` with no added friction. A fourth
+    (v9.13.1) is turning certificate checking off, see `update_needs_step_up()`.
   - `cortex/control/siem_purge.py` (UI-88) -- the `PurgeConfirmationToken`/
     `PurgeResult` typed-refusal shape this module's own
     `StepUpConfirmationToken`/`DestinationMutationResult` and
@@ -671,6 +672,24 @@ def disable_destination(
     return DestinationMutationResult(ok=True, destination_id=destination_id, refusal_reason=None)
 
 
+def update_needs_step_up(
+    *,
+    endpoint: "str | None" = None,
+    credential_secret: "str | None" = None,
+    tls_verify: "bool | None" = None,
+) -> bool:
+    """True when an update needs a fresh password confirmation: a new
+    `endpoint`, a new credential, or `tls_verify=False`. Without certificate
+    checking, anyone on the network path can pose as the destination, so
+    turning it off exposes the same data a new address would.
+
+    The stored value is deliberately not consulted: "off" always needs the
+    confirmation, so no other request can change the row between the check and
+    the write. Turning the check on is risk-reducing and never needs it. The
+    route and `update_destination()` both use this one rule."""
+    return endpoint is not None or credential_secret is not None or tls_verify is False
+
+
 def update_destination(
     conn: sqlite3.Connection,
     destination_id: str,
@@ -686,9 +705,10 @@ def update_destination(
     """Update an existing destination. `endpoint`/`credential_secret`
     changes ALWAYS require a well-formed `StepUpConfirmationToken`
     (governing §8.1/§24: "changing an existing destination's `endpoint` or
-    `credential_ref`... require[s] a fresh password re-verification"); every
-    other field (`tls_verify`, `min_severity`, `event_classes`) is ordinary
-    `mutate` with no added friction.
+    `credential_ref`... require[s] a fresh password re-verification"), and so
+    does `tls_verify=False` (see `update_needs_step_up()`). `tls_verify=True`,
+    `min_severity` and `event_classes` are ordinary `mutate` with no added
+    friction.
 
     `min_severity`/`event_classes` use the sentinel default `...` (not
     `None`) so "explicitly clear this field" (`None`) is distinguishable
@@ -698,8 +718,9 @@ def update_destination(
     those three."""
     _require_existing(conn, destination_id)
 
-    changing_egress = endpoint is not None or credential_secret is not None
-    if changing_egress:
+    if tls_verify is not None and not isinstance(tls_verify, bool):
+        raise SiemExportValidationError("tls_verify must be a bool")
+    if update_needs_step_up(endpoint=endpoint, credential_secret=credential_secret, tls_verify=tls_verify):
         refusal = _reject_step_up(step_up, install_id)
         if refusal is not None:
             return DestinationMutationResult(
@@ -711,8 +732,6 @@ def update_destination(
         _parse_endpoint(endpoint)
         fields["endpoint"] = endpoint
     if tls_verify is not None:
-        if not isinstance(tls_verify, bool):
-            raise SiemExportValidationError("tls_verify must be a bool")
         fields["tls_verify"] = 1 if tls_verify else 0
     if min_severity is not ...:
         fields["min_severity"] = _validate_min_severity(min_severity)

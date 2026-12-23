@@ -412,7 +412,8 @@ from cortex_ui.service.api.themes import (  # P3 wave P3-I dispatch group I-B, t
     default_theme_conn_factory,
     theme_routes,
 )
-from cortex_ui.service.auth import SESSION_COOKIE_NAME, AuthService, auth_routes
+from cortex_ui.session_limits import resolve_session_limits
+from cortex_ui.service.auth import SESSION_COOKIE_NAME, AuthService, auth_routes, session_cookie_name_for
 from cortex_ui.service.authz import AuthzService, authorize
 from cortex_ui.service.errors import CortexUIError, ErrorCode
 from cortex_ui.service.events import (
@@ -571,7 +572,11 @@ def create_bound_socket(config: BindConfig) -> socket.socket:
     family = socket.AF_INET6 if ":" in config.host else socket.AF_INET
     sock = socket.socket(family, socket.SOCK_STREAM)
     try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # ISS-UIPORTSHARE-9.13.1-P1-001: on Windows `SO_REUSEADDR` lets a second process bind a port that is already
+        # being served, and requests then reach either one. `SO_EXCLUSIVEADDRUSE` refuses that, also against an older
+        # release that still sets `SO_REUSEADDR`. Elsewhere `SO_REUSEADDR` only allows a prompt restart.
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        sock.setsockopt(socket.SOL_SOCKET, exclusive if exclusive is not None else socket.SO_REUSEADDR, 1)
         sock.bind((config.host, config.port))
         verify_bound_socket_is_loopback(sock)
     except Exception:
@@ -606,7 +611,7 @@ _DIAG_LOG_MAX_CHARS: Final[int] = 200
 # residual of a local-only, never-transmitted, stderr-only channel (plan
 # Amendment 7 §17.3 A7.1 row).
 _DIAG_NEVER_LOG_PATTERNS: "Final[tuple[re.Pattern[str], ...]]" = (
-    re.compile(re.escape(SESSION_COOKIE_NAME) + r"[=:]\s*['\"]?[^\s'\";,]+", re.IGNORECASE),
+    re.compile(re.escape(SESSION_COOKIE_NAME) + r"(?:_\d+)?[=:]\s*['\"]?[^\s'\";,]+", re.IGNORECASE),
     re.compile(r"session[_-]?(?:id|cookie)[=:]\s*['\"]?[^\s'\";,]+", re.IGNORECASE),
     re.compile(r"csrf[_-]?token[=:]\s*['\"]?[^\s'\";,]+", re.IGNORECASE),
     re.compile(r"password[=:]\s*['\"]?[^\s'\";,]+", re.IGNORECASE),
@@ -2282,9 +2287,15 @@ def create_app(
         theme_brain_conn_factory = default_theme_brain_conn_factory(repo_root, config)
 
     auth_service = AuthService(
-        control_conn_factory, project_name=Path(os.path.abspath(repo_root)).name
+        control_conn_factory,
+        project_name=Path(os.path.abspath(repo_root)).name,
+        limits=resolve_session_limits(config),
+        revival_scope=_paths.install_id(repo_root),
     )
     authz_service = AuthzService()
+    auth_service.on_session_retired = authz_service.retire_session
+    authz_service.run_if_session_live = auth_service.run_if_session_live
+    authz_service.is_signed_in = auth_service.is_signed_in
     events_service = EventStreamService(
         source=event_source if event_source is not None else NullEventSource(),
         heartbeat_seconds=event_stream_heartbeat_seconds,
@@ -2544,6 +2555,8 @@ def create_app(
     ]
     app = Starlette(routes=routes, exception_handlers=exception_handlers, middleware=middleware)
     app.state.auth = auth_service
+    # ISS-UICOOKIESHARE-9.13.1-P2-001: browsers do not separate cookies by port, so each server names its own.
+    app.state.session_cookie_name = session_cookie_name_for(security_policy)
     app.state.authz = authz_service
     app.state.events = events_service
     app.state.jobs = job_manager  # task AMD10-22

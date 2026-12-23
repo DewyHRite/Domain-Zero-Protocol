@@ -1,11 +1,11 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
-# DOMAIN ZERO PROTOCOL v9.13.0
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
+# DOMAIN ZERO PROTOCOL v9.13.1
 ## Main Protocol File - Domain Zero
 
-**Version**: 9.13.0
+**Version**: 9.13.1
 **Status**: Production-ready protocol core. The Cortex UI release scope is documented below.
-**Last Updated**: 2026-12-22
-**Major Enhancements**: v9.13.0 (MINOR) includes the packaged Cortex UI, a local-only browser control plane for DZP Cortex. It includes authentication, Mission Control, Daily Workspace, Research Studio, Knowledge Graph, and the local SIEM. The release also includes Cortex indexing and memory-pressure fixes, the bounded `/dzp-train` workflow (maintainer repository only; it refuses on a consumer install), and session lifecycle improvements. **Cortex UI status**: This version indexes configured sources. Whole-codebase indexing and Collections filters are deferred. Publication requires successful verification of the packaged UI, the three-browser matrix, and the release gates on the final candidate. See `CHANGELOG.md` for release details and follow-ups.
+**Last Updated**: 2026-12-23
+**Major Enhancements**: v9.13.1 (PATCH). Fixes for the first v9.13.0 installs and upgrades: Linux line endings in the release zip, a new install that could not commit, upgrade steps that overwrote project files, two projects sharing one Cortex UI port, longer sign-in limits, and stricter shared secret checks. `/dzp-train` works in consumer installs. **Cortex UI status**: This version indexes configured sources. Whole-codebase indexing and Collections filters are deferred. See `CHANGELOG.md` for release details and follow-ups.
 
 > **Changelog retention policy (v9.10.2+, USER-approved)**: this header carries ONLY the current release's summary. The complete release narrative lives in `CHANGELOG.md` (canonical) and `VERSION.md`; the section "Recent Version History" below carries a hard cap of the 5 most recent releases.
 
@@ -14,7 +14,7 @@
 ## 📍 CANONICAL SOURCE
 
 > **Canonical Source**: <https://github.com/DewyHRite/Domain-Zero-Protocol>
-> **Current Local Protocol Version**: v9.13.0
+> **Current Local Protocol Version**: v9.13.1
 > **Verification**: Run `./scripts/verify-protocol.(ps1|sh)` – checks canonical alignment
 
 This project references the canonical Domain Zero Protocol repository. All protocol updates originate from the canonical source to ensure consistency, eliminate drift, and maintain security posture across all implementations.
@@ -83,7 +83,7 @@ All files and folders should be fully synced verbatim with the canonical source 
    ```
    ```bash
    # macOS/Linux
-   ./scripts/verify-protocol.sh
+   bash scripts/verify-protocol.sh
    ```
 
 3. **Start Your First Session**:
@@ -112,7 +112,7 @@ All files and folders should be fully synced verbatim with the canonical source 
 
 1. ❌ **NEVER OVERWRITE** - These files must NEVER be overwritten or deleted
 2. ✅ **APPEND ONLY** - All updates must append new content, preserving history
-3. ✅ **VERSION CONTROL REQUIRED** - `dev-notes.md` and `security-review.md` must be committed to GitHub (or user choice). **`domain.record.md` is the documented exception — see below.**
+3. ✅ **VERSION CONTROL REQUIRED** - `dev-notes.md` and `security-review.md` must be committed to GitHub (or user choice). **`domain.record.md` is the documented exception: each project decides whether to commit it — see below.**
 4. ✅ **BACKUP BEFORE EDIT** - Create timestamped backup before any modification
 5. ❌ **NO TEMPLATE RESETS** — never reset to template or empty state (rotation preserves the header and links the archive; see the rotation protocol below)
 
@@ -130,18 +130,24 @@ These documents form the **permanent project memory**:
 **`protocol.config.yaml::protected_documents.paths` declares FOUR paths, not three** — the three
 narrative records above plus the issue registry. Coverage differs per control, and no two controls
 cover the same set. This section states the real coverage, because the rules above previously implied
-protection that `domain.record.md` does not have.
+protection that a private `domain.record.md` does not have.
+
+**The domain record is private only if the project ignores it.** This repository ignores it, and the rows and
+paragraphs below describe that case. A new installation does **not** ignore it, so its first `git add -A` commits it.
+A committed domain record, with its archives and chain, gets the same append-only guard, secret scan and issue-id
+checks as the other two records. Decide before writing anything private in it: `docs/guides/RECORD_ROTATION.md`,
+"Private or in Git".
 
 | Path | Tracked in git | FEAT-GUARD-001 append-only guard | SEC-001 secret scan | idgov E4/E5 |
 |---|---|---|---|---|
 | `.protocol-state/dev-notes.md` | ✅ | ✅ enforced | ✅ scanned | ✅ baseline-diffed |
 | `.protocol-state/security-review.md` | ✅ | ✅ enforced | ✅ scanned | ✅ baseline-diffed |
-| `.dzp-domain/domain.record.md` | ❌ **untracked + gitignored** | ❌ **no HEAD blob to compare** | ❌ **not in `PROTECTED_RECORDS`** | ⚠️ **untracked — reported, not scanned** |
+| `.dzp-domain/domain.record.md` (private, as here) | ❌ **untracked + gitignored** | ❌ **no HEAD blob to compare** | ❌ **not in `PROTECTED_RECORDS`** | ⚠️ **untracked — reported, not scanned** |
 | `.protocol-state/issue-registry.jsonl` | ✅ | ✅ enforced | ➖ n/a (not a narrative record) | ➖ n/a (it **is** the registry) |
 | `.protocol-state/archive/dev-notes/chain.jsonl` | ✅ | ✅ enforced (+ rotation-link V5) | ➖ n/a (JSONL) | ➖ n/a |
 | `.protocol-state/archive/security-review/chain.jsonl` | ✅ | ✅ enforced (+ rotation-link V5) | ➖ n/a (JSONL) | ➖ n/a |
 
-`.dzp-domain/archive/chain.jsonl` is gitignored along with its record, so no git blob exists for the
+When the record is private, `.dzp-domain/archive/chain.jsonl` is gitignored along with it, so no git blob exists for the
 guard to compare. Its integrity evidence is therefore **two partial controls, neither complete on its
 own, and this is stated rather than implied**: (1) the on-disk `prev_link_sha256` chain, verified by
 `validate-protocol.py --check` (`validate_rotation_chains`), which detects accidental and partial
@@ -160,12 +166,12 @@ say otherwise; a strong cryptographic anchor bound to a remote-tracked ref is sc
 > coverage it documents, which is why the authority is the machine-checked
 > DECLARED-vs-EFFECTIVE test added in v9.11.0 — not this table. If the two ever disagree, the test wins.
 
-**`domain.record.md` is protected by convention and access control only** — Gojo/Sukuna exclusive
+**A private `domain.record.md` is protected by convention and access control only** — Gojo/Sukuna exclusive
 write access, and the append-only discipline every agent is required to follow. There is **no
 mechanical enforcement**. The append-only rule still applies in full; it is simply not machine-checked
 for this file.
 
-**This is a deliberate, reviewed decision, not an oversight.** Tracking it was evaluated and
+**For this repository, this is a deliberate, reviewed decision, not an oversight.** Tracking it was evaluated and
 **rejected** in v9.11.0: the record carries internal identifiers that would enter git history, and
 scrubbing them first would require overwriting an append-only permanent record — doing the exact
 thing the protection exists to prevent. Nothing is leaking while the file stays untracked.
@@ -274,11 +280,12 @@ Set `enabled: false` to disable the guard entirely (a warning is still printed).
 
 ### Installation
 
-The guard is wired into the unified pre-commit hook. Run once per clone:
+The guard is wired into the unified pre-commit hook. Run once per clone. If this project already has a pre-commit hook, Husky or
+a shared hooks folder, follow the hook steps in `docs/installation/IMPLEMENTATION_GUIDE.md` instead:
 
 ```bash
 # macOS/Linux
-scripts/install-git-hooks.sh
+bash scripts/install-git-hooks.sh
 
 # Windows (PowerShell)
 scripts\install-git-hooks.ps1
@@ -294,10 +301,10 @@ not to the live file alone. A shrink of a protected record is legal **iff** it i
 **same commit** as the truncation, and the live file starts with its preserved header plus a
 `DZP-ROTATION-MARKER` naming that link. For the two git-tracked chains (dev-notes, security-review), the
 pre-commit guard verifies V1–V5 through the single shared verifier (`.protocol-state/rotation.py`) and
-prints `ROTATION ACCEPTED` — **no override**. `domain.record.md` is gitignored, so the guard's staged/HEAD
+prints `ROTATION ACCEPTED` — **no override**. A private `domain.record.md` is gitignored, so the guard's staged/HEAD
 blob lookups are always empty for it and it is never evaluated by the guard at all; its rotations are
 legality-checked only by the separate on-disk validator (`validate-protocol.py --check`) — see the
-coverage note above. Archives are immortal (deleting one is a validation failure). Template resets are
+coverage note above. A committed one is checked by the guard like the other two. Archives are immortal (deleting one is a validation failure). Template resets are
 prohibited for all three records.
 
 **Threshold**: `0.5 × Cortex max_file_bytes` (3 MB default) — a record can never silently leave the
@@ -305,7 +312,7 @@ Cortex index. Rotation is **USER-run** via `/dzp-rotate`; the session lifecycle 
 (CRITICAL at 80 % of the cap). It is never automatic.
 
 **Coverage differs by record, and the difference is stated on every run, never assumed.** The two
-tracked chains are proven by the guard from git. `domain.record.md`'s chain is gitignored and relies on
+tracked chains are proven by the guard from git. A private `domain.record.md`'s chain is gitignored and relies on
 the two partial controls described under the coverage table above — an on-disk hash chain that cannot
 detect a coherent rewrite, plus a git-tracked anchor that raises the cost of one without eliminating it.
 
@@ -340,10 +347,10 @@ This section provides immediate access to all actionable procedures. Use this fo
 ```
 ```bash
 # macOS/Linux: Verify protocol integrity
-./scripts/verify-protocol.sh
+bash scripts/verify-protocol.sh
 
 # Check mask mode
-./scripts/verify-mask-off.sh
+bash scripts/verify-mask-off.sh
 ```
 
 #### Skills System (Slash Commands)
@@ -1053,7 +1060,7 @@ USER invokes → GOJO activates Domain Expansion
 ```
 ```text
 ╔═══════════════════════════════════════════════════════════════════╗
-║                 DOMAIN ZERO: ACTIVATED (v9.13.0)                  ║
+║                 DOMAIN ZERO: ACTIVATED (v9.13.1)                  ║
 ║                                                                   ║
 ║                     [GOJO - Domain Controller]                    ║
 ║                     (Identity Hidden from Agents)                 ║
@@ -1230,7 +1237,7 @@ A nine-agent AI development system plus one external auditor that provides speci
 - **File**: toji.agent.md
 - **Personality**: Methodical, evidence-based, zero blind spots, loyal only to protocol owner
 - **Cursed Technique**: Zero Cursed Energy — undetectable by standard agent hierarchy, no execution privileges by design
-- **Access**: Standing read (always) across ALL Domain Zero records; writes full audit reports to `audits/`; append-only (one signed Record Log Entry stub per audit) to the 2 guard-enforced protected records (`dev-notes.md`, `security-review.md`), FEAT-GUARD-001 enforced — `domain.record.md` is gitignored/ungated, so Gojo logs that stub on Toji's behalf
+- **Access**: Standing read (always) across ALL Domain Zero records; writes full audit reports to `audits/`; append-only (one signed Record Log Entry stub per audit) to the 2 guard-enforced protected records (`dev-notes.md`, `security-review.md`), FEAT-GUARD-001 enforced — Toji never writes `domain.record.md`, whether or not the project keeps it in Git, so Gojo logs that stub on Toji's behalf
 - **Invoke**: "Read protocol/toji.agent.md and audit [target]"
 - **Position**: EXTERNAL — not governed by Gojo, Sukuna, or any resident agent
 - **Reports To**: Protocol owner exclusively
@@ -1277,7 +1284,8 @@ scripts/brain.ps1 index [--incremental] [--dry-run]
 scripts/brain.ps1 export --snapshot
 ```
 ```bash
-scripts/brain.sh status|query|remember|index  # POSIX equivalent
+# POSIX: the same commands and options
+bash scripts/brain.sh status
 ```
 
 **Boundaries (non-negotiable)**:
@@ -1686,17 +1694,17 @@ Domain_Zero/
 ## VERSION INFORMATION
 
 **System Name**: Domain Protocol (Domain Zero)
-**Current Version**: 9.13.0
-**Protocol Version**: 9.13.0
-**Release Date**: 2026-12-22
-**Last Updated**: 2026-12-22
+**Current Version**: 9.13.1
+**Protocol Version**: 9.13.1
+**Release Date**: 2026-12-23
+**Last Updated**: 2026-12-23
 
 **Recent Version History** (hard cap: 5 most recent, 1-3 lines each; full history in `CHANGELOG.md` + `VERSION.md`):
+- v9.13.1 - **PATCH**: Fixes for the first v9.13.0 installs and upgrades: Linux line endings in the release zip, a new install that could not commit, upgrade steps that overwrote project files, two projects sharing one Cortex UI port, longer sign-in limits, and stricter shared secret checks. `/dzp-train` works in consumer installs. See `CHANGELOG.md` `[9.13.1]`.
 - v9.13.0 - **MINOR**: Packaged local Cortex UI, configured-source indexing and resource-pressure fixes, and protocol and session tooling updates. Whole-codebase indexing and Collections filters are deferred. See `CHANGELOG.md` for release details and follow-ups.
 - v9.12.1 - **PATCH**: release-gate self-enforcement — `IMPL-SUKUNAGATE-9.12.1-001` (new fail-closed `pre-release`/`pre-publish` gate requiring a matching `SUKUNA-REPORT.md` entry whenever `CHANGELOG.md` gains a Fixed/Security section, closing an 8-release-long disclosed enforcement gap) + `IMPL-STAMPLINT-9.12.1-001` (stamp-linter Type 15c alt-banner currency check, 11 stale banners fixed) + `BUG-SCANTOP-9.12.1-001` (distro-context secret-scanner false-alarm fix) + `SEC-STATE-9.12.1-001` (crypto.py/attestation.py platform-idiom fold-in) + first consumer delivery of `BUG-CORTEXTRIGGER-9.12.0-001`. Megumi Tier-2 @approved, zero P0/P1/P2. Sukuna adversarially ratified. See `CHANGELOG.md` `[9.12.1]`.
 - v9.12.0 - **MINOR**: clock-authority foundations — response to `ISS-TIMEAUTH-9.12.0-001` (9 findings/2 HIGH): A3 work-streak/protection-window model, A4 alert reason codes + ADR D5 time envelope (`AI-001` closure), A5 versioned time-schema migrator + single-source defaults, Option B read-side gating (ADR D8.5), C1 riders (EOL-normalized deep-verify, fcntl fix), hardening package (`SEC-CLOCKADR-9.12.0-026`). Live migration executed (5 known-local + 9 adjudicated converted, 2,000 excluded, `time_schema=1`, 0 TOCTOU mismatches). Same-day Toji audit (13 findings/5 HIGH, "not ready") answered with full remediation wave (11 P2+P3 + 2 riders closed, Megumi 10/10 + 4/4 @approved); Toji delta re-review lifted its hold. B3/B4-remainder/B5/C4/A6/A7/browser-control-plane USER-deferred. See `CHANGELOG.md` `[9.12.0]`.
 - v9.11.0 - **MINOR**: release train — `FEAT-TRANSFER-9.11.0-001` (`/session transfer`) + `FEAT-TRIGGER19R-9.11.0-001` (public decision-provenance edition) + prompt-weight reduction (`protocol/CLAUDE.md` stub) + standing docs content-currency review (`DISTRO_RELEASE_WORKFLOW.md` §4b) + `FEAT-IDGOV-002`/`-003` + 8-commit backlog-wave closure (2026-07-30 Toji audit, 149→0 registry reconciliation) + `BUG-SESSION-005`/`IMPL-SESSIONMON-001`/`BUG-COORD-9.11.0-001`. Sukuna ratified the full 45-commit branch, zero P0/P1. `ISS-TIMEAUTH-9.12.0-001` (2 HIGH) USER-deferred to v9.12.0. See `CHANGELOG.md` `[9.11.0]`.
-- v9.10.2 - **PATCH**: Toji recent-work audit closure (`AI-001`/`IMPL-001`/`IMPL-002`, all @approved) + CLAUDE.md changelog-retention policy (`ISS-CLAUDEMD-9.10.2-001`) + queue items 1-4 + item-5 carried notes (4 fixes) + new `FEAT-PAYLOAD-9.10.2-001` release payload subsystem with full `SEC-PAYLOAD-9.10.2-001..005` remediation (1 P1 + 2 P2 + 2 P3, all @approved). PATCH by Sukuna adversarial ruling despite the net-new subsystem. See `CHANGELOG.md` `[9.10.2]`.
 
 **Complete version history**: See `VERSION.md`
 

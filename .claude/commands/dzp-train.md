@@ -3,13 +3,13 @@ description: Put Domain Zero Protocol into bounded Auto mode for one mission —
 status: approved
 ---
 
-**AVAILABILITY (v9.13.0)**: `/dzp-train` works only in the maintainer repository. It refuses on consumer installs,
-where the Station 0 approval record below does not exist.
-
-**STATION 0 GATE**: `FEAT-DZPTRAIN-9.13.0-001` was approved 2026-08-12 (spec §9 criterion 7). Before doing
-ANY station work, still run `scripts/secid.sh check FEAT-DZPTRAIN-9.13.0-001` and verify `state == "approved"`.
-If it is not, refuse to proceed and report the pending ceremony instead — see `protocol/skills/dzp-train.md` §0
-Station 0.
+**STATION 0 GATE**: Before any work, run `python .protocol-state/dzp_train.py --station-0`
+from the project root. From elsewhere use the absolute script path. Proceed only on exit 0.
+The latest project record decides. Only an absent registry or missing ID permits shipped
+approval. Refuse on errors and report the result. See `protocol/skills/dzp-train.md` §0.
+A withdrawal counts only where its registry is. If you withdraw approval, commit the
+issue registry: another clone or worktree does not get an uncommitted row and would use
+the shipped approval.
 
 skill: "dzp-train"
 

@@ -584,6 +584,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Back up and migrate after every installation using this store has been updated.",
     )
+    p_upgrade.add_argument(
+        "--confirm-install-group",
+        metavar="NAME",
+        help="Also required to apply under an install group, whose older members cannot be detected.",
+    )
 
     # SEC-CORTEX-ACCESS-009 (v9.7.1): brain restore — copy a backup over brain.db
     p_restore = sub.add_parser(
@@ -1600,6 +1605,16 @@ def _status(repo: Path, cfg: dict, store: Store, *, as_json: bool, fail_on_stale
         print(f"Model: {data['model']}")
         print(f"Vector backend: {data['vec_version']}")
         print("Last index: never" if data["last_index"] is None else f"Last index: {data['last_index']}")
+        detail = (data.get("startup") or {}).get("detail") or {}
+        if detail.get("reason") == "schema_upgrade_available":
+            print(f"Schema: v{detail['schema_current']}, upgrade to v{detail['schema_required']} available")
+            if detail["schema_current"] < 4:
+                print("  First bring it to v4 with the steps in docs/guides/DZP_CORTEX.md, section 4.")
+            print("  Stop Cortex UI. Then, in the project folder, run one of these. It only checks, then names the next step:")
+            print("    Windows:         scripts/brain.ps1 upgrade-schema")
+            print("    macOS and Linux: bash scripts/brain.sh upgrade-schema")
+        if (data.get("indexing") or {}).get("active"):
+            print(f"Indexing: {_index_progress_text(data['indexing'].get('progress'))}")
         bi = data["backup_info"]
         if bi["count"] > 0:
             print(f"Backups: {bi['count']} (most recent: {bi['most_recent_backup']})")
@@ -1636,6 +1651,19 @@ def _status(repo: Path, cfg: dict, store: Store, *, as_json: bool, fail_on_stale
             # it carries no repair advice, so it is not labelled WARNING.
             print(f"Permissions: NOT VERIFIED — {perms.get('message')}")
     return 0
+
+
+def _index_progress_text(progress: "dict | None") -> str:
+    """ISS-INDEXBLIND-9.13.1-P2-001: how far a running index has got. Counts only, never a time estimate."""
+    if progress is None:
+        return "running, progress not available yet"
+    counts = f"working on file {progress['files_done']} of {progress['files_total']}"
+    text = {
+        "discover": "looking for files",
+        "finalize": f"finishing up, {progress['files_total']} files checked",
+        "waiting_for_store": f"{counts}, waiting for the database",
+    }.get(progress["phase"], counts)
+    return f"{text} (updated {progress['age_s']} s ago)"
 
 
 def _hook_style_log(data_dir, message: str) -> None:
@@ -1877,7 +1905,7 @@ def _upgrade_schema_cmd(repo, cfg, args, *, allow_unsafe: bool) -> int:
     from cortex import crypto, recover, service_lock
     from cortex.errors import SchemaMismatchError
     from cortex.index_lock import acquire_index_lock
-    from cortex.store import upgrade_schema
+    from cortex.store import upgrade_group_in_effect, upgrade_schema
 
     data_dir = paths.data_dir(repo, cfg, allow_unsafe=allow_unsafe)
     db = data_dir / "brain.db"
@@ -1902,6 +1930,8 @@ def _upgrade_schema_cmd(repo, cfg, args, *, allow_unsafe: bool) -> int:
                     db, encryption_key=key, apply=apply,
                     install_id=paths.resolve_install_segment(repo, cfg),
                     check_lock=lock.check,
+                    install_group=str(cfg.get("install_group") or ""),
+                    confirmed_group=args.confirm_install_group or "",
                 )
             except SchemaMismatchError as exc:
                 raise RuntimeError(str(exc)) from exc
@@ -1914,6 +1944,15 @@ def _upgrade_schema_cmd(repo, cfg, args, *, allow_unsafe: bool) -> int:
     else:
         print(f"{db}: schema v{current} can be upgraded to v{target}.")
         print("Once all installations sharing this store are updated, rerun with --i-have-upgraded-all-installs.")
+    group = upgrade_group_in_effect(
+        db, paths.resolve_install_segment(repo, cfg), str(cfg.get("install_group") or "")
+    )
+    if group and not apply and current != target:
+        print(
+            f"Install group '{group}' is in effect: its members share one registration row, so an "
+            "older member cannot be detected. Check every installation in the group yourself, then "
+            f"add --confirm-install-group {group} to the apply command."
+        )
     return 0
 
 

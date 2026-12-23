@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # Environment Targeting Guide
 ## Target Field Specification for .agent.md Format
 
@@ -432,11 +432,12 @@ target: github
 
 2. **Copy Agent Files**:
    ```bash
-   # If using .copilot.agent.md variants:
-   cp protocol/yuuji.copilot.agent.md protocol/yuuji.agent.md
-   cp protocol/megumi.copilot.agent.md protocol/megumi.agent.md
-   cp protocol/nobara.copilot.agent.md protocol/nobara.agent.md
-   cp protocol/gojo.copilot.agent.md protocol/gojo.agent.md
+   # If using .copilot.agent.md variants. -n skips an agent file that already exists;
+   # compare that one with its variant and merge by hand.
+   cp -n protocol/yuuji.copilot.agent.md protocol/yuuji.agent.md
+   cp -n protocol/megumi.copilot.agent.md protocol/megumi.agent.md
+   cp -n protocol/nobara.copilot.agent.md protocol/nobara.agent.md
+   cp -n protocol/gojo.copilot.agent.md protocol/gojo.agent.md
    ```
 
 3. **Update `target` field**:
@@ -458,11 +459,10 @@ target: github
      - websearch
    ```
 
-5. **Configure MCP Servers** (optional):
-   ```bash
-   # Create MCP configuration
-   mkdir -p ~/.config/claude-code
-   cat > ~/.config/claude-code/mcp.json <<EOF
+5. **Configure MCP Servers** (optional): add the `database` entry to the `mcpServers` section of
+   `~/.config/claude-code/mcp.json`. Keep the servers already listed there. If the file does not exist, create it
+   with this content:
+   ```json
    {
      "mcpServers": {
        "database": {
@@ -474,7 +474,6 @@ target: github
        }
      }
    }
-   EOF
    ```
 
 6. **Initialize State Management**:
@@ -505,11 +504,11 @@ target: github
 
 1. **Create Copilot Variants**:
    ```bash
-   # Copy and rename agent files
-   cp protocol/yuuji.agent.md protocol/yuuji.copilot.agent.md
-   cp protocol/megumi.agent.md protocol/megumi.copilot.agent.md
-   cp protocol/nobara.agent.md protocol/nobara.copilot.agent.md
-   cp protocol/gojo.agent.md protocol/gojo.copilot.agent.md
+   # Copy and rename agent files. -n skips a variant that already exists.
+   cp -n protocol/yuuji.agent.md protocol/yuuji.copilot.agent.md
+   cp -n protocol/megumi.agent.md protocol/megumi.copilot.agent.md
+   cp -n protocol/nobara.agent.md protocol/nobara.copilot.agent.md
+   cp -n protocol/gojo.agent.md protocol/gojo.copilot.agent.md
    ```
 
 2. **Update `target` field**:

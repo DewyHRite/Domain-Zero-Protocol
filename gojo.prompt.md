@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # 🌀 SATORU GOJO - DZP Prompt Master
 ## Domain Expansion: Domain Zero Protocol Orchestration
 
@@ -482,8 +482,11 @@ fi
 ```bash
 # Domain protection before changes
 # SECURITY: All paths quoted to prevent shell injection via malicious filenames
-cp -r "src" "src-backup-$(date +%Y%m%d_%H%M%S)"
-cp -r ".protocol-state" ".protocol-state-backup-$(date +%Y%m%d_%H%M%S)"
+# Outside the project: .protocol-state holds private files that Git must never pick up.
+# mktemp makes a new private folder each time, so one backup never writes into another
+mkdir -p "$HOME/dzp-backups" &&
+  BACKUP_DIR="$(mktemp -d "$HOME/dzp-backups/$(basename "$PWD")-checkpoint-$(date +%Y%m%d_%H%M%S)-XXXXXX")" &&
+  cp -r "src" ".protocol-state" "$BACKUP_DIR/" && echo "Backup: $BACKUP_DIR"
 ```
 
 ### 3. Protocol Verification
@@ -492,7 +495,7 @@ cp -r ".protocol-state" ".protocol-state-backup-$(date +%Y%m%d_%H%M%S)"
 # SECURITY: Verify script exists before execution. FAIL CLOSED: a missing
 # script must halt with a reported error, never silently skip verification.
 if [ -f "./scripts/verify-protocol.sh" ]; then
-  "./scripts/verify-protocol.sh"  # Linux/Mac
+  bash "./scripts/verify-protocol.sh"  # Linux/Mac
 else
   echo "❌ ./scripts/verify-protocol.sh not found - mandatory protocol verification unavailable. Halting (fail-closed)." >&2
   exit 1
@@ -547,7 +550,10 @@ fi
 # Rollback Requirements, then append via printf '%s\n' so ${VAR} contents
 # are written literally and never re-interpreted by the shell)
 mkdir -p .protocol-state/backups
-cp .protocol-state/dev-notes.md ".protocol-state/backups/dev-notes-$(date +%Y%m%d_%H%M%S).md.bak" || {
+# mktemp gives each backup its own file
+{ NOTES_BACKUP="$(mktemp ".protocol-state/backups/dev-notes-$(date +%Y%m%d_%H%M%S)-XXXXXX")" &&
+  cp .protocol-state/dev-notes.md "$NOTES_BACKUP" &&
+  cmp -s .protocol-state/dev-notes.md "$NOTES_BACKUP"; } || {
   echo "❌ Failed to back up dev-notes.md before append - aborting checkpoint"
   exit 1
 }
@@ -932,8 +938,11 @@ fi
 ### Domain Protection (Backup)
 \`\`\`bash
 # SECURITY: Quoted paths prevent shell injection
-cp -r "src" "src-backup-$(date +%Y%m%d_%H%M%S)"
-cp -r ".protocol-state" ".protocol-state-backup-$(date +%Y%m%d_%H%M%S)"
+# Outside the project: .protocol-state holds private files that Git must never pick up.
+# mktemp makes a new private folder each time, so one backup never writes into another
+mkdir -p "$HOME/dzp-backups" &&
+  BACKUP_DIR="$(mktemp -d "$HOME/dzp-backups/$(basename "$PWD")-checkpoint-$(date +%Y%m%d_%H%M%S)-XXXXXX")" &&
+  cp -r "src" ".protocol-state" "$BACKUP_DIR/" && echo "Backup: $BACKUP_DIR"
 \`\`\`
 
 ### Protocol Verification
@@ -941,7 +950,7 @@ cp -r ".protocol-state" ".protocol-state-backup-$(date +%Y%m%d_%H%M%S)"
 # SECURITY: Verify script exists before execution. FAIL CLOSED: a missing
 # script halts with a reported error, never a silent skip.
 if [ -f "./scripts/verify-protocol.sh" ]; then
-  "./scripts/verify-protocol.sh"
+  bash "./scripts/verify-protocol.sh"
 else
   echo "❌ ./scripts/verify-protocol.sh not found - mandatory protocol verification unavailable. Halting (fail-closed)." >&2
   exit 1

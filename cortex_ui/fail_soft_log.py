@@ -1,6 +1,6 @@
 """cortex_ui.fail_soft_log -- a single, minimal, stdlib-only leaf module
 (SEC-OWNERPWRESETNOTICE-9.13.0-P2-002, v9.13.0, train row AMD10-56
-remediation) providing exactly one function: a best-effort stderr line
+remediation) providing best-effort static warnings, chiefly a stderr line
 naming ONLY an exception's TYPE, for fail-soft code paths that must never
 raise and must never log anything else.
 
@@ -43,6 +43,15 @@ its type name."""
 from __future__ import annotations
 
 import sys
+
+
+def log_static_warning(label: str) -> None:
+    """Writes one best-effort stderr line holding only `label`, a STATIC,
+    caller-authored string (never request-derived). Never raises."""
+    try:
+        print(f"[cortex-ui] WARNING: {label}", file=sys.stderr)
+    except Exception:
+        pass
 
 
 def log_fail_soft_exception_type(label: str, exc: BaseException) -> None:

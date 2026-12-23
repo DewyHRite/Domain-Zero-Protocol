@@ -317,13 +317,17 @@ async def _bounded_rejoin(task: "asyncio.Future") -> None:
         pass
 
 
-async def run_argon2_offloaded(fn: "Callable[[], _T]") -> "_T":
+async def run_argon2_offloaded(fn: "Callable[[], _T]", *, at_dispatch: "Callable[[], None]" = lambda: None) -> "_T":
     """Runs `fn` on the dedicated Argon2 pool, bounded by the concurrency
     semaphore, shielded from the caller's cancellation. If the caller is
     cancelled the worker still runs to completion (a credential write is
     never aborted mid-flight) and the caller waits for it via
-    `_bounded_rejoin()` before re-raising `CancelledError`."""
+    `_bounded_rejoin()` before re-raising `CancelledError`.
+
+    `at_dispatch` runs on the loop once a worker is free, and may raise to
+    refuse: whatever the caller checked earlier can have changed in the queue."""
     async with _argon2_semaphore():
+        at_dispatch()
         loop = asyncio.get_running_loop()
         context = contextvars.copy_context()
         task: "asyncio.Future[_T]" = loop.run_in_executor(_argon2_executor(), context.run, fn)
@@ -429,6 +433,7 @@ async def verify_password_with_shielded_bookkeeping(
     verify: "Callable[[], bool]",
     on_success: "Callable[[], None]",
     on_failure: "Callable[[], None]",
+    at_dispatch: "Callable[[], None]" = lambda: None,
 ) -> bool:
     """Runs `verify()` on a worker thread (`asyncio.to_thread`) and, still ON
     THAT SAME THREAD, immediately calls `on_success()` or `on_failure()`
@@ -461,7 +466,7 @@ async def verify_password_with_shielded_bookkeeping(
             on_failure()
         return ok
 
-    return await run_argon2_offloaded(_do_verify)
+    return await run_argon2_offloaded(_do_verify, at_dispatch=at_dispatch)
 
 
 async def verify_with_lockout(
@@ -472,6 +477,7 @@ async def verify_with_lockout(
     verify: "Callable[[], bool]",
     on_success: "Callable[[], None]",
     on_failure: "Callable[[], None]",
+    require_eligible: "Callable[[], None]" = lambda: None,
 ) -> bool:
     """Runs `is_locked_out()` -> `verify()` (worker thread) ->
     `on_success()`/`on_failure()` as ONE atomic sequence with respect to any
@@ -482,12 +488,17 @@ async def verify_with_lockout(
     `is_locked_out()` check before ever calling this function, for the
     identical fast-path behavior/ordering they had before this remediation;
     this call is what closes the actual race, not a replacement for that
-    early exit)."""
+    early exit).
+
+    `require_eligible()` raises if the page or session behind the check has
+    ended. It runs once the lock is held and again when a worker is free,
+    because an ended one has no lockout counters left to charge."""
     async with lock_registry.acquire(key):
+        require_eligible()
         if is_locked_out():
             raise LockedOutError()
         return await verify_password_with_shielded_bookkeeping(
-            verify=verify, on_success=on_success, on_failure=on_failure
+            verify=verify, on_success=on_success, on_failure=on_failure, at_dispatch=require_eligible
         )
 
 

@@ -444,8 +444,9 @@ def update_export_destination(
     """Update an existing destination. C2 (endpoint address class) is
     checked HERE, only when `endpoint` is actually being changed -- matches
     `siem_export.update_destination`'s own "changing egress" conditional
-    step-up trigger exactly (`endpoint`/`credential_secret` changes require
-    step-up; every other field is ordinary `mutate`). No consent check here
+    step-up trigger exactly (`endpoint`/`credential_secret` changes and
+    `tls_verify=False` require step-up; every other field is ordinary
+    `mutate`). No consent check here
     -- an in-place field edit to an ALREADY-consented, already-existing
     destination is not one of C3's three defense-in-depth checkpoints
     (create / enable / test-send); a bare `tls_verify`/`min_severity`/

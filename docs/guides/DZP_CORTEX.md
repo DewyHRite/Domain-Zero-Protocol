@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # DZP Cortex — Complete Guide
 
 **Version**: 9.10.0
@@ -132,7 +132,10 @@ A v4 store stays at its old schema when the new engine opens it. Saved investiga
 newer tables, so upgrade it explicitly with `brain upgrade-schema` (check only), then
 `brain upgrade-schema --i-have-upgraded-all-installs` (apply). The command takes a verified backup
 first and applies the change in one transaction. It refuses while Cortex UI is running for the store,
-and it refuses a store below v4 (use the scripts above first). The full procedure, including what to do
+and it refuses a store below v4 (use the scripts above first). A store that uses an install group also
+needs `--confirm-install-group <name>`, because the projects in a group share one registration and an
+older one can't be detected. The older `migrate_cortex_*` scripts above have the same limit but don't
+ask, so check every project in the group before you run them. The full procedure, including what to do
 when another registered installation blocks the upgrade, is in
 [Upgrade an existing Cortex database](MIGRATION_v9.13.0.md#upgrade-an-existing-cortex-database).
 
@@ -242,7 +245,7 @@ Use the root wrappers (`scripts/brain.ps1` on Windows, `scripts/brain.sh` on POS
 
 | Command | Purpose |
 |---------|---------|
-| `status [--json]` | DB health, schema/availability, model, backups |
+| `status [--json]` | DB health, schema/availability, model, backups, and the progress of a running index |
 | `query "<text>" [-k N] [--trust trusted,semi,untrusted] [--hybrid]` | Cited semantic recall |
 | `remember "<fact>" --type decision\|lesson\|sec\|note --agent <name> [--refs ...]` | Store a distilled memory |
 | `index [--incremental] [--dry-run] [--full]` | Build / refresh the index |
@@ -254,7 +257,7 @@ Use the root wrappers (`scripts/brain.ps1` on Windows, `scripts/brain.sh` on POS
 | `compact` | Orphan-sweep + `VACUUM` (v4) |
 | `dedup [--report]` / `doctor` | Read-only diagnostics |
 | `restore --from <bak> [--verify]` | Restore a pre-op backup |
-| `upgrade-schema [--i-have-upgraded-all-installs]` | Check, or with the flag apply, the upgrade of an existing v4+ store to the current schema (see §4) |
+| `upgrade-schema [--i-have-upgraded-all-installs] [--confirm-install-group <name>]` | Check, or with the first flag apply, the upgrade of an existing v4+ store to the current schema (see §4) |
 | `export --snapshot [--plaintext-ok]` | Write a shareable `cortex-snapshot.md` (plaintext; `--plaintext-ok` required when `encryption.enabled: true` — see `protocol/skills/brain.md`) |
 | `reset --scope self\|all [flags]` | Destroy data (guarded — see §6) |
 
@@ -455,4 +458,4 @@ This is a permanent, documented troubleshooting capability, not a temporary debu
 [`.protocol-state/brain/README.md`](../../.protocol-state/brain/README.md) (engine README) ·
 [`VERSION.md`](../../VERSION.md) / [`CHANGELOG.md`](../../CHANGELOG.md) (release history).
 
-**Domain Zero Protocol v9.13.0 — DZP Cortex**
+**Domain Zero Protocol v9.13.1 — DZP Cortex**

@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # DZP Cortex Brain Skill
 
 **Name:** brain  
@@ -28,15 +28,15 @@ scripts/brain.ps1 query "prior decision"
 scripts/brain.ps1 remember "distilled fact" --type decision --refs README.md --agent gojo
 scripts/brain.ps1 index --incremental
 scripts/brain.ps1 export --snapshot
-scripts/brain.ps1 upgrade-schema   # check an existing v4+ store; add --i-have-upgraded-all-installs to apply
+scripts/brain.ps1 upgrade-schema   # check an existing v4+ store; add --i-have-upgraded-all-installs to apply (and --confirm-install-group <name> for a grouped store)
 ```
 
 POSIX:
 
 ```bash
-scripts/brain.sh status
-scripts/brain.sh query "prior decision"
-scripts/brain.sh index --incremental
+bash scripts/brain.sh status
+bash scripts/brain.sh query "prior decision"
+bash scripts/brain.sh index --incremental
 ```
 
 ---
@@ -265,9 +265,9 @@ some-producer | scripts/brain.ps1 input
 
 ```bash
 # POSIX equivalents
-scripts/brain.sh input "prior decision"
-scripts/brain.sh input          # interactive
-some-producer | scripts/brain.sh input
+bash scripts/brain.sh input "prior decision"
+bash scripts/brain.sh input          # interactive
+some-producer | bash scripts/brain.sh input
 ```
 
 ### Options

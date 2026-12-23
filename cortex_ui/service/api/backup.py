@@ -350,26 +350,28 @@ def current_backup_identity(
     *,
     verify_digest: bool = True,
     encryption_key: Any = _RESOLVE_KEY,
+    accept: "Callable[[Path], bool] | None" = None,
 ) -> "tuple[int, str] | None":
-    """Return the verified snapshot's generation and restore epoch if it matches the live store."""
+    """Return the verified snapshot's generation and restore epoch if it matches the live store.
+    `accept` adds the caller's own check of that same file; False or an exception means "not current"."""
     db_path = Path(db)
     if not db_path.exists():
         return None
-    backups_dir = Path(data_dir) / "backups"
-    if not backups_dir.is_dir():
-        return None
-    candidates = list(backups_dir.glob(f"{_BACKUP_FILENAME_PREFIX}*{_BACKUP_FILENAME_SUFFIX}"))
-    if not candidates:
-        return None
     try:
-        latest_backup = max(candidates, key=lambda candidate: candidate.stat().st_mtime)
+        latest = max(
+            (Path(data_dir) / "backups").glob(f"{_BACKUP_FILENAME_PREFIX}*{_BACKUP_FILENAME_SUFFIX}"),
+            key=lambda candidate: candidate.stat().st_mtime,
+            default=None,
+        )
     except OSError:
+        return None
+    if latest is None:
         return None
 
     from cortex import recovery as _recovery
 
     try:
-        manifest = _recovery.read_manifest(latest_backup)
+        manifest = _recovery.read_manifest(latest)
     except Exception:
         # SEC-BACKUPFRESHMANIFEST-9.13.0-P2-001 (Megumi's A18-3 review §6b):
         # _recovery.read_manifest()'s own RecoveryManifest(**json.loads(...))
@@ -420,7 +422,7 @@ def current_backup_identity(
         # AMD10-102a1 round 1 (Maki finding 1): the full-file digest is skipped ONLY by a caller that has
         # already proven the bytes (the restore's REPLACE hold, after staging hashed the candidate twice
         # and compared it with this very manifest digest; a backup this call just created and hashed).
-        if verify_digest and _recovery.sha256_digest(latest_backup) != manifest.integrity_digest:
+        if verify_digest and _recovery.sha256_digest(latest) != manifest.integrity_digest:
             return None
     except OSError:
         # Vanished/unreadable between the earlier glob()/stat() and this
@@ -464,7 +466,14 @@ def current_backup_identity(
             return None
     if live_epoch != manifest_epoch:
         return None
-    return (backup_generation, manifest_epoch) if backup_generation == live_generation else None
+    if backup_generation != live_generation:
+        return None
+    try:
+        if accept is not None and not accept(latest):
+            return None
+    except Exception:
+        return None
+    return backup_generation, manifest_epoch
 
 
 def default_backup_status_checker(repo_root: "str | Path", config: "dict | None") -> "Callable[[], bool]":

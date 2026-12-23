@@ -29,9 +29,20 @@ SCHEMA_VERSION = 1
 # instead of a locally-duplicated literal, so the two can never drift apart).
 LEGACY_ATTESTED_WRITER = "backfill"
 
-def read_events(path) -> list:
+def read_events(path, *, strict=False) -> list:
+    """Strict callers handle absence themselves and reject ambiguous JSON."""
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate registry field")
+        return obj
+
+    def invalid_constant(value):
+        raise ValueError("non-finite registry number")
+
+    options = dict(object_pairs_hook=unique, parse_constant=invalid_constant) if strict else {}
     p = pathlib.Path(path)
-    if not p.exists():
+    if not strict and not p.exists():
         return []
     out = []
     for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
@@ -39,7 +50,7 @@ def read_events(path) -> list:
         if not line:
             continue
         try:
-            out.append(json.loads(line))
+            out.append(json.loads(line, **options))
         except json.JSONDecodeError as e:
             raise ValueError(f"{p}:{i}: invalid JSONL: {e}")
     return out

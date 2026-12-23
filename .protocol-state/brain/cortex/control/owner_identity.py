@@ -84,12 +84,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import hmac
 import json
 import os
 import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
+from typing import Callable
 
 from .. import crypto as _crypto
 from .. import paths as _paths
@@ -289,6 +291,22 @@ def is_enrolled(conn: sqlite3.Connection) -> bool:
     return get_enrollment_state(conn) == "enrolled"
 
 
+def revival_proof(conn: sqlite3.Connection, scope: str) -> "str | None":
+    """A value only this install's enrolled owner record produces, or None with
+    no owner. A tab that was signed in keeps it, to show after a restart that
+    the server on its port is still the same install. Keyed by the verifier's
+    random salt, never by the password hash, so it says nothing about the
+    password. It changes with every password change. `scope` names the
+    repository, because projects that share a store share this record."""
+    row = conn.execute(
+        "SELECT verifier_salt FROM owner_identity WHERE id = 1 AND enrollment_state = 'enrolled'"
+    ).fetchone()
+    if row is None or not row[0]:
+        return None
+    salt = row[0] if isinstance(row[0], bytes) else str(row[0]).encode("utf-8")
+    return hmac.new(salt, b"cortex-ui-revival-v2:" + scope.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def status(conn: sqlite3.Connection) -> dict:
     """Non-secret enrollment summary. NEVER includes `verifier_hash`,
     `verifier_salt`, or pepper material -- safe to surface directly to a
@@ -324,6 +342,7 @@ def _write_verifier_row(
     use_keyring_pepper: bool,
     created_at: "str | None",
     audit_install_id: "str | None" = None,
+    before_write: "Callable[[], None]" = lambda: None,
 ) -> dict:
     if not password:
         raise ValueError("password must be a non-empty string")
@@ -342,35 +361,42 @@ def _write_verifier_row(
         conn=conn,
         audit_install_id=audit_install_id,
     )
-    verifier_hash = _argon2_hash(password, salt, pepper, params)
-    now = _utc_now_iso()
-    stored_params = {**params, "pepper": keyring_pepper_used}
+    try:
+        verifier_hash = _argon2_hash(password, salt, pepper, params)
+        now = _utc_now_iso()
+        stored_params = {**params, "pepper": keyring_pepper_used}
 
-    conn.execute(
-        "INSERT INTO owner_identity "
-        "(id, enrollment_state, verifier_hash, verifier_salt, verifier_algorithm, "
-        " verifier_version, verifier_params, keyring_pepper_ref, created_at, updated_at) "
-        "VALUES (1, 'enrolled', ?, ?, ?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(id) DO UPDATE SET "
-        " enrollment_state = excluded.enrollment_state, "
-        " verifier_hash = excluded.verifier_hash, "
-        " verifier_salt = excluded.verifier_salt, "
-        " verifier_algorithm = excluded.verifier_algorithm, "
-        " verifier_version = excluded.verifier_version, "
-        " verifier_params = excluded.verifier_params, "
-        " keyring_pepper_ref = excluded.keyring_pepper_ref, "
-        " updated_at = excluded.updated_at",
-        (
-            base64.b64encode(verifier_hash).decode(),
-            base64.b64encode(salt).decode(),
-            VERIFIER_ALGORITHM,
-            VERIFIER_RECORD_VERSION,
-            json.dumps(stored_params, sort_keys=True),
-            pepper_ref,
-            created_at or now,
-            now,
-        ),
-    )
+        before_write()
+        conn.execute(
+            "INSERT INTO owner_identity "
+            "(id, enrollment_state, verifier_hash, verifier_salt, verifier_algorithm, "
+            " verifier_version, verifier_params, keyring_pepper_ref, created_at, updated_at) "
+            "VALUES (1, 'enrolled', ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET "
+            " enrollment_state = excluded.enrollment_state, "
+            " verifier_hash = excluded.verifier_hash, "
+            " verifier_salt = excluded.verifier_salt, "
+            " verifier_algorithm = excluded.verifier_algorithm, "
+            " verifier_version = excluded.verifier_version, "
+            " verifier_params = excluded.verifier_params, "
+            " keyring_pepper_ref = excluded.keyring_pepper_ref, "
+            " updated_at = excluded.updated_at",
+            (
+                base64.b64encode(verifier_hash).decode(),
+                base64.b64encode(salt).decode(),
+                VERIFIER_ALGORITHM,
+                VERIFIER_RECORD_VERSION,
+                json.dumps(stored_params, sort_keys=True),
+                pepper_ref,
+                created_at or now,
+                now,
+            ),
+        )
+    except BaseException:
+        # Not stored, so nothing refers to the pepper made above. A failed commit is left alone: it may have landed.
+        if pepper_ref is not None:
+            _crypto.keyring_forget(pepper_ref)
+        raise
     conn.commit()
     return {"enrollment_state": "enrolled", "keyring_pepper_used": keyring_pepper_used}
 
@@ -770,6 +796,7 @@ def change_password(
     new_password: str,
     *,
     use_keyring_pepper: bool = True,
+    before_write: "Callable[[], None]" = lambda: None,
 ) -> dict:
     """Ordinary owner-initiated password change: verifies the CURRENT
     password first (raises `OwnerVerificationFailedError` on mismatch, and
@@ -779,7 +806,9 @@ def change_password(
     ordinary knowledge of the current password IS the authorization for an
     ordinary password change (distinct from `reenroll()`'s break-glass
     `authorized=True` precondition, which covers the NO-current-password
-    recovery path)."""
+    recovery path). `before_write` runs after the hashing, just before the
+    row is written, and may raise to refuse: the stored password then stays
+    as it was."""
     if not verify(conn, current_password):
         raise OwnerVerificationFailedError(
             "current password verification failed; refusing password change"
@@ -790,4 +819,5 @@ def change_password(
         new_password,
         use_keyring_pepper=use_keyring_pepper,
         created_at=existing["created_at"],
+        before_write=before_write,
     )

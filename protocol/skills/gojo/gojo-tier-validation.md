@@ -1,5 +1,5 @@
 # Gojo Tier Validation Skill
-<!-- [SKILL] - Domain Zero Protocol v9.13.0 -->
+<!-- [SKILL] - Domain Zero Protocol v9.13.1 -->
 
 **Skill Name**: gojo-tier-validation
 **Owner**: Gojo (Mission Control)

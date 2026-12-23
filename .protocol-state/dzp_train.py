@@ -14,11 +14,14 @@ Scope discipline (spec §7 "Out of scope", explicit -- and CLAUDE.md's Yuuji
 task-scope instruction): this module is a DECISION HELPER, never an
 orchestrator. It does not read git, does not read dev-notes.md, does not
 call any agent, and does not itself mutate `.protocol-state/project-
-state.json` or `.dzp-killswitch/checkpoint.json`. Every function here is a
+state.json` or `.dzp-killswitch/checkpoint.json`. Each train helper above the read-only CLI is a
 pure computation over caller-supplied inputs (or, for the checkpoint
 helper, an explicit dict-in/dict-out merge), so it is trivially testable in
 isolation and cannot silently grow into doing the orchestration that the
 skill text deliberately leaves to Gojo acting on its own instructions.
+The read-only CLI at the end of the file is the exception: Station 0 and the
+release check read the registry, and --self-check reads git, the hook and the
+guards. None of them writes to the project.
 """
 
 from __future__ import annotations
@@ -711,3 +714,620 @@ def park_status_line(active_train: Dict[str, Any], *, now_utc: str) -> str:
         f"park: EXPIRED at {park.get('resume_at_utc')} ({park.get('resume_at_local')}); "
         f"{wake_text}; run /dzp-train resume (a cold /session start OFFERS this and waits for the USER's go){late}"
     )
+
+
+# Read-only CLI. Keep filesystem access outside the pure train helpers above.
+_TRAIN_ID = "FEAT-DZPTRAIN-9.13.0-001"
+_APPROVED_AT = "2026-08-13T01:20:35Z"
+_DEFAULT_REGISTRY = ".protocol-state/issue-registry.jsonl"
+_INSTALL_HOOKS = "run scripts/install-git-hooks.sh (or .ps1 on Windows)"
+
+
+class _Refusal(ValueError):
+    """A refusal whose text is written here and is safe to print."""
+
+
+def _regular_file(path):
+    import stat
+
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise _Refusal(f"{path.name} is a link; replace it with an ordinary file")
+    if not stat.S_ISREG(info.st_mode):
+        raise _Refusal(f"{path.name} is not a regular file")
+    if info.st_nlink != 1:
+        raise _Refusal(f"{path.name} is hard-linked to another file; replace it with its own copy")
+    return info
+
+
+def _stamp(path):
+    """What tells one version of a file from another. Reading can change atime, so that is left out."""
+    info = _regular_file(path)
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _read_unchanged(path, read):
+    """Return (read(path), its stamp), refusing an unsafe file or one that changed while it was read."""
+    before = _stamp(path)
+    value = read(path)
+    if before != _stamp(path):
+        raise _Refusal(f"{path.name} changed while it was read; run the check again")
+    return value, before
+
+
+# The ID tools ignore a larger settings file and use the default registry (check_issue_ids.py), so the
+# registry named in it would not be the one they write.
+_MAX_CONFIG_BYTES = 1_000_000
+
+
+def _config(root):
+    try:
+        import yaml
+    except ImportError:
+        raise _Refusal("PyYAML is missing, so protocol.config.yaml cannot be read; install PyYAML") from None
+
+    try:
+        path = root / "protocol.config.yaml"
+        if path.stat().st_size > _MAX_CONFIG_BYTES:
+            raise _Refusal("protocol.config.yaml is larger than 1 MB, so the ID tools ignore it; make it smaller")
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError):
+        raise _Refusal("protocol.config.yaml is missing, unreadable or malformed") from None
+    if not isinstance(data, dict):
+        raise _Refusal("protocol.config.yaml is empty or not a mapping")
+    return data
+
+
+def _local_idgov(root):
+    """This installation's own ID engine, never another package of the same name."""
+    import importlib.util
+    import sys
+
+    for name in [name for name in sys.modules if name.split(".")[0] == "idgov"]:
+        del sys.modules[name]
+    folder = root / "scripts" / "idgov"
+    spec = importlib.util.spec_from_file_location(
+        "idgov", str(folder / "__init__.py"), submodule_search_locations=[str(folder)])
+    package = importlib.util.module_from_spec(spec)
+    sys.modules["idgov"] = package
+    spec.loader.exec_module(package)
+    from idgov import engine, registry
+
+    return engine, registry
+
+
+def _registry_path(root):
+    """(path, may_be_absent) for the registry the bootstrap and the commit gate use."""
+    config = _config(root)
+    block = config.get("issue_governance", {})
+    if not isinstance(block, dict):
+        raise _Refusal("issue_governance in protocol.config.yaml is not a mapping")
+    name = block.get("registry_path")
+    if name is None or name == "":
+        name = _DEFAULT_REGISTRY
+    if not isinstance(name, str) or not name.strip():
+        raise _Refusal("issue_governance.registry_path is not a file path")
+    path = root / name
+    try:
+        resolved, default = path.resolve(), (root / _DEFAULT_REGISTRY).resolve()
+        resolved.relative_to(root.resolve())
+    except (OSError, RuntimeError, ValueError):
+        raise _Refusal("issue_governance.registry_path is invalid or outside the project") from None
+    # Only the default location may be absent: a fresh install has no registry yet.
+    return path, resolved == default
+
+
+def _is_absent(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _require_same_registry(root, path, stamp):
+    """Asked just before every "yes": the settings still name this registry, and it is still the file
+    that was read, or still absent. An approval withdrawn during the check must not be missed."""
+    if _registry_path(root)[0] != path:
+        raise _Refusal("issue_governance.registry_path changed during the check; run the check again")
+    if stamp is None:
+        if not _is_absent(path):
+            raise _Refusal("a registry appeared during the check; run the check again")
+    elif _is_absent(path) or _stamp(path) != stamp:
+        raise _Refusal("the registry changed during the check; run the check again")
+
+
+def _check_train_rows(rows):
+    """The fields the approval depends on, which the ID engine does not check: every event is complete,
+    its revision is a number, and it starts from the state the history has really reached."""
+    state = None
+    for index, row in enumerate(rows):
+        needed = ("family", "subsystem", "seq") if index == 0 else ("prev_state",)
+        if (any(type(row.get(key)) is not int for key in ("schema", "rev")) or row["schema"] != 1
+                or any(row.get(key) in (None, "") for key in needed)
+                or (index and row["prev_state"] != state)):
+            raise _Refusal(f"the registry history is not valid (event {index + 1} of {_TRAIN_ID} is incomplete or "
+                           "does not follow the one before it); run scripts/issue_id.py validate")
+        state = row["state"]
+
+
+def _registry_events(root):
+    """(events, path, stamp): the whole registry from one read, checked with the ID engine's own rules.
+
+    events is None when there is no registry, which only the default location allows. Once
+    the file has been seen, losing it is an error and never counts as "no registry".
+    """
+    path, may_be_absent = _registry_path(root)
+    if _is_absent(path):
+        if not may_be_absent:
+            raise _Refusal("the configured issue_governance.registry_path does not exist; "
+                           f"{_INSTALL_HOOKS} to create it, or correct the path")
+        return None, path, None
+    engine, registry = _local_idgov(root)
+    events, stamp = _read_unchanged(path, lambda p: registry.read_events(p, strict=True))
+    for event in events:
+        if not isinstance(event, dict) or any(
+            not isinstance(event.get(key), str) or not event[key].strip()
+            for key in ("id", "state")
+        ):
+            raise _Refusal("invalid registry event")
+    # A stale, forged or out-of-order row must not restore an approval that was withdrawn.
+    problems = engine.validate_events(events)
+    if problems:
+        raise _Refusal(f"the registry history is not valid ({len(problems)} problem(s), the first at "
+                       f"{ascii(problems[0].split(':')[0])}); run scripts/issue_id.py validate")
+    _check_train_rows([event for event in events if event["id"] == _TRAIN_ID])
+    return events, path, stamp
+
+
+def _owner_approval_stands(rows):
+    """The recorded owner approval is in the train's history and every later row keeps it."""
+    for index, row in enumerate(rows):
+        if (row["state"] == "approved" and row.get("event") == "transition"
+                and row.get("assigned_at") == _APPROVED_AT
+                and str(row.get("note", "")).startswith("USER final approval recorded 2026-08-12")):
+            return all(later["state"] == "approved" for later in rows[index:])
+    return False
+
+
+def _shipped_approval(path):
+    """The SHA-256 of the approval file (with LF line endings) when it is exactly the owner's approval,
+    else None. A release compares the packaged file with this, never with a second read of the source."""
+    import hashlib
+    import json
+
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate approval field")
+        return obj
+
+    text, _ = _read_unchanged(path, lambda p: p.read_text(encoding="utf-8"))
+    approved = json.loads(text, object_pairs_hook=unique) == {
+        "id": _TRAIN_ID, "state": "approved", "approved_by": "owner",
+        "approved_on": "2026-08-12", "assigned_at": _APPROVED_AT,
+    }
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if approved else None
+
+
+# ---------------------------------------------------------------------------
+# --self-check: proves on this installation what the skill relies on. It never
+# writes to the project. The guard check works in a temporary repository.
+# ---------------------------------------------------------------------------
+
+
+def _need(ok, what, fix):
+    if not ok:
+        raise _Refusal(f"{what}. Fix: {fix}")
+
+
+def _check_train_state():
+    """Resume decisions, and corrupt train state must block instead of reading as "no train"."""
+    import contextlib
+    import io
+    from project_state_manager import ProjectStateManager
+
+    fix = "reinstall .protocol-state from the release"
+    cases = {
+        "pending": "no_action", "dispatched": "redispatch",
+        "delivered": "resume_at_review", "approved": "resume_at_commit",
+        "committed": "no_action",
+    }
+    _need(all(resume_action_for_task(key, False, False) == value for key, value in cases.items())
+          and resume_action_for_task("dispatched", True, True) == "resume_at_review",
+          "resume decisions are wrong", fix)
+    _need(all(callable(getattr(ProjectStateManager, name, None)) for name in
+              ("get_train_tracking", "update_train_tracking", "_default_train_tracking")),
+          "the train tracking accessors are missing", fix)
+
+    # No __init__: it would open the project's real state.
+    manager = object.__new__(ProjectStateManager)
+
+    def blocked(record):
+        manager.load_project_state = lambda: {"train_tracking": record}
+        with contextlib.redirect_stderr(io.StringIO()):
+            return manager.get_train_tracking()["resume_blocked"]
+
+    def train(**fields):
+        return dict(manager._default_train_tracking(), active_train=dict(station="plan", **fields))
+
+    _need(blocked({}) is False and blocked(train()) is False,
+          "valid train state is reported as corrupt", fix)
+    _need(all(blocked(record) is True for record in (
+        dict(train(), schema="corrupt"),
+        train(task_ledger=[{"task": "T1", "state": "corrupt"}]),
+        train(gates={"spec_approved_utc": "corrupt"}),
+        dict(train(), active_train={"station": "run", "gates": {}}),
+    )), "corrupt train state does not block a resume", fix)
+
+
+def _check_kill_switch():
+    original = {"active_agent": None, "stop_reason": "kept"}
+    stopped = populate_train_killswitch_checkpoint(original, mission="mission")
+    _need(original == {"active_agent": None, "stop_reason": "kept"}
+          and stopped.get("stop_reason") == "kept" and stopped.get("task_description") == "mission"
+          and "/dzp-train resume" in str(stopped.get("resumption_instructions"))
+          and killswitch_checkpoint_is_train_active(stopped)
+          and not killswitch_checkpoint_is_train_active(original),
+          "the kill-switch checkpoint does not redirect to /dzp-train resume",
+          "reinstall .protocol-state from the release")
+
+
+def _check_session_limit(root):
+    from session_monitor import SessionMonitor
+
+    # No __init__: it would create the project's session state file.
+    monitor = object.__new__(SessionMonitor)
+    monitor.config_file = root / "protocol.config.yaml"
+    _need(monitor._load_enabled_flag(), "session monitoring is off, so the 8-hour block cannot stop a commit",
+          "set safety.session_tracking.enabled to true in protocol.config.yaml")
+    monitor.enabled = True
+
+    def blocked(minutes):
+        monitor.load_state = lambda: {
+            "current_session": {"session_active": True, "high_risk_operations_blocked": False},
+            "session_metrics": {"total_duration_minutes": 0},
+            "thresholds": {"max_continuous_minutes": 480},
+        }
+        monitor._calculate_current_duration = lambda state: minutes
+        return train_commit_permitted(monitor)[0]
+
+    _need(blocked(480) is True and blocked(479) is False, "the 8-hour block does not stop a train commit",
+          "reinstall .protocol-state from the release")
+
+
+def _run(args, cwd, env=None):
+    import subprocess
+
+    return subprocess.run([str(arg) for arg in args], cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=60)
+
+
+def _git(root, *args):
+    """git's output as text without its line end, or None when it fails. A name may begin or end with a space."""
+    import os
+
+    result = _run(["git", *args], root)
+    return os.fsdecode(result.stdout[:-1] if result.stdout.endswith(b"\n") else result.stdout) if result.returncode == 0 else None
+
+
+def _is_ignored(root, name):
+    """check-ignore answers 0 for ignored and 1 for not ignored. Anything else is not an answer."""
+    code = _run(["git", "check-ignore", "-q", "--", name], root).returncode
+    _need(code in (0, 1), f"git could not say whether {name} is ignored", "repair the git repository (git status)")
+    return code == 0
+
+
+# How the system may start a hook. An option such as -n would make the real hook do nothing.
+_HOOK_INTERPRETER = r"#!(?:/bin/|/usr/bin/|/usr/bin/env )(?:sh|bash)(?: -[eux]+)?"
+
+
+def _hook_text(path):
+    """The exact text of a hook, for the copy that is run. Bytes that are not text are kept as they are."""
+    data = path.read_bytes()
+    _need(b"\r" not in data.replace(b"\r\n", b"\n") and b"\0" not in data,
+          f"{path.name} (the pre-commit hook) has a control character that shells do not agree on",
+          "save it again as plain text with ordinary line ends")
+    return data.decode("utf-8", "surrogateescape")
+
+
+def _same(text, other):
+    """The same hook, whichever line ends git gave each copy."""
+    return text.replace("\r\n", "\n") == other.replace("\r\n", "\n")
+
+
+def _commands(text):
+    """Shell lines with blank lines and comment lines removed. str.splitlines() and str.strip() would also act on
+    characters that a shell reads as ordinary text."""
+    lines = (line.strip(" \t") for line in text.replace("\r\n", "\n").split("\n"))
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def _dzp_hook_call(text, run_by_husky):
+    """The hook up to its call of the DZP hook, or None when that is not the first command.
+
+    That part is returned exactly as written, comments included, so the check runs what git runs.
+    The system obeys its first line, which must start a plain shell. Husky 9
+    starts the file itself with `sh -e`, so there that line is only a comment.
+
+    Only plain forms whose failure stops the commit are recognised. Anything else is refused,
+    because a condition or an earlier exit could skip the guards. The project's own later
+    steps are left out, so the self-check never runs them.
+    """
+    import os
+    import re
+
+    first = text.replace("\r\n", "\n").split("\n", 1)[0].rstrip(" \t")
+    if run_by_husky:
+        first = "#!/bin/sh"
+    elif not re.fullmatch(_HOOK_INTERPRETER, first):
+        return None
+    lines = _commands(text)
+    # A blank line that ends in CRLF is still a blank line.
+    written = text.split("\n")
+    places = [number for number, line in enumerate(written) if _commands(line.rstrip("\r"))]
+    count, strict = 0, False  # an -e on the first line does not count: Git for Windows starts the shell without it
+    while lines and (re.fullmatch(r"set -[eux]+", lines[0])
+                     or re.fullmatch(r'\. "\$\(dirname (--)? ?"\$0"\)/_/husky\.sh"', lines[0])):
+        line = lines.pop(0)
+        # Bash outside Windows reads `set -e` with a carriage return as an unknown option and goes on without it.
+        kept = os.name == "nt" or not written[places[count]].endswith("\r")
+        strict = strict or (kept and line.startswith("set ") and "e" in line[4:])
+        count += 1
+    call = lines and re.fullmatch(
+        r"(?P<exec>exec )?(?:(?:sh|bash) )?"
+        r"(?P<quote>\"?)(?:\./|\$\(git rev-parse --show-toplevel\)/)?scripts/git-hooks/pre-commit(?P=quote)"
+        r"(?: \"\$@\")?(?P<stop> \|\| exit (?:1|\$\?))?", lines[0])
+    if not call or not (call["exec"] or call["stop"] or strict or len(lines) == 1):
+        return None
+    return "\n".join([*written[:places[count] + 1], ""])
+
+
+def _check_hook(root):
+    """The files git runs for a commit here, as {path below a hooks folder: text}, and its folder."""
+    import os
+    from pathlib import Path
+
+    source = root / "scripts" / "git-hooks" / "pre-commit"
+    _need(source.is_file(), "scripts/git-hooks/pre-commit is missing", "reinstall scripts from the release")
+    wanted = _hook_text(source)
+
+    # git answers for core.hooksPath, Husky and linked worktrees alike.
+    folder = _git(root, "rev-parse", "--git-path", "hooks")
+    _need(folder, "git did not report its hooks folder", "check core.hooksPath")
+    hook = Path(os.path.join(str(root), folder)) / "pre-commit"
+    _need(hook.is_file(), "the DZP pre-commit hook is not installed for this checkout", _INSTALL_HOOKS)
+    _need(os.name == "nt" or os.access(str(hook), os.X_OK),
+          "the installed pre-commit hook is not executable, so git ignores it", f"{_INSTALL_HOOKS}, or chmod +x it")
+    text = _hook_text(hook)
+    if _same(text, wanted):
+        return {"pre-commit": text}, "."
+    _need(os.environ.get("HUSKY") != "0" or "husky" not in str(hook) + text,
+          "HUSKY=0 turns the commit guards off", "unset HUSKY")
+    files, active = {}, "."
+    if _commands(text) == ['. "${0%/*}/h"']:
+        # Husky 9: .husky/_/pre-commit sources h, which runs .husky/pre-commit.
+        runner, target = hook.with_name("h"), hook.parent.parent / "pre-commit"
+        _need(runner.is_file() and target.is_file(), "Husky has no working pre-commit hook",
+              "reinstall Husky and add sh scripts/git-hooks/pre-commit || exit 1 to .husky/pre-commit")
+        files, active = {"_/pre-commit": text, "_/h": _hook_text(runner)}, "_"
+        text = _hook_text(target)
+    elif (hook.parent / "_" / "husky.sh").is_file():
+        files = {"_/husky.sh": _hook_text(hook.parent / "_" / "husky.sh")}
+    call = text if _same(text, wanted) else _dzp_hook_call(text, run_by_husky=active == "_")
+    _need(call, "the active pre-commit hook is not this version's DZP hook and does not run it first",
+          f"{_INSTALL_HOOKS}, or start it with #!/bin/sh and make sh scripts/git-hooks/pre-commit || exit 1 "
+          "its first command")
+    return dict(files, **{"pre-commit": call}), active
+
+
+def _scratch_parent(root):
+    """The system's temporary folder, refused when it is inside the project."""
+    import os
+    import tempfile
+    from pathlib import Path
+
+    def outside(folder):
+        parent = Path(folder).resolve()
+        _need(root.resolve() not in (parent, *parent.parents), "the temporary folder is inside the project",
+              "point TMP, TEMP or TMPDIR at a folder outside it")
+        return str(parent)
+
+    # gettempdir() tries these by writing a file in each, and the current folder last, so look at them first.
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        if os.environ.get(name):
+            outside(os.environ[name])
+    current = os.getcwd()
+    try:
+        os.chdir(Path(__file__).resolve().anchor)
+        return outside(tempfile.gettempdir())
+    finally:
+        os.chdir(current)
+
+
+def _check_guards(root, hook_files, hook_folder):
+    """Commit in a separate repository with this project's scripts, settings and active hook.
+
+    A refused commit must name its guard and leave HEAD alone, and a clean append must
+    move HEAD. Returns a note for the owner, or "".
+    """
+    import os
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    allowed = sorted(name for name in os.environ if name.startswith("DZP_ALLOW_") and os.environ[name])
+    _need(not allowed, f"{', '.join(allowed)} is set and would weaken the commit guards",
+          "unset it; an override is for one command only")
+    governance = _config(root).get("issue_governance")
+    opted_out = isinstance(governance, dict) and governance.get("opt_out") is True
+
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    records = [f".protocol-state/{name}" for name in ("dev-notes.md", "security-review.md")]
+    first = "# Record\n\nfirst entry\n"
+    with tempfile.TemporaryDirectory(prefix="dzp-self-check-", dir=_scratch_parent(root)) as folder:
+        temp = Path(folder) / "repo"
+        skip = shutil.ignore_patterns("__pycache__", "*.pyc")
+        shutil.copytree(str(root / "scripts"), str(temp / "scripts"), ignore=skip)
+        shutil.copyfile(str(root / "protocol.config.yaml"), str(temp / "protocol.config.yaml"))
+        # The hook also validates the state file, so it needs that, the helpers and the secret scan's rules.
+        # The records stay out.
+        (temp / ".protocol-state").mkdir()
+        for path in (root / "protocol" / "validation-rules.yaml",
+                     root / ".protocol-state/brain/cortex/secret_values.py", *(root / ".protocol-state").iterdir()):
+            if (path.suffix in (".py", ".yaml") or path.name == "project-state.json") and path.is_file():
+                target = temp / path.relative_to(root)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(str(path), str(target))
+        for name, text in hook_files.items():
+            path = temp / ".git-hooks-under-test" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(text.encode("utf-8", "surrogateescape"))
+            path.chmod(0o755)
+
+        def git(*args):
+            return _run(["git", "-c", "user.name=dzp", "-c", "user.email=dzp@localhost",
+                         "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
+                         "-c", f"core.hooksPath=.git-hooks-under-test/{hook_folder}", *args], temp, env)
+
+        def prepared(*args):
+            result = git(*args)
+            _need(result.returncode == 0, "git could not prepare the temporary guard check",
+                  "check that git works and the temporary folder is writable")
+            return os.fsdecode(result.stdout).strip()
+
+        def commit(record, text):
+            """The train's own two steps. (HEAD moved, everything the hook printed)."""
+            before = prepared("rev-parse", "HEAD")
+            (temp / record).write_bytes(text.encode("utf-8"))
+            prepared("add", "-f", "--", record)
+            result = git("commit", "--only", "-m", "self-check", "--", record)
+            moved = prepared("rev-parse", "HEAD") != before
+            _need(moved == (result.returncode == 0), "git reported a commit that did not match HEAD",
+                  "check that git works")
+            return moved, (result.stdout + result.stderr).decode("utf-8", "replace")
+
+        def stopped(record, text, *guard):
+            """No commit, and the output holds the guard's own words for exactly this refusal."""
+            moved, output = commit(record, text)
+            return not moved and all(words in output for words in guard)
+
+        prepared("init", "-q")
+        branch = _git(root, "symbolic-ref", "-q", "HEAD")
+        if branch:
+            prepared("symbolic-ref", "HEAD", branch)
+        for record in records:
+            (temp / record).write_bytes(first.encode("utf-8"))
+        prepared("add", "-f", "--", "protocol.config.yaml", *records)
+        prepared("commit", "-q", "--no-verify", "-m", "first")
+        for record in records:
+            # Refusals first: they prove the hook runs before a pass is allowed to mean anything.
+            name = record.rsplit("/", 1)[1]
+            # Built in two parts so that this file never holds a key-shaped string.
+            _need(stopped(record, first + "AKIA" + "Q7ZT2MWK9XPB4RNE" + "\n", "[protected-secret-scan] COMMIT BLOCKED"),
+                  f"the commit hook did not stop a fake key in {name}", _INSTALL_HOOKS)
+            _need(stopped(record, "# Record\n", "[protected-guard] COMMIT BLOCKED"),
+                  f"the commit hook did not stop an overwrite of {name}",
+                  f"check protected_documents in protocol.config.yaml, or {_INSTALL_HOOKS}")
+            moved, output = commit(record, first + "second entry\n")
+            said = [line.strip() for line in output.splitlines() if any(word in line for word in ("BLOCKED", "ERROR", "CRITICAL"))]
+            _need(moved, f"the commit hook refuses a clean append to {name} ({ascii((said or ['no reason given'])[0])})",
+                  "correct what the hook reports, or reinstall DZP from the release")
+        if not opted_out:
+            # Warnings and crashes of the gate carry its name too, so ask for the refusal and its reason.
+            _need(stopped(records[0], first + "second entry\nsee ISS-DZPSELFCHECK-999\n",
+                          "[idgov-gate] COMMIT BLOCKED", "cited 'ISS-DZPSELFCHECK-999' has no registry row"),
+                  "the commit hook did not stop an unregistered ID",
+                  f"set issue_governance.enabled to true in protocol.config.yaml, or {_INSTALL_HOOKS}")
+    return "; the ID gate is opted out in protocol.config.yaml" if opted_out else ""
+
+
+def _check_repository(root):
+    import os
+    import re
+    import shutil
+
+    _need(shutil.which("git"), "git is not installed or not on PATH", "install git")
+    top = _git(root, "rev-parse", "--show-toplevel")
+    _need(top, "this project is not a git repository", "run git init and make a first commit")
+    _need(os.path.samefile(top, str(root)), "the project folder is not the top of its git repository",
+          "install DZP at the top of the repository, because the commit guards look there")
+    _need(_git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"), "the git repository has no commit",
+          "make a first commit")
+    branch = _git(root, "symbolic-ref", "--short", "-q", "HEAD") or ""
+    _need(branch != "release" and not re.match(r"DZP-v[0-9]", branch),
+          f"the pre-commit hook skips the append-only guard on branch {ascii(branch)}", "work on another branch")
+    for name in ("dev-notes.md", "security-review.md"):
+        # check-ignore reports nothing for a tracked file, which the guards do see.
+        _need(not _is_ignored(root, f".protocol-state/{name}"),
+              f".protocol-state/{name} is ignored by git, so no commit guard can see it",
+              "remove the ignore rule for it")
+
+
+def _self_check(root):
+    """Raise _Refusal naming the first prerequisite that is not met. Returns a note, or ""."""
+    _config(root)
+    _check_train_state()
+    _check_kill_switch()
+    _check_session_limit(root)
+    _need(all((root / "scripts" / f"{name}.{suffix}").is_file()
+              for name in ("residentid-sukuna", "residentid-gojo", "secid") for suffix in ("sh", "ps1")),
+          "a resident ID or security ID wrapper is missing from scripts", "reinstall scripts from the release")
+    _check_repository(root)
+    return _check_guards(root, *_check_hook(root))
+
+
+def _main(args):
+    import sys
+    from pathlib import Path
+
+    state = Path(__file__).resolve().parent
+    root = state.parent
+    # Last, so that a project file such as scripts/json.py cannot replace a standard module.
+    sys.path.append(str(root / "scripts"))
+    source = "registry"
+    try:
+        if args == ["--self-check"]:
+            source = "self-check"
+            note = _self_check(root)
+            return True, ("self-check passed: resume, corrupt state, kill switch, 8-hour block, "
+                          "ID wrappers, and the commit hook refused and accepted real commits" + note)
+        if args not in (["--station-0"], ["--check-release"]):
+            return False, "usage: dzp_train.py --station-0 | --self-check | --check-release"
+        events, path, stamp = _registry_events(root)
+        rows = [event for event in events or () if event["id"] == _TRAIN_ID]
+        release = args == ["--check-release"]
+        if rows:
+            if rows[-1]["state"] != "approved":
+                return False, "registry refused: latest state is not approved"
+            if not release:
+                _require_same_registry(root, path, stamp)
+                return True, "registry approved: latest state is approved"
+        if release and not _owner_approval_stands(rows):
+            return False, "registry refused: owner approval transition missing or changed"
+        source = "shipped approval"
+        digest = _shipped_approval(state / "dzp-train-approval.json")
+        if not digest:
+            return False, "shipped approval refused: invalid or unapproved record"
+        source = "registry"
+        _require_same_registry(root, path, stamp)
+        if release:
+            return True, f"registry and shipped approval agree on owner approval (approval sha256 {digest})"
+        return True, "shipped approval accepted: no project record"
+    except _Refusal as exc:
+        return False, f"{source} {'failed' if source == 'self-check' else 'refused'}: {exc}"
+    except Exception as exc:
+        if source == "self-check":
+            return False, (f"self-check failed: a prerequisite could not be tested ({type(exc).__name__}). "
+                           "Fix: reinstall DZP from the release and run it again")
+        return False, f"{source} refused: missing, unsafe or invalid input ({type(exc).__name__})"
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.dont_write_bytecode = True
+    ok, message = _main(sys.argv[1:])
+    print(message)
+    sys.exit(0 if ok else 1)

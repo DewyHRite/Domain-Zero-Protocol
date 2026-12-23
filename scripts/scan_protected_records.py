@@ -32,11 +32,12 @@ What this script does:
   ALWAYS scans the two git-tracked protected records --
     - .protocol-state/dev-notes.md
     - .protocol-state/security-review.md
-  (`.dzp-domain/domain.record.md` is gitignored -- never committed -- so it is out of
-  scope for a git-backed scanner; it is also outside GitHub's scanning surface for the
-  same reason, so there is no compensating gap to close there.)
+  (`.dzp-domain/domain.record.md` is normally gitignored -- never committed -- so there is
+  no git blob to scan. An install that DOES commit it gets it scanned like the other two,
+  unless it is still the byte-identical starter template
+  (ISS-SCANDOMAINRECORD-9.13.1-P2-001).)
 
-  ALSO scans any newly-STAGED rotation archive of those same two records
+  ALSO scans any newly-STAGED rotation archive of those records
   (FEAT-RECORDROTATION-9.13.0-001, spec s18 D-1, REQ-17/REQ-18): a rotation archive
   (`.protocol-state/archive/dev-notes/dev-notes-<ts>.md`,
   `.protocol-state/archive/security-review/security-review-<ts>.md`) is the SAME
@@ -46,7 +47,7 @@ What this script does:
   (`record_identity()` below, delegated to `.protocol-state/rotation.py`'s own
   `ARCHIVE_DIRS`/`ARCHIVE_NAME_RE` -- never a parallel regex), NOT by basename alone.
   Recognition is scoped to newly-ADDED staged files
-  (`git diff --cached --diff-filter=A`) under exactly those two archive_dir paths;
+  (`git diff --cached --diff-filter=A`) under exactly the declared archive_dir paths;
   a staged path whose git-index file mode marks it a symlink is refused (blocked),
   never scanned through to wherever it resolves (`staged_rotation_archives()` +
   `rotation.assert_no_symlinks()`).
@@ -76,6 +77,8 @@ Pattern provenance:
   FORMAT pattern -- which `contains_secret` does NOT have (that gap is *why* the
   original Stripe documentation literal was never caught as a format match and had to
   be handled via a docs-only exception / TEST-001 remediation instead).
+  Since v9.13.1 the rules that judge a keyword's VALUE are one standard-library file
+  shared by both checks, `.protocol-state/brain/cortex/secret_values.py`, loaded by path.
 
 Usage:
   python scripts/scan_protected_records.py
@@ -92,6 +95,7 @@ non-allowlisted secret matches found.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import subprocess
@@ -137,7 +141,8 @@ PROTECTED_RECORDS: tuple[str, ...] = (
 # Because the premise is a fact about the repository rather than a constant, it is
 # RE-VERIFIED AT RUNTIME by coverage_report() on every invocation, not asserted
 # once in this comment. If the file ever becomes tracked, both bullets above stop
-# holding and main() reports a PREMISE BROKEN escalation naming the path.
+# holding: main() reports a PREMISE BROKEN escalation naming the path AND scans the
+# staged record (ISS-SCANDOMAINRECORD-9.13.1-P2-001; before v9.13.1 it only reported).
 OUT_OF_SCOPE_RECORDS: tuple[tuple[str, str], ...] = (
     (
         ".dzp-domain/domain.record.md",
@@ -575,516 +580,24 @@ _SECRET_KEYWORD_RE = re.compile(
     r"secret|password|passwd|token)\s*[:=]\s*(\S+)"
 )
 
-_PLACEHOLDER_WORDS = {
-    "your", "example", "changeme", "change-me", "placeholder", "redacted",
-    "tbd", "todo", "dummy", "none", "null", "xxx", "sample",
-}
-
-# SEC-DZPUP-9.9.4-010/-005 RECONCILIATION (v9.9.5, Sukuna + Megumi): the original
-# -005 remediation added type-annotation words ("string", "number", "boolean", ...)
-# directly to _PLACEHOLDER_WORDS above, which is SUBSTRING-matched (`word in low`,
-# below). That masks any value merely CONTAINING one of those words -- e.g.
-# `password: correcthorse_string_x9` -- a real detection weakening. When the sibling
-# detector (cortex/ingest.py) hit the identical false-positive class (type-annotation
-# prose such as `Token: String`), Megumi explicitly REJECTED the substring-word
-# approach and ruled a BOUNDED, exact/regex closed-vocabulary recognizer instead
-# (SEC-DZPUP-9.9.4-010). This scanner now uses the SAME closed-vocab set, matched
-# via fullmatch only (cannot widen the substring-match surface). The two detectors
-# had diverged -- one fixed with the safe approach, one with the unsafe one; this
-# closes that gap. See tests/test_type_annotation_vocab_parity.py for the drift guard.
-_TYPE_ANNOTATION_TOKENS = {
-    "string", "number", "boolean", "any", "unknown", "void", "object",
-    "undefined", "null", "bigint", "symbol", "never", "date",
-    "array", "record", "map", "set", "buffer",
-    "encryptedstring",
-}
-_TYPE_ANNOTATION_RE = re.compile(
-    r"^(?:" + "|".join(sorted(_TYPE_ANNOTATION_TOKENS, key=len, reverse=True)) + r")(\[\])?$",
-    re.IGNORECASE,
-)
-
-# SEC-DZPUP-9.9.4-006: a bare semver / package-version token (optionally
-# caret/tilde-ranged, e.g. `^9.0.2`, `~1.2.3`, `2.0.0-beta.1`) is never a
-# credential -- generalizes past a single literal to any `<keyword-suffix>: <semver>`
-# line the permissive keyword regex matches (the keyword side is intentionally NOT
-# tightened -- see Megumi's ruling: fix is value-side only).
-#
-# SEC-001 (Toji audit 2026-07-11, MEDIUM, CWE-184): the prior recognizer treated
-# the ENTIRE pre-release/build suffix as a single flat blob capped at 24 broad
-# alphanumeric/punctuation characters (`[0-9A-Za-z.+-]{1,24}`). Two adversarial
-# gaps followed from that: (1) a value shaped `N.N.N-<up to 24 chars of entropy>`
-# fullmatched and was masked as a safe placeholder outright, and (2) even a
-# tighter per-suffix cap could be defeated by splitting a longer secret across
-# several short DOT-JOINED identifiers (each individually short, jointly long),
-# since the old pattern never inspected identifier boundaries at all.
-#
-# Fix: STRUCTURAL SemVer 2.0.0 grammar validation (`_is_structural_semver`,
-# below) that parses the pre-release/build components into their true
-# dot-separated identifiers per semver.org (ASCII alphanumerics + hyphen only;
-# numeric identifiers carry no leading zero), PLUS an ENTROPY-SENSITIVE
-# fallback (`_is_high_entropy_semver_identifier`) applied to EACH identifier
-# individually -- so a structurally-valid-but-disguised-secret identifier is
-# rejected even when the overall suffix length would have passed the old flat
-# cap, and splitting a secret across multiple short identifiers no longer
-# helps (each one is still evaluated on its own). SECRET_FORMAT_PATTERNS
-# (provider-format scanning) is completely independent of this value-side
-# logic and continues to run unconditionally over every line regardless of
-# this recognizer's verdict.
-_SEMVER_IDENTIFIER_CHARS_RE = re.compile(r"^[0-9A-Za-z-]+$")
-
-# Per-identifier length ceiling. Real-world semver pre-release/build identifiers
-# (beta, rc1, alpha2, SNAPSHOT, build, ISO-date stamps like 20260315, short
-# git-sha fragments) are comfortably under this; an identifier longer than this
-# reads as disguised high-entropy secret material rather than a hand-written
-# version qualifier. Scoped to a SINGLE identifier (not the whole suffix, unlike
-# the flat cap this replaces) so an attacker cannot defeat it by splitting a
-# long secret across several dot-joined short identifiers.
-_MAX_SEMVER_IDENTIFIER_LEN = 16
-
-# SEC-DZPUP-9.9.5-SEMVER-CORE-001 (P1, CWE-184, Megumi Tier-3 FINAL adversarial
-# pass): the MAJOR/MINOR/PATCH core groups were originally `(?:0|[1-9]\d*)` --
-# LENGTH-UNBOUNDED. A value like `1.99999999999999999999999999999999999999999999.1`
-# (a 46-digit minor field, ~153 bits of attacker-controlled entropy) fullmatched
-# with zero scrutiny: the entropy accounting only ever inspected `pre`/`build`,
-# never the core X.Y.Z text itself, and no suffix was even required to exploit
-# it. Each core field is now named (`major`/`minor`/`patch`) AND structurally
-# capped at 1-8 digits (`0|[1-9]\d{0,7}`), mirroring the existing 8-digit
-# suffix-date ceiling (`_MAX_SAFE_NUMERIC_IDENTIFIER_LEN`) -- this closes the
-# unbounded-length attack outright, at the grammar level, before any entropy
-# accounting even runs. See `_is_structural_semver` for how each field's
-# (now-bounded) length is folded into the SAME unified entropy budget as the
-# prerelease/build suffix, closing the residual "chain 3 within-cap
-# date-shaped core fields" variant that a per-field structural cap alone
-# cannot catch.
-_SEMVER_FULL_RE = re.compile(
-    r"^[\^~]?"
-    r"(?P<major>0|[1-9]\d{0,7})\."
-    r"(?P<minor>0|[1-9]\d{0,7})\."
-    r"(?P<patch>0|[1-9]\d{0,7})"
-    r"(?:-(?P<pre>[0-9A-Za-z.-]+))?"
-    r"(?:\+(?P<build>[0-9A-Za-z.-]+))?$"
-)
+def _load_secret_values():
+    """The value rules shared with the Cortex index check. Loaded by path, so the `cortex` package and its heavy
+    dependencies stay out of the commit hook. There is no fallback: if the file is missing this module cannot be
+    imported, the hook's scan fails and the commit is blocked."""
+    path = Path(__file__).resolve().parent.parent / ".protocol-state" / "brain" / "cortex" / "secret_values.py"
+    spec = importlib.util.spec_from_file_location("_dzp_secret_values", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if module.RULES_COMPLETE is not True:  # its last line: a file that was cut short does not have it
+        raise ImportError(f"{path} is incomplete")
+    return module
 
 
-# SEC-DZPUP-9.9.5-SEMVER-MONOCASE-001 (P2, CWE-184, Megumi Tier-3 re-review of
-# SEC-001): the original entropy fallback ONLY rejected an identifier that (a)
-# exceeded `_MAX_SEMVER_IDENTIFIER_LEN` outright, or (b) mixed ALL THREE
-# character classes (upper+lower+digit) simultaneously. That left every
-# 1-of-3 or 2-of-3-class identifier at or under the cap completely unguarded --
-# and those are the MOST common real secret encodings: monocase lowercase hex
-# (`9f8e7d6c5b4a3210`), monocase uppercase base32/TOTP secrets
-# (`JBSWY3DPEHPK3PX`), and long plain-decimal blobs (`1234567890123456`) all
-# sailed through as "placeholders" at exactly 15-16 chars (Megumi's confirmed
-# reproducers).
-#
-# Two additional, narrowly-scoped rules close this without reopening false
-# positives on the real qualifiers this scanner exists to leave alone -- the
-# false-positive/false-negative boundary is reasoned explicitly below rather
-# than just moving the cap:
-#
-#   1. Plain-decimal (all-digit) identifiers get their OWN, SHORTER safe
-#      length ceiling (`_MAX_SAFE_NUMERIC_IDENTIFIER_LEN` = 8), not the
-#      general 16-char one. Real numeric pre-release/build identifiers are
-#      bare single digits (`rc.1`) or 8-digit ISO date stamps
-#      (`+build.20260315`) -- comfortably <= 8 digits. A 9-16 digit run is far
-#      more likely to be disguised numeric secret entropy (the
-#      `1234567890123456` reproducer) than a legitimate version identifier, so
-#      it is rejected even though it is well under the general 16-char
-#      ceiling. This is the tricky boundary Megumi called out directly: an
-#      8-digit date passes, a 16-digit blob does not.
-#   2. A small, explicit ALLOWLIST of conventional word-qualifiers (alpha,
-#      beta, rc, dev, snapshot, final, pre, release) is exempted from length
-#      scrutiny entirely, matched case-insensitively so `RELEASE`/`SNAPSHOT`
-#      and `release`/`snapshot` are both recognized -- this is exactly the
-#      vocabulary real version strings use.
-#   3. Anything else that reaches this point -- NOT all-digit, NOT an
-#      allowlisted qualifier word, and mixing only 1 or 2 character classes --
-#      is flagged once it reaches `_MIN_MONOCASE_ENTROPY_LEN` (10) chars.
-#      Below that length it is treated as a plausible short qualifier or hash
-#      fragment (e.g. a 6-7 char git-sha build-metadata fragment, or `beta2`);
-#      at or above it, no legitimate hand-written version qualifier is this
-#      long, so it reads as disguised secret material (monocase hex/base32/
-#      random-string secrets are routinely >=10 chars). The existing 3-class
-#      full-mix rule still applies with NO minimum length, since mixing all
-#      three classes is never a plausible short qualifier at any length.
-_SAFE_SEMVER_QUALIFIERS: frozenset[str] = frozenset({
-    "alpha", "beta", "rc", "dev", "snapshot", "final", "pre", "release", "build",
-})
-_MAX_SAFE_NUMERIC_IDENTIFIER_LEN = 8
-_MIN_MONOCASE_ENTROPY_LEN = 10
-
-
-def _is_high_entropy_semver_identifier(ident: str) -> bool:
-    """True when a single dot-separated SemVer pre-release/build identifier
-    looks more like disguised high-entropy secret material than a hand-written
-    version qualifier. See the module-level comment above this function for
-    the full false-positive/false-negative boundary reasoning.
-    """
-    if len(ident) > _MAX_SEMVER_IDENTIFIER_LEN:
-        return True
-    if ident.lower() in _SAFE_SEMVER_QUALIFIERS:
-        return False
-    if ident.isdigit():
-        return len(ident) > _MAX_SAFE_NUMERIC_IDENTIFIER_LEN
-    has_upper = any(c.isupper() for c in ident)
-    has_lower = any(c.islower() for c in ident)
-    has_digit = any(c.isdigit() for c in ident)
-    if has_upper and has_lower and has_digit:
-        return True
-    # Monocase / 2-of-3-class fallback (SEC-DZPUP-9.9.5-SEMVER-MONOCASE-001):
-    # catches monocase hex, monocase base32, and other 1-2-class identifiers
-    # that are too long to be a plausible hand-written qualifier.
-    return len(ident) >= _MIN_MONOCASE_ENTROPY_LEN
-
-
-# SEC-DZPUP-9.9.5-SEMVER-CHAIN-001 (P1, CWE-184, Megumi Tier-3 adversarial
-# re-attack on SEC-DZPUP-9.9.5-SEMVER-MONOCASE-001): per-identifier floors
-# alone cannot bound ADDITIVE entropy -- an attacker simply adds MORE
-# sub-floor identifiers (e.g. three 9-char monocase segments, each safely
-# under the 10-char monocase floor and the 8-char numeric floor) to smuggle
-# an arbitrarily large amount of entropy through, split across as many
-# dot-joined identifiers as needed. Confirmed reproducer:
-# `1.2.3-abcdefghi.jklmnopqr.stuvwxyz1` (27 chars / ~139 bits) fullmatched
-# every per-identifier rule and was masked as safe. This is the exact
-# "split-across-dots" attack class Toji's original SEC-001 finding named,
-# now defeated via chaining rather than a single long identifier.
-#
-# SEC-DZPUP-9.9.5-SEMVER-DIGITCHAIN-001 (P1) + SEC-DZPUP-9.9.5-SEMVER-
-# DUALCOMPONENT-001 (P3), Megumi Tier-3 FINAL adversarial pass: the first
-# attempt at this fix (a per-COMPONENT aggregate, prerelease and build
-# checked SEPARATELY, each against its own budget, with all-digit
-# identifiers <= 8 chars unconditionally excluded from the sum) still had two
-# holes. (1) DIGITCHAIN: the digit exclusion had NO cap on how many <=8-digit
-# segments were chained -- `12345678.23456789.34567890` (24 digits / ~48
-# bits) summed to a DIGITCHAIN aggregate of 0 and was masked as safe. (2)
-# DUALCOMPONENT: budgeting prerelease and build independently at 16 each
-# gives an effective 32 combined -- structurally unsound even though the
-# specific reproducer supplied for this hole happened to already be caught
-# by a DIFFERENT, unrelated per-identifier rule (the 10-char monocase floor).
-#
-# After three rounds of finding adjacent bypasses in a per-identifier /
-# per-component design, this closes the WHOLE class with ONE structural
-# invariant instead of patching another corner:
-#
-#   A) ONE combined budget over the WHOLE value's suffix content -- prerelease
-#      and build-metadata are summed into a SINGLE total and compared ONCE
-#      (see `_is_structural_semver`). Closes DUALCOMPONENT unconditionally:
-#      there is no longer any per-component ceiling to split entropy across.
-#   B) The unconditional short-digit exclusion is REMOVED entirely from the
-#      aggregate. ALL non-qualifier identifiers now count their FULL length
-#      toward the combined total, whether alnum OR pure-digit. The ONLY
-#      zero-cost tokens are the 9-word qualifier allowlist below (`alpha`,
-#      `beta`, `rc`, `dev`, `snapshot`, `final`, `pre`, `release`, `build`) --
-#      a fixed, non-attacker-controlled dictionary, so repeating any of them
-#      contributes 0 no matter how many times or where they are interleaved.
-#      This closes DIGITCHAIN: chaining N <=8-digit segments now sums to
-#      N * (segment length), not 0 * N.
-#
-#      Per-identifier rules are UNCHANGED and still gate independently
-#      (16-char absolute cap, qualifier allowlist, 8-char digit ceiling,
-#      3-class mix, 10-char monocase) -- the combined budget is an ADDITIONAL
-#      structural ceiling layered on top, not a replacement. An identifier
-#      must pass BOTH its own per-identifier rule AND not push the combined
-#      total over budget.
-#
-#   C) Budget (at this point in the fix history) = 17. Only identifiers that
-#      already survive EVERY per-identifier rule can reach the aggregate at
-#      all, which bounds each surviving identifier to <=9 chars
-#      (monocase/2-class floor) or <=8 chars (all-digit ceiling) -- a
-#      3-class-mixed identifier is barred entirely, at any length, and never
-#      reaches the aggregate. The worst realistic LEGIT combo this scanner
-#      must not false-positive combines a bare numeric prerelease identifier
-#      (`1`, 1 char) with a 7-char git-sha build fragment and an 8-digit ISO
-#      date, e.g. `1.2.3-1+a1b2c3d.20260315` = 1 + 7 + 8 = 16 combined
-#      non-qualifier chars (verified in test_worst_realistic_legit_combo_still_passes).
-#      17 passes that 16-char worst-case legit combo (16 <= 17) while
-#      strictly rejecting every required-to-flag reproducer -- three of them
-#      (from the prior per-component-budget round, e.g. two chained 9-char
-#      monocase segments `abcdefghi.jklmnopqr`) total EXACTLY 18 combined
-#      chars, so 18 itself cannot be a safe budget value without silently
-#      un-flagging those already-committed regression tests. [DOC CORRECTION,
-#      Megumi Tier-3 accuracy nit, CORE-001 round: with the strict `>`
-#      comparison used below, 16 would ALSO pass that same 16-char worst-case
-#      combo -- 17 is the smallest value with a full +1 safety margin above
-#      the known worst legit case, not "the unique integer"; both 16 and 17
-#      satisfy 16 <= budget < 18. This constant has since been superseded by
-#      `_SEMVER_UNIFIED_ENTROPY_BUDGET` below, which folds in core-field
-#      content too -- retained here only as the historical record of this
-#      round's reasoning.]
-#
-#   D) "No remaining channel" walkthrough (every splitting/mixing angle) as of
-#      THIS round -- see `_SEMVER_UNIFIED_ENTROPY_BUDGET` below for the
-#      updated, CURRENT walkthrough that also covers the core X.Y.Z fields:
-#        - Cross-component (pre vs build): closed by (A) -- one shared total.
-#        - Digit vs alnum: closed by (B) -- both count fully, no digit escape
-#          hatch.
-#        - Interleaved qualifiers: harmless BY CONSTRUCTION -- the allowlist
-#          is a fixed 9-word dictionary carrying no attacker-chosen entropy,
-#          so inserting extra copies of it between real segments changes
-#          nothing about the SUM of those real segments' lengths (confirmed
-#          by test_qualifier_interleaved_digit_chaining_is_not_masked and the
-#          earlier test_qualifier_interleaved_chaining_still_flagged).
-#        - Splitting into MANY tiny segments instead of few large ones: the
-#          aggregate is a straight SUM over every non-qualifier identifier's
-#          length regardless of how many pieces it is split into, so 20
-#          segments of 1 char sum to 20 exactly like one 20-char identifier
-#          would (if a 20-char single identifier could even survive the
-#          per-identifier 16-char absolute cap, which it can't) -- granularity
-#          of splitting does not change the total.
-#        - 3-class-mixed identifiers: barred at the per-identifier stage
-#          unconditionally, at ANY length, so they never reach the aggregate
-#          at all and cannot be used to pack more entropy per segment.
-#      (At this point in the fix history, the MAJOR.MINOR.PATCH core was NOT
-#      yet part of this accounting -- that gap is SEC-DZPUP-9.9.5-SEMVER-
-#      CORE-001, closed immediately below.)
-#
-#   Accepted P3 residual (Megumi-judged, carried forward): a SINGLE
-#   monocase/2-class identifier of 8-9 chars (~40-46 bits) or an 8-char
-#   all-digit identifier still passes on its own. Tightening further risks
-#   false-positiving legitimate 7-8 char git-sha build fragments; left as an
-#   accepted residual rather than chased into a false-positive. Any genuine
-#   false positive can be resolved by adding the specific literal to
-#   `ALLOWLIST` or a new word to `_SAFE_SEMVER_QUALIFIERS` if it turns out to
-#   be a common convention.
-
-# SEC-DZPUP-9.9.5-SEMVER-CORE-001 (P1, CWE-184, Megumi Tier-3 FINAL adversarial
-# pass): the MAJOR.MINOR.PATCH core was NEVER part of the entropy accounting
-# above -- only `pre`/`build` were ever inspected. Combined with the
-# then-unbounded core-field regex, this reopened the split-across-dots class
-# via a channel none of the three prior fixes (CHAIN-001, DIGITCHAIN-001,
-# DUALCOMPONENT-001) had ever touched: `1.99999999999999999999999999999999999999999999.1`
-# (46-digit minor, ~153 bits) needed no suffix at all.
-#
-# This is the definitive, structurally-complete close: EVERY attacker-
-# controllable character in the value is now bounded under ONE accounting.
-#
-#   E) The regex-level fix above (`_SEMVER_FULL_RE`, `major`/`minor`/`patch`
-#      capped at 1-8 digits each, mirroring `_MAX_SAFE_NUMERIC_IDENTIFIER_LEN`)
-#      closes the truly-unbounded attack at the syntax level: a core field
-#      over 8 digits fails to match `_SEMVER_FULL_RE` at all, so
-#      `_is_structural_semver` returns False immediately, before any entropy
-#      accounting runs.
-#
-#   F) The residual, WITHIN-CAP attack -- chaining multiple <=8-digit
-#      date-shaped core fields (the grammar allows exactly 3 core fields, no
-#      more, so this is inherently bounded to 3 segments, unlike the
-#      arbitrary-length suffix dot-chains) -- is closed by folding EACH core
-#      field's length into the SAME unified budget as the suffix, with NO
-#      special "date exemption" for core fields (core fields are always
-#      purely numeric by grammar -- there is no qualifier-word concept to
-#      exempt, and giving even ONE core field a full exemption was found,
-#      during design, to make a 3-field date-chain attack (16 non-exempt
-#      chars with one exemption) total LESS than the worst realistic legit
-#      suffix combo (18-19 combined) -- i.e. any exemption would make the
-#      attack look SAFER than a legitimate value, which is backwards. No
-#      exemption at all is both simpler and strictly safer here).
-#
-#   G) Unified budget = 19 (`_SEMVER_UNIFIED_ENTROPY_BUDGET`, replacing the
-#      suffix-only `_SEMVER_COMBINED_ENTROPY_BUDGET` above). Derivation:
-#        - Every core field is ALWAYS present (major, minor, patch), each
-#          contributing its full (now <=8-digit-capped) length with no
-#          exemption. The theoretical MINIMUM core contribution is 3 (three
-#          single-digit fields, e.g. `1.2.3` or `9.9.5`); CalVer contributes
-#          more from its one genuinely long field (e.g. `20260711.1.0` =
-#          8 + 1 + 1 = 10) but that is STILL comfortably low because only ONE
-#          field is ever realistically long in a real version string.
-#        - The worst realistic LEGIT combo, now with core folded in:
-#          `1.2.3-1+a1b2c3d.20260315` = core (1+1+1=3) + suffix (1+7+8=16)
-#          = 19 combined (verified in test_worst_realistic_legit_combo_still_passes,
-#          which is retained UNCHANGED from the prior round and must still
-#          pass). This is the binding LEGIT case: budget must be >= 19.
-#        - The binding ATTACK case is the 3-field date-shaped core chain,
-#          `20260711.20260711.20260711` (no suffix): core = 8+8+8 = 24
-#          combined, comfortably clearing 19 (verified in
-#          test_chained_date_shaped_cores_is_not_masked). Every other
-#          adversarial reproducer from prior rounds, now with core folded in,
-#          lands at 21-39 combined (each +3 over its prior suffix-only total,
-#          from the `1.2.3` core in those fixtures) -- all comfortably clear
-#          of 19 too.
-#        - 19 is therefore the MINIMUM sufficient value: it exactly passes
-#          the known worst legit combo with zero slack, while every
-#          required-to-flag reproducer clears it by a margin of 2 (the
-#          closest, the 3-field core chain re-run at exactly 21 in an
-#          equivalent construction) up to 20. Raising the budget above 19
-#          would only widen the gap the wrong way (more attacker entropy
-#          tolerated); lowering it below 19 would false-positive the known
-#          worst legit combo. Accepted residual: a 2-field date-chain in the
-#          core alone (e.g. `20260711.20260711.1` = 8+8+1 = 17 combined) is
-#          NOT explicitly required to be flagged by any test and still
-#          passes at 17 <= 19 -- tightening the budget to catch it would
-#          break the 19-combined legit worst case, so (mirroring the
-#          established single-identifier P3 residual above) this is an
-#          accepted residual rather than a chased false-positive.
-_SEMVER_UNIFIED_ENTROPY_BUDGET = 19
-
-
-def _entropy_bearing_length(raw: str) -> int:
-    """Sum of the lengths of the "entropy-bearing" identifiers in a single
-    dot-separated suffix component (prerelease OR build-metadata) -- i.e.
-    every identifier EXCEPT an allowlisted qualifier word. This counts
-    ALL-DIGIT identifiers at their full length too
-    (SEC-DZPUP-9.9.5-SEMVER-DIGITCHAIN-001) -- there is no digit-specific
-    exemption here. See the module comment above
-    `_SEMVER_UNIFIED_ENTROPY_BUDGET` for the full design rationale."""
-    total = 0
-    for ident in raw.split("."):
-        if ident.lower() in _SAFE_SEMVER_QUALIFIERS:
-            continue
-        total += len(ident)
-    return total
-
-
-def _is_structural_semver(value: str) -> bool:
-    """True when `value` is a syntactically valid SemVer 2.0.0 version
-    (optionally caret/tilde-ranged, e.g. npm-style `^9.0.2`) whose
-    pre-release/build identifiers are ALSO not disguised high-entropy secret
-    material (see `_is_high_entropy_semver_identifier`), AND whose combined
-    non-qualifier content -- MAJOR + MINOR + PATCH core fields AND the
-    prerelease/build suffix together -- does not exceed
-    `_SEMVER_UNIFIED_ENTROPY_BUDGET` (see the module comment above that
-    constant for the full "no remaining channel" proof,
-    SEC-DZPUP-9.9.5-SEMVER-CORE-001).
-
-    Structural grammar follows semver.org: MAJOR.MINOR.PATCH numeric
-    components carry no leading zeroes and are each structurally capped at
-    1-8 digits (`_SEMVER_FULL_RE`); an optional pre-release (`-...`) and/or
-    build metadata (`+...`) component is a DOT-separated sequence of
-    identifiers, each composed only of ASCII alphanumerics and hyphens;
-    numeric identifiers (all-digit) must not carry a leading zero.
-    """
-    m = _SEMVER_FULL_RE.fullmatch(value)
-    if not m:
-        return False
-    # SEC-DZPUP-9.9.5-SEMVER-CORE-001: fold the (now structurally-capped)
-    # MAJOR/MINOR/PATCH core fields into the SAME unified total as the
-    # suffix -- no per-field exemption (see rationale (F) above).
-    combined_entropy = sum(len(m.group(core_group)) for core_group in ("major", "minor", "patch"))
-    for group_name in ("pre", "build"):
-        raw = m.group(group_name)
-        if raw is None:
-            continue
-        for ident in raw.split("."):
-            if not ident or not _SEMVER_IDENTIFIER_CHARS_RE.fullmatch(ident):
-                return False
-            if ident.isdigit() and len(ident) > 1 and ident[0] == "0":
-                return False  # leading-zero numeric identifier: invalid per semver.org
-            if _is_high_entropy_semver_identifier(ident):
-                return False  # entropy-sensitive fallback: reject disguised secret entropy
-        combined_entropy += _entropy_bearing_length(raw)
-    # SEC-DZPUP-9.9.5-SEMVER-CORE-001 / -DIGITCHAIN-001 / -DUALCOMPONENT-001:
-    # ONE unified budget across core + BOTH suffix components together
-    # (checked ONCE, after everything has been accumulated), closing the
-    # core-inflation, digit-chaining, and dual-component bypasses that a
-    # narrower design could not bound.
-    if combined_entropy > _SEMVER_UNIFIED_ENTROPY_BUDGET:
-        return False
-    return True
-
-
-# AMD10-25-R (ISS-SCANPROSE-9.13.0-001, Megumi MF-AMD10-25-01/-03 remediation,
-# 2026-09-05): a VALUE-side recognizer for a CSS custom-property / design-
-# token / CLI-long-flag-shaped value -- e.g. `--void-950`, `--sem-danger`,
-# `--accent-500` -- deliberately chosen over any keyword-side left-context
-# exclusion, since the latter was proven to be structurally unable to
-# distinguish the exact named repro (`token-by-token: --void-950`) from real
-# credential shapes (`X-Api-Key:`, `--token=`, `mytoken=`) that share the
-# identical keyword-preceded-by-hyphen-or-letter syntax.
-#
-# Grammar: a leading `--`, followed by TWO OR MORE hyphen-joined segments,
-# each segment either a short all-lowercase word (2-20 chars) or a short
-# all-digit run (1-4 chars, e.g. a design-scale step like "950" or "500").
-# Requiring at least two segments (not just a leading `--` plus one opaque
-# blob) is a deliberate, disclosed bound: it rejects a bare
-# `--<high-entropy-blob>` (e.g. `--A9dJ3kLp2QwZx7T`, one segment, no internal
-# hyphen) outright, and the per-segment all-lowercase-OR-all-digit
-# restriction rejects any segment that mixes case or mixes letters and
-# digits (the shape real disguised secrets overwhelmingly take). This is a
-# narrow, disclosed heuristic, not a proof: an adversary who deliberately
-# constructs a secret from ONLY lowercase-dictionary-word segments and/or
-# short digit runs joined by hyphens (e.g. `--ab-cd-ef-gh`) could still slip
-# through -- that residual is accepted the same way this file's existing
-# placeholder/type-annotation/semver value-side recognizers accept their own
-# narrow, named residuals, and is far lower-entropy than any credential this
-# scanner is realistically defending against.
-_DESIGN_TOKEN_SEGMENT_RE = re.compile(r"^(?:[a-z]{2,20}|[0-9]{1,4})$")
-
-
-def _is_design_token_or_flag_value(value: str) -> bool:
-    if not value.startswith("--") or len(value) < 3:
-        return False
-    body = value[2:]
-    if not body:
-        return False
-    segments = body.split("-")
-    if len(segments) < 2:
-        return False
-    return all(_DESIGN_TOKEN_SEGMENT_RE.fullmatch(seg) for seg in segments)
-
-
-def _is_placeholder_value(value: str) -> bool:
-    """True when a keyword's value is an obvious placeholder, not a real secret."""
-    # SEC-DZPUP-9.9.4-005/-008: widen trailing-punctuation strip to also cover
-    # closing parens/braces and markdown escape/adjacency characters so prose
-    # like `` `token: string;`); `` or a code-span-adjacent value doesn't
-    # survive the strip and defeat the recognizers below.
-    #
-    # v9.9.5 adversarial fix (Sukuna): deliberately EXCLUDES "]" from this set.
-    # A trailing "]" is handled by the templated-placeholder check immediately
-    # below (`v[-1] in "]>}%"`), which correctly treats it as a closing-bracket
-    # placeholder marker (e.g. `[PASSWORD]`) OR the end of a TypeScript array
-    # type-annotation suffix (e.g. `string[]`). Stripping "]" HERE first would
-    # mangle "string[]" into "string[" before either check runs -- destroying
-    # both the templated-bracket check's trailing-"]" detection AND the
-    # closed-vocab type-annotation regex's `(\[\])?` array-suffix branch, so an
-    # array-typed annotation would fail to be recognized as a placeholder.
-    v = value.strip().strip("\"'`,;)}\\/")
-    if not v:
-        return True
-    if v[0] in "[<{$%" or v[-1] in "]>}%":
-        return True
-    if re.fullmatch(r"[x*\-_.]{3,}", v, re.I) or re.search(r"x{4,}", v, re.I):
-        return True
-    # AMD10-25-R (ISS-SCANPROSE-9.13.0-001): CSS custom-property / design-
-    # token / CLI-long-flag-shaped value (e.g. `--void-950`) -- see
-    # _is_design_token_or_flag_value's docstring for the exact grammar and
-    # its disclosed bound.
-    if _is_design_token_or_flag_value(v):
-        return True
-    low = v.lower()
-    if any(word in low for word in _PLACEHOLDER_WORDS):
-        return True
-    # SEC-DZPUP-9.9.4-010 (reconciled): closed-vocab exact-match type-annotation
-    # recognizer -- NOT folded into the substring-matched _PLACEHOLDER_WORDS above.
-    if _TYPE_ANNOTATION_RE.fullmatch(v):
-        return True
-    # SEC-DZPUP-9.9.4-006 / SEC-001: bare semver / package-version value (see
-    # _is_structural_semver comment above) -- e.g. `jsonwebtoken: ^9.0.2`.
-    if _is_structural_semver(v):
-        return True
-    # SEC-DZPUP-9.9.4-007: human-written truncated example, e.g. `AKIA...`,
-    # `sk_live_...`, `ghp_...`. LENGTH-CAPPED at <=16 chars before the `...`
-    # (Megumi's requirement) -- an unbounded "ends in ... => safe" rule would
-    # let a real, long secret dodge detection by appending `...` to itself.
-    # Genuine secrets remain independently caught by SECRET_FORMAT_PATTERNS
-    # above regardless of this heuristic (that check runs first, over the
-    # whole line, and is untouched by this value-side placeholder logic).
-    if v.endswith("...") and len(v) - 3 <= 16:
-        return True
-    if len(v) < 6:  # too short to be a credible secret
-        return True
-    # A BARE `sk_live_`/`sk_test_` prefix with no random suffix can never be a real
-    # Stripe secret key -- Stripe keys always append a random suffix after the prefix
-    # (see the `stripe_secret_key` FORMAT pattern above, which requires >=10 trailing
-    # chars). This is what naive line-based `\S+` capture yields for engineering-log
-    # prose describing a synthetic, deliberately-non-secret test token built by string
-    # concatenation, e.g. `_SECRET_TOKEN = "sk_live_" + "Zz" * 12` (see dev-notes.md
-    # TEST-001-RESIDUAL, v9.9.2/v9.9.3) -- the regex captures only the quoted prefix
-    # literal up to the `+`, not the full expression. This is a template-fragment
-    # placeholder, not a secret, and does not weaken detection of any complete,
-    # suffixed Stripe key (which never matches this narrower pattern).
-    if re.fullmatch(r"sk_(?:live|test)_", low):
-        return True
-    return False
+_secret_values = _load_secret_values()
+_PLACEHOLDER_WORDS = _secret_values._PLACEHOLDER_WORDS
+_TYPE_ANNOTATION_TOKENS = _secret_values._TYPE_ANNOTATION_TOKENS
+_is_placeholder_value = _secret_values._is_placeholder_value
+_keyword_value_is_secret = _secret_values.keyword_value_is_secret  # bound now: a damaged file must fail before any scan
 
 
 class Finding(NamedTuple):
@@ -1141,16 +654,14 @@ def _rotation_module():
     return rotation
 
 
-# D-1 (spec s18): the archive-identity map covers ONLY the two TRACKED chain
-# manifests this scanner otherwise reads -- dev-notes.md and security-review.md
-# (PROTECTED_RECORDS above). domain.record.md's rotation key ("domain-record")
-# is deliberately excluded: it is untracked (OUT_OF_SCOPE_RECORDS), so even if
-# an archive under its ARCHIVE_DIRS entry were ever staged, there is no
-# ALLOWLIST_BY_FILE entry scoped to "domain.record.md" for it to inherit, and
-# it is not one of the two records this scanner otherwise scans at all.
+# D-1 (spec s18): rotation key -> live record. "domain-record" was left out until
+# v9.13.1 because that record is normally untracked. An install that commits it stages
+# its archives too, so they are scanned like any other archive
+# (ISS-SCANDOMAINRECORD-9.13.1-P2-001). Where it is untracked, none is ever staged.
 _ROTATION_RECORD_KEY_TO_LIVE_BASENAME: dict[str, str] = {
     "dev-notes": "dev-notes.md",
     "security-review": "security-review.md",
+    "domain-record": "domain.record.md",
 }
 
 
@@ -1171,11 +682,9 @@ def record_identity(filename: str) -> Optional[str]:
     dir (or vice versa) does not match either.
 
     Fails soft to None (never scanned as an archive, never crashes) if the
-    rotation module cannot be imported. This is a coverage ENHANCEMENT
-    layered on top of the unconditional two-file live-record scan in main()
-    below, never a replacement for it -- a missing/broken rotation module
-    degrades to "no archives are extra-scanned this run", never to skipping
-    the two live records themselves.
+    rotation module cannot be imported. The staged scan does not rely on
+    that: `staged_rotation_archives` stops the commit when an archive is
+    staged and the module cannot be loaded.
     """
     try:
         rot = _rotation_module()
@@ -1192,29 +701,34 @@ def record_identity(filename: str) -> Optional[str]:
     return None
 
 
+# The names the rotation engine gives its archives. Used only to notice one while that engine cannot be loaded.
+_ARCHIVE_LIKE_NAME_RE = re.compile(r"^(?:dev-notes|security-review|domain-record)-\d{8}-\d{6}Z?\.md$")
+
+
 def staged_rotation_archives(repo_root: Path) -> list[str]:
     """Repo-relative paths of newly-ADDED staged files
-    (`git diff --cached --diff-filter=A`) that are rotation archives of one
-    of the two tracked records (`record_identity(...)` is not None).
+    (`git diff --cached --no-renames --diff-filter=A`) that are rotation
+    archives of a protected record (`record_identity(...)` is not None).
+    `--no-renames`: a file moved to an archive path is a new archive too.
 
     REQ-17: only ADDED files. A rotation archive is written once and never
     modified again (the rotation engine's own REQ-2/REQ-3 hash-chain
     invariants depend on that immutability), so a MODIFIED or RENAMED
     diff-filter entry at an archive path is never a legitimate new archive
     to extra-scan -- restricting to `--diff-filter=A` is a deliberate scope
-    choice, not an incidental one. Fails soft (empty list) on any git
-    failure, mirroring every other git helper in this module."""
-    try:
-        out = subprocess.run(
-            ["git", "diff", "--cached", "--name-only", "--diff-filter=A"],
-            cwd=str(repo_root),
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-    except (subprocess.CalledProcessError, OSError):
-        return []
-    return [line.strip() for line in out.splitlines() if record_identity(line.strip())]
+    choice, not an incidental one. Raises IndexReadError when git cannot give
+    the list, or when an archive is staged and the rotation engine that says
+    which record it belongs to cannot be loaded."""
+    out = _git_output(repo_root, "diff", "--cached", "--no-renames", "--name-only", "-z", "--diff-filter=A")
+    added = [os.fsdecode(name) for name in out.split(b"\0") if name]
+    if any(_ARCHIVE_LIKE_NAME_RE.match(PurePosixPath(name).name) for name in added):
+        try:
+            _rotation_module()
+        except Exception as exc:
+            raise IndexReadError(
+                f"a rotation archive is staged, but .protocol-state/rotation.py cannot be loaded ({type(exc).__name__})"
+            ) from exc
+    return [name for name in added if record_identity(name)]
 
 
 def _is_allowlisted_here_exact(token: str, filename: str) -> bool:
@@ -1246,7 +760,7 @@ def scan_text(text: str, filename: str) -> list[Finding]:
             value = m.group(1)
             if _is_allowlisted_here(value, filename):
                 continue
-            if _is_placeholder_value(value):
+            if not _keyword_value_is_secret(line, m.start(), *m.span(1)):
                 continue
             findings.append(Finding(filename, line_no, "keyword_value", value))
     return findings
@@ -1257,46 +771,58 @@ def scan_text(text: str, filename: str) -> list[Finding]:
 # ---------------------------------------------------------------------------
 
 
-def _git_show(repo_root: Path, ref_path: str) -> Optional[bytes]:
-    proc = subprocess.run(
-        ["git", "show", ref_path],
-        cwd=str(repo_root),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
+class IndexReadError(RuntimeError):
+    """Git could not answer. That is never the same as "the file is not there"."""
+
+
+def _git_output(repo_root: Path, *args: str) -> bytes:
+    """Git's output, or IndexReadError. The message names the command, never any content."""
+    try:
+        proc = subprocess.run(
+            ["git", "--literal-pathspecs", *args], cwd=str(repo_root), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        )
+    except OSError as exc:
+        raise IndexReadError(f"git could not be run ({type(exc).__name__})") from exc
     if proc.returncode != 0:
-        return None
+        raise IndexReadError(f"git {args[0]} failed with exit code {proc.returncode}")
     return proc.stdout
 
 
+def _stage0_object(repo_root: Path, path: str) -> Optional[str]:
+    """The object id the index holds for `path`, or None when it has no ordinary entry: untracked, staged for deletion or
+    unmerged. `ls-files` exits 0 for all of those, so any other exit is an error."""
+    for entry in _git_output(repo_root, "ls-files", "--stage", "-z", "--full-name", "--", path).split(b"\0"):
+        meta, _, name = entry.partition(b"\t")
+        fields = meta.split()
+        if len(fields) == 3 and fields[2] == b"0" and os.fsdecode(name) == path:
+            return fields[1].decode("ascii")
+    return None
+
+
 def staged_blob(repo_root: Path, path: str) -> Optional[bytes]:
-    """Staged (index) content of `path`, or None if not present in the index."""
-    return _git_show(repo_root, f":{path}")
+    """Staged (index) content of `path`, or None if not present in the index. Raises IndexReadError when the index lists
+    it but the content cannot be read."""
+    object_id = _stage0_object(repo_root, path)
+    return None if object_id is None else _git_output(repo_root, "cat-file", "blob", object_id)
 
 
-def _repo_toplevel() -> Optional[Path]:
-    proc = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-    )
-    if proc.returncode != 0:
-        return None
-    return Path(proc.stdout.strip())
+def _repo_toplevel() -> Path:
+    """The repository of the current folder. Raises IndexReadError when git cannot name it: the commit hook runs inside a
+    repository, so that is a failure there and never a reason to skip."""
+    top = os.fsdecode(_git_output(Path.cwd(), "rev-parse", "--show-toplevel"))
+    top = top[:-1] if top.endswith("\n") else top  # only git's own line end: a folder name may end in a space
+    if not top:
+        raise IndexReadError("git did not name the repository's folder")
+    return Path(top)
 
 
 def is_path_tracked(repo_root: Path, path: str) -> bool:
     """True when `path` has a git INDEX entry. Mirrors the identically-named
     helper in check_protected_append_only.py and check_issue_ids.py so all
     three controls agree on what "git knows about this file" means, rather
-    than each deciding it independently."""
-    proc = subprocess.run(
-        ["git", "ls-files", "--error-unmatch", "--", path],
-        cwd=str(repo_root),
-        capture_output=True,
-    )
-    return proc.returncode == 0
+    than each deciding it independently. Raises IndexReadError when git
+    cannot say."""
+    return bool(_git_output(repo_root, "ls-files", "-z", "--", path))
 
 
 class CoverageReport(NamedTuple):
@@ -1457,7 +983,23 @@ def _adhoc_walk_directory(root: Path) -> tuple[list[Path], int]:
 
 def main(argv: Optional[list[str]] = None, repo_root: Optional[Path] = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    try:
+        if not args and repo_root is None:
+            repo_root = _repo_toplevel()
+        return _scan(args, repo_root)
+    except IndexReadError as exc:
+        print(
+            f"[protected-secret-scan] COMMIT BLOCKED - the protected records could not be read, so they were NOT checked:\n"
+            f"   {exc}.\n"
+            "   Fix that git or install problem (`git status` and `git fsck` usually name it), then commit again.",
+            file=sys.stderr,
+        )
+        if repo_root is not None:
+            _siem_emit_secret_scan_event(repo_root, outcome="blocked")
+        return 1
 
+
+def _scan(args: list[str], repo_root: Optional[Path]) -> int:
     all_findings: list[Finding] = []
     _siem_repo_root: Optional[Path] = None
     # Ad-hoc-mode-only counters (unused/ignored in staged mode, see below).
@@ -1515,11 +1057,6 @@ def main(argv: Optional[list[str]] = None, repo_root: Optional[Path] = None) -> 
         )
     else:
         # Default mode: scan the STAGED content of the protected records.
-        if repo_root is None:
-            repo_root = _repo_toplevel()
-            if repo_root is None:
-                print("[protected-secret-scan] not a git repository — skipping", file=sys.stderr)
-                return 0
         _siem_repo_root = repo_root
         # --- COVERAGE (always printed, pass or fail) -----------------------
         # A scanner that cannot state what it scanned is indistinguishable from
@@ -1530,7 +1067,9 @@ def main(argv: Optional[list[str]] = None, repo_root: Optional[Path] = None) -> 
 
         scanned: list[str] = []
         no_index_blob: list[str] = []
-        for rel_path in PROTECTED_RECORDS:
+        # A committed domain record is scanned like the others: its "untracked" premise no longer holds.
+        in_scope = (*PROTECTED_RECORDS, *report.premise_broken)
+        for rel_path in in_scope:
             blob = staged_blob(repo_root, rel_path)
             if blob is None:
                 # CORRECTED PREMISE (v9.11.0 batch 5). The original comment here
@@ -1559,10 +1098,7 @@ def main(argv: Optional[list[str]] = None, repo_root: Optional[Path] = None) -> 
         # (`rotation.assert_no_symlinks`, REQ-4) rather than a parallel check.
         archives = staged_rotation_archives(repo_root)
         for rel_path in archives:
-            try:
-                rot = _rotation_module()
-            except Exception:
-                continue  # rotation module unavailable -- fail-soft, no extra scan this run
+            rot = _rotation_module()  # loaded by staged_rotation_archives already
             try:
                 rot.assert_no_symlinks(repo_root, rel_path)
             except rot.RotationRefused as exc:
@@ -1571,12 +1107,12 @@ def main(argv: Optional[list[str]] = None, repo_root: Optional[Path] = None) -> 
                 continue
             blob = staged_blob(repo_root, rel_path)
             if blob is None:
-                continue
+                raise IndexReadError(f"{rel_path} left the index while it was being checked")
             scanned.append(rel_path)
             all_findings.extend(scan_text(_decode(blob), rel_path))
 
         lines = [
-            f"[protected-secret-scan] COVERAGE: {len(PROTECTED_RECORDS)}/"
+            f"[protected-secret-scan] COVERAGE: {len(in_scope)}/"
             f"{report.protected_set_size} protected record(s) in scanner scope; "
             f"{len(scanned)} scanned this run",
             f"   {len(archives)} rotation archive(s) staged this run: "
@@ -1605,7 +1141,7 @@ def main(argv: Optional[list[str]] = None, repo_root: Optional[Path] = None) -> 
                 "       from (or could not be verified against) its known distro clean-\n"
                 "       starter template. Both halves of the untracked-file reasoning (no\n"
                 "       git blob to scan; outside GitHub's scanning surface) have stopped\n"
-                "       holding. Re-decide whether it belongs in PROTECTED_RECORDS."
+                "       holding, so it is scanned like the other protected records."
             )
         for rel_path in report.premise_broken_clean_starter:
             lines.append(
@@ -1617,13 +1153,18 @@ def main(argv: Optional[list[str]] = None, repo_root: Optional[Path] = None) -> 
         print("\n".join(lines), file=sys.stderr)
 
     if all_findings:
+        # The match itself is never printed: terminals and CI keep what a hook writes (CWE-532). Only a refused
+        # symlink, which matched nothing, says why.
         bullet = "\n".join(
-            f"    - {f.file}:{f.line}  [{f.pattern}]  {f.token!r}" for f in all_findings
+            f"    - {f.file}:{f.line}  [{f.pattern}]"
+            + (f"  {f.token}" if f.pattern == "symlinked_archive_refused" else "")
+            for f in all_findings
         )
         print(
             "[protected-secret-scan] COMMIT BLOCKED - protected record(s) contain a\n"
             "   non-allowlisted secret-shaped match:\n"
-            f"{bullet}\n\n"
+            f"{bullet}\n"
+            "   The value is not shown here. Open the file at that line to see it.\n\n"
             "   Protected records are append-only (CLAUDE.md PROJECT DOCUMENTS PROTECTION) and\n"
             "   cannot be scrubbed after the fact, so real secrets must NEVER be appended.\n"
             "   Fix: remove the secret from your pending change before committing, and rotate\n"

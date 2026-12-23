@@ -13,6 +13,16 @@ $Security = "$Canon/security/advisories"
 
 $Repo  = (git rev-parse --show-toplevel 2>$null)
 if (-not $Repo) { $Repo = (Get-Location).Path }
+# ISS-NESTEDINSTALLROOT-9.13.1-P2-001: use the install that holds this script when it shares the current folder's git
+# top level (same rule as brain.ps1).
+$OwnRoot = Split-Path -Parent $PSScriptRoot
+$OwnPrefix = (git -C $OwnRoot rev-parse --show-prefix 2>$null)
+$OwnTop = (git -C $OwnRoot rev-parse --show-toplevel 2>$null)
+# Compared exactly, spaces and letter case included: git prints the real case of both, and on a case-sensitive disk
+# "Client" and "client" are two projects. -ceq is not exact: it ignores some characters. The install is the folder above this script, never a path rebuilt from text.
+if ($OwnPrefix -and $OwnTop -and [string]::Equals($OwnTop, $Repo, [StringComparison]::Ordinal)) {
+    if (Test-Path -LiteralPath (Join-Path $OwnRoot ".protocol-state/project-state.json")) { $Repo = $OwnRoot }
+}
 $state = Join-Path $Repo ".protocol-state/project-state.json"
 
 $localVer = "?"

@@ -1,5 +1,5 @@
 {
-  "protocol_version": "9.13.0",
+  "protocol_version": "9.13.1",
   "compaction_recovery": {},
   "validation_state": {
     "enabled": true,
@@ -184,7 +184,7 @@
   "troubleshooting_statistics": {},
   "tier_tracking": {
     "_comment": "Unified tier statistics - replaces tier_usage_statistics and tier_statistics",
-    "last_updated": "2026-12-22T11:23:26.338110+00:00",
+    "last_updated": "2026-12-23T17:00:06.216597+00:00",
     "total_features": 0,
     "tier_distribution": {
       "tier_1": 0,
@@ -250,7 +250,7 @@
     },
     "session_history": [],
     "last_updated": null,
-    "protocol_version": "9.13.0"
+    "protocol_version": "9.13.1"
   },
   "troubleshooting": {
     "sessions": [],

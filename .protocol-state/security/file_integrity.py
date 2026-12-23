@@ -378,6 +378,16 @@ def load_baseline_document() -> Dict[str, object]:
         )
 
     if 'hashes' not in data:
+        # ISS-MIGRATIONGUIDEGAPS-9.13.1-P3-001: the 2025 format kept its entries
+        # under 'files'. Still refused; only the advice differs.
+        if isinstance(data.get('files'), dict) and data['files']:
+            raise RuntimeError(
+                f"CRITICAL: Baseline at {INTEGRITY_FILE} is in an older format "
+                "('files' instead of 'hashes'), so nothing was verified. Confirm "
+                "that the installed files match the verified release. Rename the "
+                "old baseline, then create a new one with: "
+                "python scripts/verify-installation.py --init-integrity"
+            )
         raise RuntimeError(
             f"CRITICAL: Baseline file corrupted at {INTEGRITY_FILE}: no 'hashes' "
             "key. A baseline with no hashes section verifies NOTHING while "

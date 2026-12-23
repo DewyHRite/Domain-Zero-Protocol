@@ -73,7 +73,8 @@ SEVEN ROUTES:
   - `PATCH /api/v1/siem/export-destinations/{destination_id}` -- `mutate`-
     class PLUS the targeted step-up gate ONLY when the body changes
     `endpoint`/`credential_secret` (the `change-endpoint-or-credential`
-    transition). Wraps `update_export_destination`.
+    transition) or turns certificate checking off (`tls_verify: false`).
+    Wraps `update_export_destination`.
   - `POST /api/v1/siem/export-destinations/{destination_id}/test-send` --
     `mutate`-class, NO step-up (test-send is not one of the three named
     step-up transitions), but the C3 consent gate applies (enforced INSIDE
@@ -177,7 +178,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from cortex.control.siem_export import StepUpConfirmationToken
+from cortex.control.siem_export import StepUpConfirmationToken, update_needs_step_up
 from cortex.errors import (
     OwnerKeyringPepperUnavailableError,
     OwnerNotEnrolledError,
@@ -579,7 +580,8 @@ def _parse_update_body(body: dict) -> dict:
 async def _update_destination(request: Request) -> JSONResponse:
     """`PATCH /api/v1/siem/export-destinations/{destination_id}`
     (`mutate`-class; step-up ONLY when `endpoint`/`credential_secret` is
-    present in the body -- the `change-endpoint-or-credential` transition)."""
+    present in the body -- the `change-endpoint-or-credential` transition --
+    or `tls_verify` is false)."""
     auth: AuthService = request.app.state.auth
     authz: AuthzService = request.app.state.authz
     service: SiemExportConnectorService = request.app.state.siem_export_connector
@@ -591,13 +593,17 @@ async def _update_destination(request: Request) -> JSONResponse:
 
     body = await _read_json_body(request)
     fields = _parse_update_body(body)
-    changing_egress = "endpoint" in fields or "credential_secret" in fields
+    needs_password = update_needs_step_up(
+        endpoint=fields.get("endpoint"),
+        credential_secret=fields.get("credential_secret"),
+        tls_verify=fields.get("tls_verify"),
+    )
 
     conn = _control_conn(request)
     try:
         install_id = _resolve_install_id(service)
         step_up = None
-        if changing_egress:
+        if needs_password:
             await _require_fresh_password(
                 request, auth=auth, authz=authz, session_id=session.session_id, body=body
             )

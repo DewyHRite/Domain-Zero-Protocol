@@ -1,5 +1,5 @@
 # Gojo's Work Session Monitoring Implementation Guide
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 
 **Purpose:** Provide Gojo with ACTUAL implementation instructions for work session monitoring.
 **Context:** Sukuna's red team assessment (v8.7.0) identified that work session monitoring was prompt-based theater with zero enforcement. This guide provides the REAL implementation.
@@ -556,7 +556,7 @@ python .protocol-state/session_monitor.py record-choice <user_choice>
 - `.protocol-state/session_monitor.py` - Python 3.9+ session monitoring module (IMPL-002, 2026-08-06 Toji audit: unconditionally imports the stdlib `zoneinfo` module, added in 3.9)
 - `.protocol-state/session-state.json` - legacy fallback session state file (auto-created if missing; primary is `project-state.json::session_tracking`)
 - `protocol/skills/session-check.md` - Auto-invoked enforcement skill
-- `protocol/gojo.agent.md` - Gojo agent with mandatory invocation (lines 603-619)
+- `protocol/gojo.agent.md` - Gojo agent with the mandatory invocation ("PATCH-SESSION-003 Enforcement")
 - Python 3.9+ available in PATH
 
 **Schema Requirements**:
@@ -567,59 +567,14 @@ python .protocol-state/session_monitor.py record-choice <user_choice>
 
 ### Rollback Procedure
 
-**If PATCH-SESSION-003 causes issues**, follow these steps to revert:
+PATCH-SESSION-003 is now part of the release. Its original rollback steps are withdrawn: they copied
+December 2025 versions over the current agent, registry and guide files and deleted two others, which would undo every
+later change.
 
-**Estimated Time**: 5-10 minutes
-
-**Steps**:
-1. **Restore Gojo Agent**:
-   ```bash
-   # Remove AUTO-INVOKED SESSION ALERT CHECK section (lines 603-619)
-   # Restore from backup:
-   cp .protocol-state/backups/patch-session-003_20251229_102931/gojo.agent.md protocol/gojo.agent.md
-   ```
-
-2. **Remove Session-Check Skill**:
-   ```bash
-   # Delete auto-invoked skill file
-   rm protocol/skills/session-check.md
-
-   # Delete slash command
-   rm slash-commands/session-check.md
-   ```
-
-3. **Revert Skill Registry**:
-   ```bash
-   # Restore SKILL_REGISTRY.md to v3.2.0
-   cp .protocol-state/backups/patch-session-003_20251229_102931/SKILL_REGISTRY.md protocol/skills/SKILL_REGISTRY.md
-   ```
-
-4. **Revert SESSION_MONITORING.md**:
-   ```bash
-   # Remove PATCH-SESSION-003 section (lines 427-512)
-   cp .protocol-state/backups/patch-session-003_20251229_102931/SESSION_MONITORING.md protocol/gojo-procedures/SESSION_MONITORING.md
-   ```
-
-5. **Verify Rollback**:
-   ```bash
-   # Check that session-check skill is removed
-   ls protocol/skills/session-check.md  # Should fail
-
-   # Verify Gojo agent no longer has AUTO-INVOKED section
-   grep -n "AUTO-INVOKED SESSION ALERT CHECK" protocol/gojo.agent.md  # Should be empty
-
-   # Verify SKILL_REGISTRY.md back to v3.2.0
-   grep "^**Version**: 3.2.0" protocol/skills/SKILL_REGISTRY.md  # Should match
-   ```
-
-**Note**: Rollback does NOT remove CLI commands from session_monitor.py (INTERNAL file, not committed). Commands `check-and-record` and `record-choice` will remain available but won't be auto-invoked.
-
-**Testing After Rollback**:
-- ✅ Gojo invocation should NOT trigger session-check
-- ✅ Session monitoring still works (original workflow)
-- ✅ Manual session commands still functional
-
-**Backup Location**: `.protocol-state/backups/patch-session-003_20251229_102931/`
+- **The automatic check stays on.** It protects the user's wellbeing. The warning limits are under `safety` in
+  `protocol.config.yaml`.
+- **To go back to an earlier release**, use the backup you made before upgrading. Copy the current files to a new folder
+  first, compare each file with its earlier version, and get the owner's approval before you replace anything.
 
 ---
 

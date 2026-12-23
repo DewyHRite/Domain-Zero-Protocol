@@ -1,9 +1,18 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # Domain Zero Protocol - Version Information
 
-**Version:** 9.13.0
-**Release Date:** 2026-12-22
-**Release Type:** Minor. Local Cortex browser UI and Cortex indexing resource-pressure fixes.
+**Version:** 9.13.1
+**Release Date:** 2026-12-23
+**Release Type:** Patch. Install, upgrade, Cortex UI and secret-check fixes.
+
+---
+
+## Release Summary — v9.13.1 (PATCH)
+
+Fixes for the first v9.13.0 installs and upgrades: Linux line endings in the release zip, a new install that could not commit, upgrade steps that overwrote project files, two projects sharing one Cortex UI port, longer sign-in limits, and stricter shared secret checks. `/dzp-train` works in consumer installs. The full list, with issue ids, is in `CHANGELOG.md` `[9.13.1]`.
+
+To upgrade, follow `docs/guides/MIGRATION_v9.13.0.md`. A v9.13.0 install whose commits are refused
+because of `late_night_end_hour` needs the time migration described there; others need no data migration.
 
 ---
 

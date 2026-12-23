@@ -151,6 +151,7 @@ from cortex_ui.facade.forget import (
     PreviewForgetSourceRequest,
     UnForgetSourceRequest,
     forget_source,
+    _validate_source_path,
     preview_forget_source,
     un_forget_source,
 )
@@ -258,8 +259,8 @@ def _parse_source_path(body: dict) -> str:
     return source_path
 
 
-def _build_store(repo: Path, cfg: dict, *, install_id: "str | None" = None):
-    """PLUS the SAME `SEC-CORTEX-ENC-007` encryption-key resolution
+def _new_store(repo: Path, cfg: dict, *, install_id: "str | None" = None, db: "Path | None" = None):
+    """`db` is this project's own database unless one of its backups is named. PLUS the SAME `SEC-CORTEX-ENC-007` encryption-key resolution
     `brain.py::_store()` already performs for every other Cortex-touching
     route (`retrieval.py`/`graph.py`, via `cortex_ui.facade.retrieval.
     build_query_store`).
@@ -325,7 +326,7 @@ def _build_store(repo: Path, cfg: dict, *, install_id: "str | None" = None):
     from cortex import paths as _paths
     from cortex.store import Store
 
-    db = _paths.db_path(repo, cfg, allow_unsafe=False)
+    db = db or _paths.db_path(repo, cfg, allow_unsafe=False)
     encryption_key: "bytes | None" = None
     if cfg.get("encryption", {}).get("enabled"):
         from cortex import crypto as _crypto
@@ -333,13 +334,18 @@ def _build_store(repo: Path, cfg: dict, *, install_id: "str | None" = None):
         data_dir = _paths.data_dir(repo, cfg, allow_unsafe=False)
         encryption_key = _crypto.resolve_key(data_dir, allow_prompt=False)
     vector_backend = "stub" if _cfgmod.is_stub_model(cfg) else "sqlite_vec"
-    store = Store(
+    return Store(
         db,
         dim=int(cfg.get("dim", 384)),
         vector_backend=vector_backend,
         install_id=install_id,
         encryption_key=encryption_key,
     )
+
+
+def _build_store(repo: Path, cfg: dict, *, install_id: "str | None" = None):
+    """`_new_store()`, initialized. This can create or repair the database, so `_require_forget_schema()` goes first."""
+    store = _new_store(repo, cfg, install_id=install_id)
     store.init_schema()
     return store
 
@@ -357,7 +363,8 @@ _MAX_FORGET_ATTEMPTS = 3
 
 
 def _ensure_fresh_backup(repo: Path, cfg: dict) -> "tuple[int, str] | None":
-    """Return the verified backup's generation and epoch under the caller's COPY hold."""
+    """Return the verified backup's generation and epoch under the caller's COPY hold. A backup that a verified
+    restore would refuse for its schema markers does not count, whether it was already there or was made here."""
     from cortex import paths as _paths
     from cortex_ui.facade.backup import CreateBackupRequest, create_backup
     from cortex_ui.service.api.backup import (
@@ -369,15 +376,48 @@ def _ensure_fresh_backup(repo: Path, cfg: dict) -> "tuple[int, str] | None":
         db = _paths.db_path(repo, cfg, allow_unsafe=False)
         data_dir = _paths.data_dir(repo, cfg, allow_unsafe=False)
         encryption_key = _resolve_encryption_key_for_freshness(data_dir, cfg)
-        identity = current_backup_identity(db, data_dir, cfg, encryption_key=encryption_key)
+
+        def _restorable(backup: Path) -> bool:
+            peek = _new_store(repo, cfg, db=backup).peek_schema()
+            return peek is not None and peek.restorable
+
+        def _usable_backup() -> "tuple[int, str] | None":
+            return current_backup_identity(db, data_dir, cfg, encryption_key=encryption_key, accept=_restorable)
+
+        identity = _usable_backup()
         if identity is not None:
             return identity
         result = create_backup(CreateBackupRequest(db=db, data_dir=data_dir, encryption_key=encryption_key))
         if result.path is None:
             return None
-        return current_backup_identity(db, data_dir, cfg, encryption_key=encryption_key)
+        return _usable_backup()
     except Exception:
         return None
+
+
+#: `Store.forget_source` writes to `forgotten_sources`, which exists from this schema on.
+_FORGET_MIN_SCHEMA: Final[int] = 8
+
+
+def _require_forget_schema(repo: Path, cfg: dict) -> bool:
+    """ISS-FORGETSCHEMA-9.13.1-P2-001: name the real cause before any backup is made or credential is spent. The
+    engine keeps its own check; this one exists because the engine's comes after all of that.
+
+    Read-only. False when there is no database yet. A store whose schema cannot be read raises, and the caller must
+    not go on to a backup: a backup can succeed on a store that Forget cannot open, or be one that cannot be
+    restored."""
+    from cortex.errors import SchemaMismatchError
+
+    peek = _new_store(repo, cfg).peek_schema()
+    if peek is None:
+        return False
+    if peek.version < _FORGET_MIN_SCHEMA:
+        raise CortexUIError(
+            ErrorCode.CORTEX_DEGRADED, detail="store schema is behind", reason="forget_schema_behind"
+        )
+    if not peek.restorable:
+        raise SchemaMismatchError("metadata.schema_version is missing or malformed; a backup could not be restored")
+    return True
 
 
 async def _forget_preview(request: Request) -> JSONResponse:
@@ -408,6 +448,9 @@ async def _forget_preview(request: Request) -> JSONResponse:
         from cortex import paths as _paths
 
         scope = _paths.index_scope(repo, cfg)
+        source_path = _validate_source_path(source_path)  # the facade repeats this, but not when there is no database
+        if not _require_forget_schema(repo, cfg):
+            return JSONResponse({"source_path": source_path, "chunk_count": 0, "already_tombstoned": False})
         store = _build_store(repo, cfg)
         result = preview_forget_source(
             PreviewForgetSourceRequest(store=store, source_path=source_path, scope=scope)
@@ -539,7 +582,13 @@ async def _forget(request: Request) -> JSONResponse:
             _gate = gate_of(request)
             if _gate is not None:
                 _gate.require(_token, COPY)
-            expected_backup = _ensure_fresh_backup(repo, cfg)
+            try:
+                has_store = _require_forget_schema(repo, cfg)
+            except CortexUIError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - mapped, never left raw
+                raise CortexUIError(map_cortex_exception_to_error_code(exc)) from None
+            expected_backup = _ensure_fresh_backup(repo, cfg) if has_store else None
         backup_failed = expected_backup is None
         return not backup_failed
 
@@ -677,6 +726,10 @@ async def _forget(request: Request) -> JSONResponse:
             _paths_for_lock.data_dir(repo, cfg, allow_unsafe=False), "forget"
         ) as _lock_handle:
             check_lock(_lock_handle)  # Megumi finding 2: the lock token is re-read before the delete
+            # A restore may have put an older store here since Gate 4 released its hold. The confirmation is already
+            # spent by now and is not given back; the owner still gets the real cause and nothing is changed.
+            if not _require_forget_schema(repo, cfg):
+                raise CortexUIError(ErrorCode.CORTEX_DEGRADED, detail="the store is gone", reason="forget_write_race")
             store = _build_store(repo, cfg, install_id=install_id)
             result = _forget_with_retry(
                 store, source_path, reason, expected_backup, repo, cfg,

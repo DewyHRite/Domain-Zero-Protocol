@@ -4,7 +4,7 @@ description: "Database and Backend Specialist. Schema design, migrations, query 
 tools: Read, Write, Grep, Glob, TodoWrite, Task, WebFetch, WebSearch, AskUserQuestion, Skill
 model: sonnet
 ---
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 
 I am **Aoi Todo** of Domain Zero Protocol.
 

@@ -1,8 +1,8 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # DZP-Train Skill
 ## Bounded Autonomous Multi-Phase Mission (`/dzp-train`)
 
-**Version**: 1.2.0
+**Version**: 1.3.0
 **Agent(s)**: Gojo (Mission Control) — sole writer of train state, sole invoker of this skill.
 Dispatches Yuuji (all implementation), Megumi (plan review + every per-task review + registry
 rulings), Nobara/Todo/Maki/Panda/Inumaki (planning crew, conditional), Sukuna (end-of-train
@@ -18,11 +18,9 @@ Tier-3 collaboration review `.protocol-state/security-review.md` 2026-08-12 `@co
 incorporated). This skill file renders that spec's §2-§8 as executable instructions; the spec is
 historical record, this file is what an executing Gojo actually follows. Section numbers below
 (`§2`, `§3`, …) refer to the governing spec unless stated otherwise.
-**Availability (v9.13.0)**: `/dzp-train` works ONLY in the maintainer repository. It refuses on consumer installs: Station 0 below cannot find the approval record for `FEAT-DZPTRAIN-9.13.0-001` there (a consumer install ships only an empty issue-registry template). Do not expect it to run in a consumer install in this release.
 **Status**: APPROVED — `FEAT-DZPTRAIN-9.13.0-001` reached registry state `approved` on 2026-08-12 (Megumi
 assembly review + re-review + final clearance, Sukuna adversarial pass, USER final approval; spec §9
-criterion 7). Station 0 below is the machine-checkable form of this status: it re-reads the registry state
-and refuses to proceed unless it is `approved`. Revisions after that approval (the §4.7 park and the §4.8-§4.10
+criterion 7). Station 0 checks approval on every invocation. Revisions after that approval (the §4.7 park and the §4.8-§4.10
 consolidation sections, skill 1.2.0, `FEAT-DZPTRAINCONSOL-9.13.0-001`) follow the Maintenance rule at the end
 of this file: the 1.2.0 sections became live protocol when their Megumi review cleared. Megumi's Tier 2 review
 of 2026-10-21 returned `@remediation-required`; the USER-approved round-1 wording was applied and her re-review of
@@ -56,19 +54,11 @@ measurement rule.
 
 ## Prerequisites
 
-- [ ] `.protocol-state/project_state_manager.py` exposes `get_train_tracking()` /
-  `update_train_tracking()` / `_default_train_tracking()` (mirroring the five existing namespace
-  pairs — `session_tracking`, `agent_invocation_tracking`, `troubleshooting`, `tier_tracking`,
-  `work_streak`). **These do not exist until the parallel implementation lands them** — this skill
-  is not executable until they do.
-- [ ] `.protocol-state/session_monitor.py`'s `SessionMonitor.should_block_operation()` is reachable
-  (no dedicated CLI subcommand exists for it as of this writing — see the per-task wellbeing check
-  below for the exact invocation to use).
-- [ ] `scripts/residentid-sukuna.(sh|ps1)` / `scripts/residentid-gojo.(sh|ps1)` / `scripts/secid.(sh|ps1)`
-  available for id minting/state transitions during RUN.
-- [ ] `.dzp-killswitch/` present (kill-switch supremacy applies at every station).
-- [ ] `tests/test_dzp_train_resume.py` exists and is green (spec §9 criteria 3, 8, 9, 10, 11) before
-  this skill is exercised on a mission the USER actually depends on.
+- [ ] Run `python .protocol-state/dzp_train.py --self-check` from the project root. Refuse on
+  failure. It checks resume decisions, the train tracking accessors, the session monitor
+  and the resident ID and security ID wrappers.
+- [ ] The project must allow creation of `.dzp-killswitch/` for emergency checkpoints.
+  Create it on activation if absent. Kill-switch supremacy applies at every station.
 
 **ESCAPE PATH**: If `train_tracking` accessors are missing, refuse to start a train and report the
 prerequisite gap — do not attempt to hand-roll ledger state directly in `project-state.json` via ad
@@ -81,19 +71,22 @@ every other namespace already gets.
 
 ### Station 0 — approval gate (mechanical, checked before ANY station work)
 
-Before ANY work under this skill — Station 1 SPEC included, no exceptions for "just reading the
-mission" or "just checking status" — run:
+Before any work, including status or resume, run this from the project root.
+From another directory use the absolute script path.
 
-```bash
-scripts/secid.sh check FEAT-DZPTRAIN-9.13.0-001
+```text
+python .protocol-state/dzp_train.py --station-0
 ```
 
-(read-only, unsigned — `check`/`list`/`validate` never sign per `scripts/secid.sh`'s own doc
-comment). Parse the `state` field of the returned JSON record. If `state != "approved"`, REFUSE to
-proceed: report the pending ceremony (spec §9 criterion 7 — Sukuna + Megumi review of this skill
-text, then USER final approval) and stop there. This converts what was once a textual "Status: NEW — pending..." notice — real protection only if the full file
-happened to be loaded and its notice treated as binding — into a machine-checkable registry gate that fires in
-any session with the working tree present, whether this file was read in full or only the stub was.
+Proceed only on exit 0. Report any refusal and stop. The latest project registry state for
+`FEAT-DZPTRAIN-9.13.0-001` must be `approved` if present. Only an absent registry or a
+readable registry without this ID permits the shipped `.protocol-state/dzp-train-approval.json`
+to decide. Unsafe or unreadable files and invalid records block the train, and so does a
+history that `scripts/issue_id.py validate` rejects. This check does not sign or write anything.
+
+A withdrawal counts only where its registry is. If you withdraw approval, commit the
+issue registry: another clone or worktree does not get an uncommitted row and would use
+the shipped approval.
 
 This section exists because the spec's own P0/P1 findings (Sukuna review) and NEW-1/NEW-2/NEW-3
 findings (Megumi review) identified concrete ways an implementer or an executing Gojo could satisfy
@@ -312,7 +305,7 @@ adds, renames, or removes an HTTP route MUST list BOTH
 `frontend/cortex-ui/src/api-generated/phase4-route-manifest.json` AND
 `frontend/cortex-ui/src/api-generated/__tests__/phase4RouteReconciliation.test.ts` in the task's cited
 files AND in Megumi's review scope for that dispatch — even when the task's own declared `files` (plan
-row) do not otherwise touch either path. This closes the same-class gap `BUG-ROUTEGATE-9.13.0-001`
+row) do not otherwise touch either path. In a project that does not have these files, list that project's own route list and its test instead. If it has neither, say so in the review brief. This closes the same-class gap `BUG-ROUTEGATE-9.13.0-001`
 closed at the reconciliation test's own layer (an absent endpoint is a FAIL by default, not a silent
 pass) by additionally closing it at the human-review-scoping layer: the two defects were siblings, one
 mechanical and one procedural, and both needed a fix.
@@ -962,6 +955,12 @@ it claims to.
 ---
 
 ## Changelog
+
+### 1.3.0 (2026-12-22, `ISS-DZPTRAINGATE-9.13.1-P2-001`)
+- Station 0 checks the project's approval history, then the shipped approval when there is none.
+- `--self-check` replaces the development test prerequisite. It makes real commits in a temporary repository
+  and needs the project's active commit hook to refuse the bad ones and accept a clean one.
+- The route rule in section 4 covers projects without the two Cortex UI files.
 
 ### 1.2.0 (2026-10-21, Sukuna via USER /gojo, train Amendment 17 - `FEAT-DZPTRAINCONSOL-9.13.0-001`)
 - New §4.8 consolidation gate: every new id is placed before a ledger row is materialized (duplicate ->

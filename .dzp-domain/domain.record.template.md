@@ -13,8 +13,8 @@
 
 **Version**: 1.0.0
 **Created**: [Your creation date]
-**Auto-Rotation**: Enabled (threshold: 5,000 lines)
-**Git Tracking**: NO (local state file, gitignored)
+**Rotation**: By hand, with `/dzp-rotate`, when a session says it is due
+**Git Tracking**: Your project decides. Nothing ignores this file by default; see "Private or in Git" in `docs/guides/RECORD_ROTATION.md` before the first `git add`
 
 ---
 
@@ -100,7 +100,7 @@
 
 ## 📊 ROTATION HISTORY
 
-**Auto-Rotation Threshold**: 5,000 lines
+**Rotation**: never automatic. You run `/dzp-rotate` when the session warns that it is due.
 **Archives Location**: `.dzp-domain/archive/`
 
 | Date | Lines | Archive File | Reason |

@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # Memory Tool Configuration Guide
 ## Configuring Anthropic's Claude Memory Tool — and What DZP Actually Does With It
 

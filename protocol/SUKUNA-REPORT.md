@@ -1,8 +1,8 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # SUKUNA REPORT - System Update & Patch Manifest
-## Self-Service Patch Implementation for AI Agents
+## Record of Releases and Patches
 
-**Version**: 9.13.0
+**Version**: 9.13.1
 **Status**: Production
 **Last Updated**: 2026-12-22
 **Authority**: MAXIMUM (Gojo-invoked with User approval)
@@ -17,7 +17,7 @@ This file serves as the **living patch manifest** for Domain Zero Protocol. AI a
 - Periodic maintenance reviews
 - Security audits
 
-**Key Principle**: Instead of manually patching DZP installations, AI agents **read this report and self-implement patches** based on their current version and installation context.
+**Key Principle**: a verified release already contains every fix listed here. This report explains what changed and why. Do not apply its patches to an installation, and do not run commands from its older entries there: they are records of past work.
 
 ---
 
@@ -25,19 +25,18 @@ This file serves as the **living patch manifest** for Domain Zero Protocol. AI a
 
 ### During Fresh Installation
 ```text
-1. AI reads SUKUNA-REPORT.md
-2. Identifies patches marked "REQUIRED FOR NEW INSTALLATIONS"
-3. Implements applicable patches during setup
-4. Documents applied patches in .protocol-state/installation-log.md
+1. AI follows docs/installation/IMPLEMENTATION_GUIDE.md with a verified release
+2. AI applies no patches from this file: the release already contains them
+3. AI reads the entry for that release to learn what it contains
 ```
 
 ### During In-Place Upgrade
 ```text
 1. AI reads current protocol version from project-state.json
-2. AI reads SUKUNA-REPORT.md
-3. Filters patches by: current_version < patch.applies_to_version
-4. Implements applicable patches in priority order
-5. Updates project-state.json with patch status
+2. AI follows the upgrade steps in docs/installation/IMPLEMENTATION_GUIDE.md and the migration guide
+   for the new version, starting with the verified backup
+3. AI reads the entries after the current version to learn what changes
+4. AI applies no patches by hand: the new release already contains them
 ```
 
 ### During Security Review
@@ -45,7 +44,7 @@ This file serves as the **living patch manifest** for Domain Zero Protocol. AI a
 1. Megumi conducts threat model or security audit
 2. Megumi identifies vulnerabilities and creates remediation code
 3. Sukuna reviews findings and adds to SUKUNA-REPORT.md
-4. AI agents automatically apply patches on next upgrade/setup
+4. The fix ships in the next release, and installations get it by upgrading
 ```
 
 ---
@@ -82,7 +81,7 @@ combined with a one-time retroactive catch-up per option (a))**:
    part of that release's own Sukuna version-cascade step — never batched retroactively. "Condensed"
    means: what shipped, priority/SEC-ID references, files touched by category (not an exhaustive
    per-file table), a validation pointer, and a rollback pointer. The exhaustive narrative remains
-   `CHANGELOG.md` (canonical) — this file is the self-service AI-patch-application index, not a
+   `CHANGELOG.md` (canonical) — this file is a condensed record of the patches, not a
    duplicate of it.
 3. **The header stamp (`[CORE FILE]` line, `**Version**`, `**Last Updated**`) tracks the version of
    the most recently *added entry***, not the current protocol version by default. If a release adds
@@ -102,6 +101,27 @@ combined with a one-time retroactive catch-up per option (a))**:
 5. **Catch-up below**: the 8-release gap (v9.9.5 → v9.12.0) is closed once, retroactively, by the 8
    entries immediately following this note — condensed, sourced from `CHANGELOG.md`. This is the last
    retroactive catch-up; rule 2 governs every release from v9.12.0 onward.
+
+---
+
+## v9.13.1 PATCH RELEASE MANIFEST — install, upgrade, Cortex UI and secret-check fixes
+
+**Applies To**: every v9.13.0 installation, upgrades from earlier releases, and new installations.
+**Priority**: high. On v9.13.0 a new install could not commit, and the shell files in the zip could not run on Linux or macOS.
+**Category**: installation, upgrade, Cortex UI, protocol tooling, and security.
+**Status**: Included in the candidate. Public availability follows the release gates.
+
+Fixes for the first v9.13.0 installs and upgrades: Linux line endings in the release zip, a new install that could not commit, upgrade steps that overwrote project files, two projects sharing one Cortex UI port, longer sign-in limits, and stricter shared secret checks. `/dzp-train` works in consumer installs.
+
+- **Fixed** — see `CHANGELOG.md` `[9.13.1]`, "Installing and upgrading", "Cortex" and "Cortex UI".
+- **Security** — see "Security and fixed checks" there. The commit check and Cortex indexing now load one rules file, `.protocol-state/brain/cortex/secret_values.py`. An install without it cannot commit. `scripts/` and the release's own files in `.protocol-state/` must come from the same release; Step 2 of the in-place upgrade flow in `docs/installation/IMPLEMENTATION_GUIDE.md` copies them.
+- **Changed defaults** — Cortex UI sign-in limits. The settings are under `cortex_ui` in `protocol.config.yaml`.
+
+**Key files**: `scripts/`, `.protocol-state/brain/cortex/`, `.protocol-state/dzp_train.py`, `.protocol-state/migrate_time_schema_9_12.py`, `protocol/validation-rules.yaml`, `cortex_ui/`, and `docs/guides/MIGRATION_v9.13.0.md`.
+
+**Validation**: verify the official payload, follow the migration guide, then run `python scripts/validate-protocol.py --check`.
+
+**Rollback**: follow the migration guide's rollback steps. Never restore the whole `.protocol-state/` folder, because that overwrites records written since the upgrade.
 
 ---
 
@@ -3213,35 +3233,11 @@ print('✓ Backup verification code present')
 "
 ```
 
-**Test 2: Backup Retention**
-```bash
-# Create 15 dummy backup files
-for i in {1..15}; do
-    touch ".protocol-state/session-state.backup.2025010${i}_120000.json"
-done
+**Test 2: Backup Retention** and **Test 3: Continue/Resume Error Handling**
 
-# Run reset (should keep only last 10)
-python .protocol-state/session_monitor.py reset
-
-# Verify only 10 backups remain
-COUNT=$(ls -1 .protocol-state/session-state.backup.*.json 2>/dev/null | wc -l)
-[ "$COUNT" -le 11 ] && echo "✓ Backup retention working" || echo "✗ Retention failed"
-
-# Cleanup
-rm .protocol-state/session-state.backup.*.json
-```
-
-**Test 3: Continue/Resume Error Handling**
-```bash
-# Corrupt session state
-echo "INVALID JSON" > .protocol-state/session-state.json
-
-# Run continue (should show friendly error, not stack trace)
-python .protocol-state/session_monitor.py continue 2>&1 | grep -q "Failed to resume session" && echo "✓ Error handling works" || echo "✗ Error handling missing"
-
-# Restore valid state
-python .protocol-state/session_monitor.py start
-```
+These two historical checks changed session files: one filled a folder with old backups and ran `reset`, the other
+damaged the session file and ran `continue`. The commands are not repeated here, because even in a copied folder a link
+could lead them to real session data.
 
 **Impact Assessment**:
 - **Before Patch**:
@@ -3993,13 +3989,11 @@ This patch addresses a classic "validation theater" problem - we had validation 
 3. **Sukuna reviews and adds to SUKUNA-REPORT.md**:
    - Assigns PATCH-ID
    - Categorizes and prioritizes
-   - Ensures code is copy-paste-ready
+   - Checks that the description matches the released files
    - Adds to manifest
 
-4. **AI agents auto-apply** on next:
-   - Fresh installation
-   - Upgrade
-   - Security review
+4. **The next verified release carries the patch.** Installations get it by upgrading to that release. Agents never
+   apply it from this file.
 
 ---
 
@@ -4699,17 +4693,24 @@ os.replace(tmp_path, self.invocation_tracker_file)
 **Time**: 3-5 minutes
 
 ```bash
-# 1. Restore protocol.config.yaml (remove lines 93-115, lines 107-115)
-git show HEAD~1:protocol.config.yaml > protocol.config.yaml
+# 1. Write the earlier versions to a new folder. Your live files are not touched.
+# Replace COMMIT with the commit from before the patch. This stops if git cannot find a file.
+(
+set -e
+OLD="$(mktemp -d)"
+git show COMMIT:protocol.config.yaml > "$OLD/protocol.config.yaml"
+git show COMMIT:protocol/gojo-procedures/SESSION_MONITORING.md > "$OLD/SESSION_MONITORING.md"
+git show COMMIT:.protocol-state/session_monitor.py > "$OLD/session_monitor.py"
+echo "Earlier versions are in: $OLD"
+)
 
-# 2. Restore SESSION_MONITORING.md (remove config docs)
-git show HEAD~1:protocol/gojo-procedures/SESSION_MONITORING.md > protocol/gojo-procedures/SESSION_MONITORING.md
+# 2. Back up the live files, compare each with its earlier version, and take back only the
+#    config parts by hand. Keep your own settings and the SEC-001/SEC-002 atomic writes.
+```
 
-# 3. Restore session_monitor.py (remove config loaders, keep atomic writes)
-# NOTE: Keep SEC-001/SEC-002 fixes (atomic writes), only revert config loaders
-git show HEAD~1:.protocol-state/session_monitor.py > .protocol-state/session_monitor.py
+After you have changed the live files by hand, check the result:
 
-# 4. Verify rollback
+```bash
 python .protocol-state/session_monitor.py check
 ```
 

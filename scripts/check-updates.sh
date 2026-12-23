@@ -16,6 +16,14 @@ ISSUES="$CANON/issues"
 SECURITY="$CANON/security/advisories"
 
 REPO="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+# ISS-NESTEDINSTALLROOT-9.13.1-P2-001: use the install that holds this script when it shares the current folder's git
+# top level (same rule as brain.sh).
+own_dir="$(dirname "${BASH_SOURCE[0]}")/.."
+own_prefix="$(cd "$own_dir" 2>/dev/null && git rev-parse --show-prefix 2>/dev/null || true)"
+own_top="$(cd "$own_dir" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -n "$own_prefix" ] && [ "$own_top" = "$REPO" ] && [ -f "$REPO/${own_prefix}.protocol-state/project-state.json" ]; then
+  REPO="$REPO/${own_prefix%/}"
+fi
 state="$REPO/.protocol-state/project-state.json"
 
 local_ver="$(grep -m1 -oE '"protocol_version"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"' "$state" 2>/dev/null \

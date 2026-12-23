@@ -147,6 +147,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -921,10 +922,46 @@ class TimeSchemaMigrator:
                 )
         return mismatches
 
+    # -- session-state.json backfill ---------------------------------------
+
+    def _inspect_session_state(self) -> "tuple[Dict[str, str], Optional[Dict[str, Any]]]":
+        """ISS-LATENIGHTMIGRATE-9.13.1-P1-001: `validation-rules.yaml` also
+        requires `thresholds.late_night_end_hour` in the legacy
+        session-state.json. Read-only. Returns `({"status", "detail"}, data)`;
+        `data` is non-None only for `needs_backfill`. Status is one of
+        `absent`, `present`, `needs_backfill` or `malformed`."""
+        path = self.manager.session_state_file
+        if not os.path.lexists(path):
+            return {"status": "absent", "detail": "no session-state.json"}, None
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:  # ValueError covers JSON and UTF-8
+            return {"status": "malformed", "detail": f"cannot be read: {e}"}, None
+        thresholds = data.get("thresholds") if isinstance(data, dict) else None
+        if not isinstance(thresholds, dict):
+            return {"status": "malformed", "detail": "it has no thresholds object"}, None
+        if "late_night_end_hour" in thresholds:
+            return {"status": "present", "detail": "late_night_end_hour already set"}, None
+        return {
+            "status": "needs_backfill",
+            "detail": "thresholds.late_night_end_hour is missing; --execute adds it",
+        }, data
+
+    @staticmethod
+    def _warn_malformed_session_state(info: Dict[str, str]) -> None:
+        if info["status"] == "malformed":
+            print(
+                f"[!] session-state.json left untouched: {info['detail']}. Repair or "
+                "restore it, then run the migration again.",
+                file=sys.stderr,
+            )
+
     # -- dry-run ------------------------------------------------------
 
     def dry_run(self) -> Dict[str, Any]:
         report = self.classify_all()
+        report["session_state"] = self._inspect_session_state()[0]
         self.migrations_dir.mkdir(parents=True, exist_ok=True)
         timestamp = self.manager.time_provider.utc_now().strftime("%Y%m%d_%H%M%S_%f")
         report_path = self.migrations_dir / f"time_schema_migration_report_{timestamp}.json"
@@ -937,6 +974,11 @@ class TimeSchemaMigrator:
         print(f"  known-utc:   {report['counts']['known_utc']}")
         print(f"  known-local: {report['counts']['known_local']}")
         print(f"  ambiguous:   {report['counts']['ambiguous']} (USER adjudication required)")
+        print(
+            f"session-state.json: {report['session_state']['status']} "
+            f"({report['session_state']['detail']})"
+        )
+        self._warn_malformed_session_state(report["session_state"])
         print(f"Report written to: {report_path}")
         return report
 
@@ -955,27 +997,27 @@ class TimeSchemaMigrator:
                 sha256.update(chunk)
         return sha256.hexdigest()
 
-    def _create_backup(self) -> Path:
+    def _create_backup(self, extra_sources: "tuple[Path, ...]" = ()) -> Path:
         timestamp = self.manager.time_provider.utc_now().strftime("%Y%m%d_%H%M%S_%f")
         backup_dir = self.state_dir / "backups" / f"time-schema-migration_{timestamp}"
         backup_dir.mkdir(parents=True, exist_ok=True)
-        source = self.manager.project_state_file
-        target = backup_dir / source.name
-        shutil.copy2(source, target)
-        source_hash = self._compute_checksum(source)
-        target_hash = self._compute_checksum(target)
-        if source_hash != target_hash:
-            raise BackupIntegrityError(
-                f"Backup checksum mismatch for {source.name}: "
-                f"expected {source_hash}, got {target_hash}"
-            )
-        # DESIGN-003: record the checksum as a sidecar AT CREATION TIME so a
-        # LATER --rollback can detect post-creation corruption/tampering of
-        # the backup file itself, not merely confirm it still parses as
-        # JSON. Written after the integrity check above passes, so a sidecar
-        # existing at all is itself evidence the backup was verified once.
-        sidecar = target.parent / (target.name + ".sha256")
-        sidecar.write_text(target_hash + "\n", encoding="utf-8")
+        for source in (self.manager.project_state_file, *extra_sources):
+            target = backup_dir / source.name
+            shutil.copy2(source, target)
+            source_hash = self._compute_checksum(source)
+            target_hash = self._compute_checksum(target)
+            if source_hash != target_hash:
+                raise BackupIntegrityError(
+                    f"Backup checksum mismatch for {source.name}: "
+                    f"expected {source_hash}, got {target_hash}"
+                )
+            # DESIGN-003: record the checksum as a sidecar AT CREATION TIME so a
+            # LATER --rollback can detect post-creation corruption/tampering of
+            # the backup file itself, not merely confirm it still parses as
+            # JSON. Written after the integrity check above passes, so a sidecar
+            # existing at all is itself evidence the backup was verified once.
+            sidecar = target.parent / (target.name + ".sha256")
+            sidecar.write_text(target_hash + "\n", encoding="utf-8")
         return backup_dir
 
     def _localize_naive_to_utc(self, naive_value: str, zone: ZoneInfo) -> str:
@@ -1203,7 +1245,10 @@ class TimeSchemaMigrator:
                     + "\n  - ".join(mismatches)
                 )
 
-            backup_dir = self._create_backup()
+            session_info, session_data = self._inspect_session_state()
+            backup_dir = self._create_backup(
+                (self.manager.session_state_file,) if session_data is not None else ()
+            )
 
             for record in report["records"]:
                 path = record["path"]
@@ -1369,6 +1414,15 @@ class TimeSchemaMigrator:
 
             self.manager._atomic_write(state, self.manager.project_state_file)
 
+            # ISS-LATENIGHTMIGRATE-9.13.1-P1-001: same additive rule for the
+            # legacy session-state.json (backed up above).
+            if session_data is not None:
+                session_data["thresholds"]["late_night_end_hour"] = (
+                    TIMING_POLICY_DEFAULTS["late_night_end_hour"]
+                )
+                self.manager._atomic_write(session_data, self.manager.session_state_file)
+                session_info = {"status": "backfilled", "detail": "added late_night_end_hour"}
+
         # CodeRabbit round-1 (PR #116): persist `override_audit` next to the
         # backup, not just in the return value -- `main()` previously
         # discarded execute()'s return value entirely, so a refused or
@@ -1391,9 +1445,12 @@ class TimeSchemaMigrator:
         print(f"  left ambiguous:        {applied['left_ambiguous']}")
         print(f"  non-ambiguous overrides refused: {applied['non_ambiguous_override_refused']}")
         print(f"  non-ambiguous overrides applied: {applied['non_ambiguous_override_applied']}")
+        print(f"  session-state.json:    {session_info['status']}")
+        self._warn_malformed_session_state(session_info)
         print(f"Backup: {backup_dir}")
 
         return {
+            "session_state": session_info,
             "applied": applied,
             "backup_dir": str(backup_dir),
             "report_path": str(report_path),

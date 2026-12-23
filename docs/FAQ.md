@@ -1,4 +1,4 @@
-<!-- [CORE FILE] - Domain Zero Protocol v9.13.0 -->
+<!-- [CORE FILE] - Domain Zero Protocol v9.13.1 -->
 # Domain Zero Protocol - Frequently Asked Questions (FAQ)
 
 **Version:** v9.12.0
@@ -337,7 +337,7 @@ project:
 - `trigger-19.md` - Gojo's intelligence report (gitignored by default)
 - `tier-system-specification.md` - Technical tier requirements
 
-**Privacy:** `.protocol-state/` is local to your machine. trigger-19.md is gitignored by default.
+**Privacy:** these files are on your machine, but `project-state.json`, `dev-notes.md` and `security-review.md` go into Git with the rest of your project unless you ignore them. If you push, others can read them. `trigger-19.md` is gitignored by default.
 
 ---
 
@@ -489,7 +489,7 @@ Read protocol/gojo.agent.md - Trigger 19
 **Unix/Linux/macOS:**
 ```bash
 chmod +x scripts/verify-protocol.sh
-./scripts/verify-protocol.sh
+bash scripts/verify-protocol.sh
 ```
 
 **Windows PowerShell:**
@@ -506,26 +506,26 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 **Quick Mode (60% faster):**
 ```bash
-./scripts/verify-protocol.sh --quick          # Unix/Linux/macOS
+bash scripts/verify-protocol.sh --quick          # Unix/Linux/macOS
 .\scripts\verify-protocol.ps1 -Quick          # Windows
 ```
 Runs only critical checks (dependencies, files, config, yaml)
 
 **Skip Specific Checks:**
 ```bash
-./scripts/verify-protocol.sh --skip=isolation --skip=templates
+bash scripts/verify-protocol.sh --skip=isolation --skip=templates
 .\scripts\verify-protocol.ps1 -Skip isolation,templates
 ```
 
 **Run Only Specific Checks:**
 ```bash
-./scripts/verify-protocol.sh --only=files --only=config
+bash scripts/verify-protocol.sh --only=files --only=config
 .\scripts\verify-protocol.ps1 -Only files,config
 ```
 
 **List All Available Checks:**
 ```bash
-./scripts/verify-protocol.sh --list
+bash scripts/verify-protocol.sh --list
 .\scripts\verify-protocol.ps1 -List
 ```
 
@@ -635,8 +635,8 @@ every release — check `CHANGELOG.md` first; it is the canonical record of ever
 
 **Access:** Gojo + Sukuna ONLY (all other agents denied)
 **Location:** `.dzp-domain/domain.record.md`
-**Auto-rotation:** Archives at 5,000 lines to `.dzp-domain/archive/`
-**Git tracking:** Gitignored by default (configurable via `protocol.config.yaml`)
+**Rotation:** You run `/dzp-rotate` when a session says it is due. Archives go to `.dzp-domain/archive/`
+**Git tracking:** Your project decides. Nothing ignores the record by default, so choose before your first `git add`: see [Private or in Git](guides/RECORD_ROTATION.md#private-or-in-git)
 
 ---
 
@@ -657,21 +657,23 @@ every release — check `CHANGELOG.md` first; it is the canonical record of ever
 
 ### How do I rotate the domain record when it gets large?
 
-**A:** The system auto-rotates at 5,000 lines, but you can manually trigger rotation:
+**A:** Nothing rotates by itself. A session tells you when a record is due, and you run it:
 
 ```bash
-# Check current size
-python scripts/domain-record-rotate.py --check
+# See which records are due
+python scripts/dzp-rotate.py check
 
-# Force rotation (creates archive)
-python scripts/domain-record-rotate.py --rotate
+# Rotate the domain record
+python scripts/dzp-rotate.py rotate domain-record
 ```
 
 **What happens during rotation:**
-1. Current `domain.record.md` archived to `.dzp-domain/archive/domain.record_YYYYMMDD_HHMMSS.md`
-2. Fresh template created for new notes
-3. Rotation metadata updated (`.dzp-domain/.rotation-metadata.json`)
-4. Old archives cleaned up (keeps last 10 by default)
+1. The whole record is copied to `.dzp-domain/archive/domain-record-YYYYMMDD-HHMMSSZ.md`
+2. A line with the archive's hash is added to `.dzp-domain/archive/chain.jsonl`
+3. The record keeps its header and continues below a rotation notice
+4. No archive is ever deleted
+
+Read [Record rotation](guides/RECORD_ROTATION.md) first. The older `domain-record-rotate.py` and `file-rotate.py` only point to this command.
 
 ---
 

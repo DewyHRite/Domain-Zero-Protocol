@@ -5,7 +5,7 @@
 
 version: 8
 updated: 2026-10-12  # v8: ISS-SKILLREGISTRYDRIFT-9.13.0-001 (Sukuna ceremony AMD10-111). v7: v7: re-synced resident-mint/megumi-secid into gojo/yuuji/sukuna/megumi custom_skills (ISS-SKILLMAPDRIFT-9.13.0-001, Sukuna ceremony)
-protocol_version: "9.13.0"
+protocol_version: "9.13.1"
 
 canonical_reference:
   overview: https://claude.com/blog/skills
