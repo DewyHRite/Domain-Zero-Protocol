@@ -626,6 +626,8 @@ _WORD_RUN_RE = re.compile(r"[A-Za-z]{1,32}(?:[ \t]{1,8}[A-Za-z]{1,32}){3,}")
 # What may stand between a quoted assertion word and the next text: small gaps and punctuation. Then one character.
 _AFTER_WORD_RE = re.compile(r"(?:[ \t]{1,8}(?![ \t])|[,;:.()\[\]{}/\\]){0,64}([^\s,;:.()\[\]{}/\\])")
 _WORD_RUN_REACH = 512
+_SAME_LINE_GAP_RE = re.compile(r"[^\S\r\n]*")
+_TOKEN_RE = re.compile(r"\S+")
 _FUNCTION_WORDS = frozenset(
     """a an the of from to is are was were be been being this that these those with without and or on in for at by as it its if
     no not but so than then there here what which who when where how why we you i they he she his her our your their my me us
@@ -676,10 +678,19 @@ def _is_value_after_assertion_word(text: str, v_start: int, v_end: int) -> bool:
         return False
     if text[v_start].isalpha() and any(quote in text[v_start:v_end] for quote in _QUOTES):
         return False  # a quote that closes after the word was opened before the watched word: `password: expected`, ...
-    # Long gaps are shortened first, as the long-text scan does, so both read equally far.
-    line = re.split("[\r\n]", text[v_end : v_end + 8 * _WORD_RUN_REACH], maxsplit=1)[0]
-    line = re.sub(r"\s{9,}", " " * 9, line)[:_WORD_RUN_REACH]
-    return any(_looks_random(token) for token in line.split())
+    # A gap counts as at most 9 characters, the length the long-text scan shortens it to, so both read equally far.
+    left, pos = _WORD_RUN_REACH, v_end
+    while True:
+        gap = _SAME_LINE_GAP_RE.match(text, pos)
+        left -= min(gap.end() - pos, 9)
+        if left <= 0:
+            return False
+        token = _TOKEN_RE.match(text, gap.end(), gap.end() + left)
+        if token is None:  # the line ends here
+            return False
+        if _looks_random(token.group()):
+            return True
+        left, pos = left - (token.end() - token.start()), token.end()
 
 
 def keyword_value_is_secret(text: str, start: int, v_start: int, v_end: int, is_placeholder=_is_placeholder_value) -> bool:

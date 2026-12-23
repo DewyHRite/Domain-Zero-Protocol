@@ -1415,7 +1415,11 @@ class TimeSchemaMigrator:
             self.manager._atomic_write(state, self.manager.project_state_file)
 
             # ISS-LATENIGHTMIGRATE-9.13.1-P1-001: same additive rule for the
-            # legacy session-state.json (backed up above).
+            # legacy session-state.json (backed up above). Read again first:
+            # SessionMonitor writes it directly while this migration blocks
+            # project-state.json, and that newer content must be kept.
+            if session_data is not None:
+                session_info, session_data = self._inspect_session_state()
             if session_data is not None:
                 session_data["thresholds"]["late_night_end_hour"] = (
                     TIMING_POLICY_DEFAULTS["late_night_end_hour"]

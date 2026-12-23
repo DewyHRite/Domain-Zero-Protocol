@@ -11,12 +11,19 @@ Copy the templates into the agents folder of your choice:
 (
   set -e
   mkdir -p ~/.claude/agents
+  unusable=0
   for agent in gojo yuuji megumi nobara todo maki panda inumaki sukuna toji; do
     to="$HOME/.claude/agents/$agent.md"
-    if [ -e "$to" ] || [ -L "$to" ]; then echo "Kept yours: $agent.md"; continue; fi
-    cp "docs/installation/agent-stubs/$agent.md" "$to.partial"
-    mv "$to.partial" "$to"      # the name appears only when the copy is complete
+    if [ -f "$to" ] && [ -r "$to" ]; then echo "Kept yours: $agent.md"; continue; fi
+    if [ -e "$to" ] || [ -L "$to" ]; then
+      echo "Not a readable file, left as it is: $to"; unusable=1; continue
+    fi
+    part="$(mktemp "$to.XXXXXX")"
+    if ! { cat "docs/installation/agent-stubs/$agent.md" > "$part" && mv "$part" "$to"; }; then
+      rm -f "$part"; exit 1     # the name appears only when the copy is complete
+    fi
   done
+  if [ "$unusable" -ne 0 ]; then echo "Some agents are missing. Fix the names above, then run this again."; exit 1; fi
   echo "All agents are in place."
 )
 ```

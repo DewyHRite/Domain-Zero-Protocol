@@ -913,7 +913,8 @@ def _safe_open_fd(path: Path, *, os_flags: int, exclusive: bool = False, mode: i
             return FileExistsError(errno.EEXIST, f"{path} {detail} (exclusive create refused)")
         return RotationRefused(f"{path} {detail} -- refusing (SEC-RECORDROTATION-9.13.0-018)")
 
-    flags = os_flags | (os.O_CREAT if create else 0)
+    # O_NONBLOCK: opening a named pipe would otherwise wait for its other end, before the regular-file check below.
+    flags = os_flags | (os.O_CREAT if create else 0) | getattr(os, "O_NONBLOCK", 0)
     if exclusive:
         flags |= os.O_EXCL
     posix_nofollow = hasattr(os, "O_NOFOLLOW")

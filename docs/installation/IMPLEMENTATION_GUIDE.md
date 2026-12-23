@@ -261,8 +261,9 @@ protocol files, agent commands, guides, `scripts/`, `dzp.py`, and requirements. 
 `cortex_ui/` as a unit with its `service/static/` bundle. Copy
 `NOTICE.md` verbatim. Merge new configuration defaults into your existing settings.
 
-The release also owns the tools and templates in `.protocol-state/`, which include the Cortex engine. `scripts/` needs
-the versions from the same release: with older ones every commit can be refused. This block replaces them. It leaves your
+The release also owns the tools and templates in `.protocol-state/`, which include the Cortex engine. They must come from
+the same release as `scripts/`: with a mix, every commit can be refused. This block replaces only the ones in
+`.protocol-state/`. Update `scripts/` yourself, with the other files listed above. The block leaves your
 archives and session data alone. A release also carries blank versions of your development notes, security review, issue
 registry, `project-state.json` and `brain/brain.config.yaml`. The block adds one of those only if your project has none.
 
@@ -454,6 +455,10 @@ validation):
    ```bash
    sh scripts/git-hooks/pre-commit || exit 1
    ```
+
+   This line only works in a shell script. If the first line of your hook names something else, such as Python or Node, keep your
+   hook under another name next to it, for example `pre-commit.own`. Then make `pre-commit` a new shell script with
+   `#!/bin/sh`, the line above and `exec "$(dirname -- "$0")/pre-commit.own" "$@"`. Both files must be executable on macOS and Linux.
 
    With Husky the hook is `.husky/pre-commit`. If yours is a DZP hook with extra lines, replace its text with
    `#!/bin/sh`, the line above and then your own lines.

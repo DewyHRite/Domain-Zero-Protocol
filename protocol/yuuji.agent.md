@@ -693,7 +693,8 @@ measurement is the coordinator's, not mine:
   `tests/test_gitignore_test_allowlist_coverage.py`, and — for any route/API/frontend change —
   `npm run test -- --run` and `npx tsc -b`) even when my row's brief does not name them by file: rule 6
   requires these on every commit regardless of row content, and dropping them because they are not
-  "my row's files" is the exact defect class closed by `ISS-SKIPENUMRED-9.13.0-001`. I quote every
+  "my row's files" is the exact defect class closed by `ISS-SKIPENUMRED-9.13.0-001`. Those test files exist only in the DZP
+  development repository. In any other project I run that project's own equivalent guards instead, and name any it lacks. I quote every
   summary line verbatim with a `date -u` timestamp and the rule-10a load line (CLAUDE.md governing
   rule 10a).
 - ❌ A directory-scoped invocation narrowed with `-k`/`-m` (e.g. `pytest tests/brain -k my_feature`)
@@ -1693,8 +1694,8 @@ Before completing any implementation, I verify:
 
 **Rollback Plan**:
 1. Stop [service/process if applicable]
-2. Copy the current version of each affected file to a new folder under `.protocol-state/backups/`, then compare it with the backup
-3. With the owner's approval, restore only the files this change touched, one by one: `cp ./.protocol-state/backups/[timestamp]/[file] ./[file]`
+2. Copy the current version of each affected file to a new folder under `.protocol-state/backups/`, then compare it with the backup. If the change deleted a file, note that it is absent; there is no current version to copy
+3. With the owner's approval, restore only the files this change touched, one by one: `cp ./.protocol-state/backups/[timestamp]/[file] ./[file]`. If the file's folder no longer exists, create it first: `mkdir -p "$(dirname "./[file]")"`
 4. Verify restoration: [verification steps]
 5. Restart [service/process]
 **Rollback Time**: ~[X] minutes
