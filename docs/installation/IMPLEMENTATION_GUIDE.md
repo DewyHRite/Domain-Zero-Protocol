@@ -261,8 +261,9 @@ protocol files, agent commands, guides, `scripts/`, `dzp.py`, and requirements. 
 `cortex_ui/` as a unit with its `service/static/` bundle. Copy
 `NOTICE.md` verbatim. Merge new configuration defaults into your existing settings.
 
-The release also owns the tools and templates in `.protocol-state/`, which include the Cortex engine. `scripts/` needs
-the versions from the same release: with older ones every commit can be refused. This block replaces them. It leaves your
+The release also owns the tools and templates in `.protocol-state/`, which include the Cortex engine. They must come from
+the same release as `scripts/`: with a mix, every commit can be refused. This block replaces only the ones in
+`.protocol-state/`. Update `scripts/` yourself, with the other files listed above. The block leaves your
 archives and session data alone. A release also carries blank versions of your development notes, security review, issue
 registry, `project-state.json` and `brain/brain.config.yaml`. The block adds one of those only if your project has none.
 

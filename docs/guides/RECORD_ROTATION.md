@@ -141,8 +141,9 @@ python scripts/dzp-rotate.py genesis
 git status --short -uall -- .protocol-state .dzp-domain/archive
 ```
 
-If every record says `no-op`, there is nothing to stage. Otherwise stage each path from that list that belongs to a record
-with new links:
+`no-op` only means that this run added no links. An earlier run may have left changes you haven't staged, so check the list
+even then. If it shows none of these, there is nothing to stage. Otherwise stage each path from that list that belongs to a
+record with new links:
 
 - `.protocol-state/rotation-anchors.json`, always, even when only a private domain record changed. It holds a hash, not the
   text.

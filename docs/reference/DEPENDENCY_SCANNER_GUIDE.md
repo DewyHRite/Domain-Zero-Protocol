@@ -396,10 +396,10 @@ function bfs_traversal(start_node, graph):
 
 ```bash
 # Validate all dependencies of a file
-# pipefail: if the scan itself fails, the whole command fails
+# pipefail: if the scan itself fails, the whole command fails. A file with no dependencies is fine (grep returns 1).
 (
   set -o pipefail
-  python scripts/dependency-scanner.py --scan --analyze <file> | grep "→" | while read -r _ file _; do
+  python scripts/dependency-scanner.py --scan --analyze <file> | { grep "→" || [ $? -eq 1 ]; } | while read -r _ file _; do
     python scripts/validate-protocol.py --check --file "$file" || exit 1
   done
 ) && echo "All dependencies validated"

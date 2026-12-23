@@ -2948,7 +2948,8 @@ def _store_has_no_content(db: Path, encryption_key: "bytes | None") -> bool:
             if encryption_key is not None:
                 conn.execute("PRAGMA key = \"x'%s'\"" % encryption_key.hex())
                 conn.execute("PRAGMA cipher_compatibility = 4")
-            if int(conn.execute("PRAGMA user_version").fetchone()[0]) > SUPPORTED_SCHEMA:
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if version > SUPPORTED_SCHEMA:
                 return False
             tables = {
                 row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -2957,6 +2958,10 @@ def _store_has_no_content(db: Path, encryption_key: "bytes | None") -> bool:
                 return True
             if not tables & {"content_refs", "chunks"}:
                 return False
+            if "metadata" in tables:
+                marker = conn.execute("SELECT value FROM metadata WHERE key = 'schema_version'").fetchone()
+                if marker is not None and int(marker[0]) != version:
+                    return False  # the ordinary open reports markers that disagree
             # A forgotten source is evidence the store once held it.
             for table in sorted(tables & {"content", "content_refs", "chunks", "forgotten_sources"}):
                 if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():

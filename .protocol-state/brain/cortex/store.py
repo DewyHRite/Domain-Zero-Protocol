@@ -917,6 +917,8 @@ class Store:
         files beside one that uses them). Raises the same errors for a store this engine cannot use."""
         path = Path(self.db_path)
         if not path.is_file():
+            if path.exists():
+                raise sqlite3.OperationalError("unable to open database file: it is not a regular file")
             return None
         if self._encryption_key is not None:
             from .crypto import open_encrypted_connection

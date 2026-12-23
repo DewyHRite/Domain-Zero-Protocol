@@ -171,6 +171,7 @@ SCAN_WS_RUN_CAP = 9
 _LONG_WS_RE = re.compile(r"(?<!\s)\s{%d,}" % (SCAN_WS_RUN_CAP + 1))  # a run's real start (the lookbehind sees past `pos`)
 _NON_WS_RE = re.compile(r"\S")
 _NOT_SPACE_RE = re.compile(r"[^ ]")
+_LINE_BREAK_RE = re.compile(r"[\r\n]")  # what ends a line for `secret_values._is_value_after_assertion_word`
 _NOT_PEM_CLASS_RE = re.compile(r"[^A-Z ]")  # the end of a PEM label run: [A-Z ]*
 _NOT_JWT_CLASS_RE = re.compile(r"[^A-Za-z0-9_-]")  # the end of a JWT part run
 _WORD_CHAR_RE = re.compile(r"\w")
@@ -241,7 +242,7 @@ def _occurrences(text: str, needle: str, yield_gil: bool = True):
 
 def _squeeze_long_whitespace(text: str) -> str:
     """`text` with every maximal whitespace run longer than SCAN_WS_RUN_CAP replaced by SCAN_WS_RUN_CAP characters (spaces
-    when the run was all spaces, newlines otherwise), built in one linear pass. See the note above for why every pattern's
+    when the run was all spaces, newlines when it held a line break, tabs otherwise), built in one linear pass. See the note above for why every pattern's
     verdict is unchanged. Linear: each regex call reads at most one window, a run is walked once."""
     n = len(text)
     parts: list = []
@@ -258,10 +259,12 @@ def _squeeze_long_whitespace(text: str) -> str:
             end = _run_end(text, end, _NON_WS_RE)
         if end - start <= SCAN_WINDOW:
             all_space = text.count(" ", start, end) == end - start  # one C call over a short run
+            line_break = _LINE_BREAK_RE.search(text, start, end) is not None
         else:
             all_space = _run_end(text, start, _NOT_SPACE_RE) >= end
+            line_break = _run_end(text, start, _LINE_BREAK_RE) < end
         parts.append(text[last:start])
-        parts.append((" " if all_space else "\n") * SCAN_WS_RUN_CAP)
+        parts.append((" " if all_space else "\n" if line_break else "\t") * SCAN_WS_RUN_CAP)
         last = scan = end
         runs += 1
         if not runs & 1023:
